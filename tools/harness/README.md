@@ -671,6 +671,67 @@ rtl_tcp has the same blind spot (each burst waits 0.12 s) - not changed here.
 random seconds, FM and AM, sweeps, tries, rule 4), 27 = with `am` never above the tune's gain and never
 down without a clip.
 
+## The AM hold, the BER try and short-delay stations (build 43)
+
+**The AM hold** (`blend.hpp`, top of the file and `shortGapAhead()`): on AM the HD is often good (BER ~5 %)
+but loses single audio frames (92.9 ms, now and then 139-278 ms) 10-25 times a minute. Build 42 gave
+each one the FM treatment - a 0.5 s fade to the analog plus the escalating wait (0 / 3 / 8 / 15 s) - so
+Auto sat on AM's 5 kHz analog for up to 15.7 s at a time. Build 43, AM only: a short gap (<= 0.3 s,
+0.5 s of clean HD after it) gets a quick dip - a 50 ms fade to the aligned, level-matched analog when
+the gap is close, back once 0.5 s ahead is clean; gaps with less than 0.5 s of good HD between them
+share one dip (up to 1 s); not back within 1.3 s = an ordinary fallback. A dip is no "return": no wait,
+no escalation. AM's own waits after a real fallback: 0 / 1 / 3 / 6 s and 1 s of clean HD ahead (FM: 0 /
+3 / 8 / 15 s, 2 s). Native-lib turns it on for every AM tune; `AMHOLD=off` (apptest, through the test
+hook `setAmHoldNative`) switches it off for before / after runs. apptest's lines show `dips N`.
+
+The 39 AM recordings of 11-25 ... 11-30 (XEKAM 950 and KBRT 740: San Juan Capistrano, Costa Mesa,
+LA), Auto, `UNMATCHED=hd`, `IQSTEP=1`, `PRINT=0.25` (summary: share of time on the HD after it first came in):
+
+| | 34 files with HD: mean | worst file | longest analog stretch |
+|---|---|---|---|
+| build 42 | 73.9 % | 26.5 % (950 11-28 16:33) | 9-16 s typical |
+| build 43 | 93.4 % | 43.2 % (740 11-27 16:16) | usually 0.3-1.1 s |
+
+e.g. 950 16:33 26.5 -> 90.2 %, 16:40 35.3 -> 95.8 %, 16:51 44.8 -> 95.8 %, 740 10:56 57.4 -> 94.2 %. The
+prototype of 11-30 (the same rules in a harness-only switch) gave the same figures: 28 files identical,
+the rest within 0.7 % (the run length at the end of a short file). With `AMHOLD=off` all 39 WAVs are
+byte-identical to build 42's. No lost HD frame is ever heard: a debug build that counts output samples
+with any HD weight on a missing / zero-filled HD frame counted 0 in every file, hold on and off.
+The three files whose HD is unusable (BER 10-12 %: 740 10:49 / 10:53 / 12:43) stay on the analog, as before.
+
+**Short-delay stations** (`blend.hpp`, `cleanNeed()`): the blend asks for 2 s of clean HD ahead before
+it fades to the HD. 104.5 XHLTN (Tijuana) delays its analog by only 1.53 s, so only ~1.6-1.8 s of HD lie
+ahead and Auto never went to its HD. Now a station whose delay leaves less than 2.1 s gets "what there
+is minus 0.1 s, at least 1 s" - worked out from the delay (play point behind the newest analog + the
+aligner's offset), not from the HD received, so a sync loss never lowers the bar on a normal station.
+XHLTN 11-29, Auto, on HD after the first lock: 16:12 never -> 98.9 %, 16:13 never -> 99.2 %, 16:05
+never -> 78.0 %, 16:01 never -> 25.2 % (BER 22 %). KIOZ 105.3 11-30 12:55 / 13:00: byte-identical.
+`regress.sh` (run on Linux, build 42 and build 43 side by side): every WAV byte-identical except
+`xeka-auto.wav` (AM Auto: the hold), and every text log identical once apptest's new `dips N` column is
+taken out (except `xeka-auto.out`). The Mac's `regress-baseline.txt` has to be made again after build 43.
+
+**The AM BER try** (`GainKeeper.kt`, rule 3 on AM, and rule 4's walk on AM): in Costa Mesa the AM search
+took 33.8 dB because KVNR 1480's intermod product sits ON KBRT 740 from 28.0 dB up and the HD figure
+can't see it; BER 11.4 % there, 3.4 % at 22.9. Synced with the last 2 BER readings >= 9 %: walk down
+5 dB+ a step (skip a reading, judge on 2), keep the first step that is clearly better (<= 0.7 x or 2
+points lower; it becomes rule 2's ceiling), up to 3 steps, else back and no new walk for 2 minutes. An
+AM tune whose gain was chosen by its HD figure and that doesn't sync in 8 s walks down like FM's rule 4,
+with the analog AM's C/N as the safety check. `gainkeepertest_38.sh` compiles build 42's GainKeeper too
+(4e42c75, "GainKeeper42"): 75 checks; 28-32 the BER try and the AM walk, 33 = without the new inputs
+every answer is build 42's (300,000 random seconds, FM and AM) and AM with good BER (2-8.9 %) too, 34 =
+never above the tune's gain with BER anywhere. `gainkeeperreplay.sh` has an `am` mode (`AM42=1` adds
+build 42's keeper). Traces: `IQFILE=... IQSTEP=1 HDREST=off FMTRACE=1 PRINT=1000 build/apptest 740000 2 70
+| grep ^TRACE > traces/cm_338.txt` (one per recorded gain), then `AM42=1 sh gainkeeperreplay.sh traces cm 338 1 300 files am`:
+
+| set, start | build 42 | build 43 |
+|---|---|---|
+| Costa Mesa 740 (22.9 / 25.4 / 28.0 / 33.8), from 33.8 | BER 11.4 %, good HD 0 %, stays 33.8 | 33.8 -> 28.0 -> 22.9 (kept, at 9 / 12 s): BER 3.6 %, good HD 73.8 % |
+| Costa Mesa, from 25.4 | BER 5.6 % | the same, no change |
+| SJC 740 (40.2 / 43.4 / 43.9), from 43.9 | BER 10.1 %, good 0 % | 43.9 -> 40.2 at 10 s: BER 5.0 % |
+| SJC 740, from 43.4 (the best) | BER 3.8 % | the same, no change |
+
+(5 minutes x 8 starts each; "good HD" = BER under 5 %.)
+
 ## A favorite's program (build 39b): programwishtest.kt
 
 `ProgramWish.kt` is the rule `RadioService` follows when a favorite asks for a program (HD1 at

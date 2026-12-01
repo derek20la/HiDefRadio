@@ -125,6 +125,37 @@ package io.github.derek20la.hidefradio
  *    how the old AM rules ended on 49.6 dB. Below it, rule 2 works as before (back up after rule 1
  *    stepped down, once it is quiet again).
  *  Rules 3 and 4 never run on AM: nrsc5 sends no MER on AM, and rule 4 is FM only.
+ *  (Build 43: they do now - see below.)
+ *
+ * Build 43 - AM: "the decoder has the last word" ([tick]'s berCount / ber / amByHd / amSnrDb; left
+ * out, AM is exactly as in build 42). Build 42 picks the AM gain by how far the HD sidebands stand
+ * out of the noise. In Costa Mesa (11-30) that was fooled: KVNR 1480 (5 kW, a few miles away) mixes
+ * in the V4's tuner with KBRT 740 and the tuner's own 28.8 MHz leak, and from 28.0 dB up the
+ * product lands ON KBRT, 7 Hz from its carrier, at -16 dBc - a second station on top of ours. The
+ * sidebands still look fine (the figure can't tell a co-channel product from the HD), so the search
+ * took 33.8 / 38.6 dB, where the HD's BER was 11-12 % ("HD is another station's", no alignment);
+ * at 22.9-25.4 dB it was 3.4-5.9 %. The same at San Juan Capistrano one step above 43.4 dB (43.9:
+ * BER 10 %, 4 % at 43.4). AM sends no MER, but nrsc5 sends a BER reading about once a second, and
+ * the very first one after sync already tells the two apart (11.5 % against 4-7 %).
+ *  3 (AM). The BER try: synced, the last [BER_READINGS] BER readings all [BER_BAD] (9 %) or worse,
+ *     and not at the lowest step -> walk DOWN, [BER_DROP_TENTHS] (5 dB) or more a step. At each step
+ *     the first reading is skipped (half old gain, half new), the next [BER_TRY_READINGS] judge it.
+ *     Clearly better than before the walk - [BER_KEEP_RATIO] (0.7) of it or less, or [BER_KEEP_POINTS]
+ *     (2 points) lower: keep that gain, a tested one (gainTrusted), and rule 2's ceiling from now on
+ *     (it never climbs back up into the overload). Not better: the next step down, up to
+ *     [BER_MAX_STEPS]; none better (or the sync lost on the way): back to where the walk began,
+ *     and no new walk for [BER_FAIL_WAIT_MS] (2 minutes). Costa Mesa: 33.8 dB (11.4 %) -> 28.0
+ *     (11.65 %, no) -> 22.9 (3.4 %, kept): some 6-8 s. Where the HD is simply weak, BER 9 %+ at every
+ *     gain, it costs one walk of 3 steps (~10 s) every 2 minutes, then back where it was. At San Juan
+ *     Capistrano (BER 4-6 %) it never starts.
+ *     (The details screen's "MER tries" are "BER tries" on AM: the same counters - MER tries never
+ *     run on AM.)
+ *  4 (AM). Rule 4's "no sync -> lower" walk, for an AM tune whose gain the search chose BY ITS HD
+ *     figure ([tick]'s amByHd): no sync 8 s after the tune -> 6 dB lower, and so on, exactly as on
+ *     FM. An overload bad enough to stop the sync altogether would otherwise never be found - there
+ *     are no BER readings without sync. The analog's safety check is AM's own S-meter (amSnrDb, the
+ *     carrier-to-noise in 5 kHz; quieting is FM only): 3 dB worse than before the walk = no
+ *     overload, back at once. A tune where the search saw no HD (an analog-only station) never walks.
  *
  * Which MER? The BETTER of the two sidebands. The worse one is often limited
  * by a station next door (e.g. KKGO's upper sideband by 105.3 KIOZ), which no
@@ -161,6 +192,10 @@ class GainKeeper(steps: IntArray) {
     /** Build 41: the try running now is a step of rule 4's walk (no HD sync since the tune - see the top). */
     val walking: Boolean
         get() = trySync
+
+    /** Build 43: the try running now is a step of AM's BER try (rule 3 on AM - see the top). */
+    val berTrying: Boolean
+        get() = tryBer
 
     private var stableSinceMs = 0L          // last change that stayed, or restart
     private var settle = 0                  // peak readings still to ignore
@@ -204,6 +239,16 @@ class GainKeeper(steps: IntArray) {
     private val quietHere = ArrayList<Float>()   // rule 4: analog quieting readings at the current gain
     private val loudHere = ArrayDeque<Boolean>() // rule 1, FM: the last seconds at this gain - louder than OVERLOAD_DBFS?
     private var quietRef = Float.NaN        // rule 4: the quieting before the walk (NaN = not known: no check)
+    // Build 43, AM (see the top)
+    private var amHd = false                // rule 4 on AM: this tune's gain was chosen by its HD figure
+    private var lastBerCount = -1           // native's BER counter at the last tick (-1 = not seen yet)
+    private var skipBer = 0                 // BER readings still to ignore (the one half old gain, half new)
+    private val berHere = ArrayList<Float>()   // BER readings at the current gain (0..1)
+    private var tryBer = false              // the try running now is a step of the BER try (rule 3, AM)
+    private var berBase = 0f                // ... the BER before the walk began
+    private var berWalkFrom = -1            // ... the step it began on (back there if no step is better)
+    private var berSteps = 0                // ... steps taken so far
+    private var nextBerTryMs = 0L           // no BER try before this
 
     /** Start over (a new station, gain set by hand, radio off...). */
     fun restart(nowMs: Long) {
@@ -242,6 +287,13 @@ class GainKeeper(steps: IntArray) {
         quietHere.clear()
         quietRef = Float.NaN
         loudHere.clear()
+        amHd = false                        // build 43
+        lastBerCount = -1
+        skipBer = 0
+        berHere.clear()
+        berWalkFrom = -1
+        berSteps = 0
+        nextBerTryMs = nowMs
     }
 
     /** How long the gain has stayed the same (ms). 0 while a try is running. */
@@ -261,12 +313,19 @@ class GainKeeper(steps: IntArray) {
      * Left out, rule 4 never runs.
      * [am] (build 42) = the station is on AM: rule 1 only for a real clip, rule 2 never above the
      * tune's gain (see the top). false = every answer as in build 41 (fm = false was "AM" until then).
+     * Build 43, AM (see the top): [berCount] / [ber] = native's BER reading counter and the latest
+     * reading (Signal.berCount / Signal.ber, 0..1) - the BER try; -1 = not given, no BER try.
+     * [amByHd] = this AM tune's gain was chosen by its HD figure (Signal.gainQuality >= 0; looked at
+     * on the first reading after [restart] only) - rule 4's walk on AM; [amSnrDb] = the analog AM's
+     * carrier-to-noise (Signal.amSnrDb, -99 = not measured) - that walk's safety check.
+     * All left out = every answer as in build 42.
      * Returns the gain to switch to (tenths of a dB), or [NO_CHANGE].
      */
     fun tick(nowMs: Long, gainTenths: Int, peakDbfs: Float,
              locked: Boolean, merCount: Int, merLower: Float, merUpper: Float,
              sweepChose: Boolean = false, fm: Boolean = false,
-             hdDecoding: Boolean = false, quietDb: Float = -99f, am: Boolean = false): Int {
+             hdDecoding: Boolean = false, quietDb: Float = -99f, am: Boolean = false,
+             berCount: Int = -1, ber: Float = -1f, amByHd: Boolean = false, amSnrDb: Float = -99f): Int {
         if (steps.isEmpty()) return NO_CHANGE
 
         // Build 39: a new station - did the quality sweep choose its gain?
@@ -278,8 +337,18 @@ class GainKeeper(steps: IntArray) {
                 sweepTop = nearestIndex(gainTenths)
                 gainTrusted = true
             }
+            amHd = am && sweepChose && amByHd       // build 43: rule 4 may walk on this AM tune
         }
         if (locked) { lastLockedMs = nowMs; everLocked = true }
+
+        // Build 43, AM: a NEW BER reading (about one a second while synced)? Collect it for the BER try.
+        if (berCount >= 0 && berCount != lastBerCount) {
+            val isNew = lastBerCount >= 0 && berCount > lastBerCount
+            lastBerCount = berCount
+            if (isNew && locked && ber >= 0f) {
+                if (skipBer > 0) skipBer-- else berHere.add(ber)
+            }
+        }
 
         // A NEW MER reading (one every ~1.5 s)? Collect it for rule 3.
         if (merCount != lastMerCount) {
@@ -297,7 +366,11 @@ class GainKeeper(steps: IntArray) {
             settle--
             return NO_CHANGE
         }
-        if (quietDb > NO_DATA_DBFS) quietHere.add(quietDb)     // rule 4 (not the half-and-half second)
+        // Rule 4's analog check (not the half-and-half second): FM's quieting - or, build 43, AM's
+        // carrier-to-noise turned round, so that higher = worse on both (-30 dB quieting is worse
+        // than -40; 20 dB C/N is worse than 26 -> -20 > -26).
+        val analogWorse = if (am) (if (amSnrDb > NO_DATA_DBFS) -amSnrDb else -99f) else quietDb
+        if (analogWorse > NO_DATA_DBFS) quietHere.add(analogWorse)
         val i = nearestIndex(gainTenths)
         loudHere.addLast(peakDbfs > OVERLOAD_DBFS)
         while (loudHere.size > NEAR_CLIP_SECONDS) loudHere.removeFirst()
@@ -329,7 +402,8 @@ class GainKeeper(steps: IntArray) {
 
         // Rule 4 (build 41), FM: a gain chosen for its HD, and no sync at all since the tune ->
         // walk down until it syncs (see the top). Out of sync there is no HD audio to lose.
-        if (fm && hdDecoding && !everLocked && syncWalkOn && sweepTop >= 0 && i > 0 &&
+        // Build 43: AM too, when the search chose the gain by its HD figure (amHd).
+        if ((fm || amHd) && hdDecoding && !everLocked && syncWalkOn && sweepTop >= 0 && i > 0 &&
                 nowMs - tunedAtMs >= NOSYNC_MS && nowMs - tunedAtMs < SYNC_WALK_END_MS &&
                 (recent.maxOrNull() ?: -99f) > WALK_MIN_PEAK_DBFS) {
             syncWalkOn = false
@@ -339,6 +413,22 @@ class GainKeeper(steps: IntArray) {
             tryTo = stepBelow(i, SYNC_DROP_TENTHS)
             tryStartMs = nowMs
             trySync = true
+            return change(nowMs, i, tryTo, stays = false)
+        }
+
+        // Build 43, AM: rule 3 is the BER try - the HD decodes, but badly (the last BER_READINGS
+        // readings at this gain all 9 % or worse): walk down to find a gain where it decodes
+        // clearly better (see the top). Judged in judgeBerTry.
+        if (am && locked && i > 0 && nowMs >= nextBerTryMs && berHere.size >= BER_READINGS &&
+                berHere.takeLast(BER_READINGS).all { it >= BER_BAD }) {
+            tries++
+            berBase = berHere.takeLast(BER_READINGS).average().toFloat()
+            berWalkFrom = i
+            berSteps = 1
+            tryFrom = i
+            tryTo = stepBelow(i, BER_DROP_TENTHS)
+            tryStartMs = nowMs
+            tryBer = true
             return change(nowMs, i, tryTo, stays = false)
         }
 
@@ -407,6 +497,7 @@ class GainKeeper(steps: IntArray) {
     /** Rule 3: enough MER readings at the tried gain? Keep it or go back. */
     private fun judgeTry(nowMs: Long, i: Int): Int {
         if (trySync) return judgeSyncWalk(nowMs, i)         // rule 4 (build 41)
+        if (tryBer) return judgeBerTry(nowMs, i)            // rule 3 on AM (build 43)
         val from = tryFrom
         val to = tryTo
         val up = to > from
@@ -477,6 +568,47 @@ class GainKeeper(steps: IntArray) {
         return endWalk(nowMs, i)
     }
 
+    /**
+     * Rule 3 on AM (build 43): one step of the BER try is running (see the top).
+     *  - [BER_TRY_READINGS] readings here (after the skipped one), clearly better than before the
+     *    walk: keep this gain. It is a tested one now, and rule 2's ceiling: on AM that is never
+     *    lifted, so the watchdog doesn't climb back into the overload on this tune.
+     *  - Not better: one step further down while there are steps left in this walk, else back.
+     *  - No readings for [BER_TRY_TIMEOUT_MS] (the sync was lost down here): back.
+     */
+    private fun judgeBerTry(nowMs: Long, i: Int): Int {
+        if (berHere.size >= BER_TRY_READINGS) {
+            val here = berHere.takeLast(BER_TRY_READINGS).average().toFloat()
+            if (here <= berBase * BER_KEEP_RATIO || here <= berBase - BER_KEEP_POINTS) {
+                kept++
+                val from = berWalkFrom
+                endTry()
+                record(nowMs, from, i)              // counted as one change: from where the walk began to here
+                gainTrusted = true
+                sweepTop = i
+                nextBerTryMs = nowMs + BER_TRY_AGAIN_MS
+                return NO_CHANGE                    // (berHere = this gain's readings: the next "before")
+            }
+            if (berSteps < BER_MAX_STEPS && i > 0) {
+                berSteps++
+                tryTo = stepBelow(i, BER_DROP_TENTHS)
+                tryStartMs = nowMs
+                return change(nowMs, i, tryTo, stays = false)
+            }
+            return berTryFailed(nowMs, i)
+        }
+        if (nowMs - tryStartMs > BER_TRY_TIMEOUT_MS) return berTryFailed(nowMs, i)
+        return NO_CHANGE
+    }
+
+    /** Rule 3 on AM (build 43): no step was better - back to where the walk began, and no new one for a while. */
+    private fun berTryFailed(nowMs: Long, i: Int): Int {
+        val back = berWalkFrom
+        endTry()
+        nextBerTryMs = nowMs + BER_FAIL_WAIT_MS
+        return change(nowMs, i, back, stays = false)
+    }
+
     /** Rule 4: the walk found nothing - back to where it began (the tune's gain, untouched). */
     private fun endWalk(nowMs: Long, i: Int): Int {
         val back = walkFrom
@@ -521,6 +653,7 @@ class GainKeeper(steps: IntArray) {
         tryTo = -1
         tryEarly = false
         trySync = false
+        tryBer = false                      // build 43
     }
 
     /** dB from step [i] to the next one up (e.g. 3.7 -> 7.7 dB = 4.0). */
@@ -556,7 +689,9 @@ class GainKeeper(steps: IntArray) {
         merHere.clear()                     // MER readings belong to one gain
         quietHere.clear()                   // (and quieting readings - rule 4)
         loudHere.clear()                    // (and rule 1's loud seconds)
+        berHere.clear()                     // (and BER readings - build 43, AM)
         skipMer = 1                         // the reading in progress is half old, half new
+        skipBer = 1                         // (the same for BER)
         return steps[to]
     }
 
@@ -617,6 +752,20 @@ class GainKeeper(steps: IntArray) {
                                                   //   is NOT overloaded: 0-3 dB worse on the 11-23 sets, 8 on one)
         const val EARLY_DROP_TENTHS = 30          // the early try goes at least this far down (3 dB: on an overloaded tuner
                                                   //   one 1-2 dB step moves the MER less than its scatter, +-1-2 dB)
+
+        // Build 43, AM: rule 3 is the BER try (see the top). nrsc5 sends a BER reading about once a
+        // second while synced; the numbers are from Costa Mesa / San Juan Capistrano, 11-30.
+        const val BER_BAD = 0.09f                 // "decodes badly": 9 % or worse (overloaded there: 10-12 %; fine: 3.4-7 %,
+                                                  //   even in the first reading after sync)
+        const val BER_READINGS = 2                // ... in this many readings in a row at one gain
+        const val BER_DROP_TENTHS = 50            // each step at least this far down (5 dB: 33.8 -> 28.0 -> 22.9, 43.9 -> 38.6)
+        const val BER_TRY_READINGS = 2            // readings at a step (after the skipped one) before it is judged
+        const val BER_KEEP_RATIO = 0.7f           // keep a step whose BER is this share of the "before" or less ...
+        const val BER_KEEP_POINTS = 0.02f         // ... or at least 2 points lower (11.4 % -> 9.4 %)
+        const val BER_MAX_STEPS = 3               // at most this many steps in one walk
+        const val BER_TRY_TIMEOUT_MS = 6_000L     // no readings at a step for this long (the sync lost): back
+        const val BER_FAIL_WAIT_MS = 120_000L     // no step was better: no new walk for 2 minutes
+        const val BER_TRY_AGAIN_MS = 20_000L      // a step was kept: the next walk (if it's still bad) not before this
         private const val NO_DATA_DBFS = -90f
     }
 }

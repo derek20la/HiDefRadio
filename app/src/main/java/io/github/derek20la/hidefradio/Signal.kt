@@ -30,6 +30,7 @@ data class Signal(
     val merLower: Float,      // modulation error ratio (dB) of each sideband, higher = better
     val merUpper: Float,
     val merCount: Int,        // M10c step 2: MER readings since tuning (a new one every ~1.5 s)
+    val berCount: Int,        // build 43: BER readings since tuning (a new one about every second while synced)
     val ber: Float,           // bit error rate 0..1 (-1 = none yet): now, average, best, worst
     val berAvg: Float,
     val berMin: Float,
@@ -74,6 +75,7 @@ data class Signal(
     val blendMismatch: Boolean,   // the aligner found no match: the HD1 is not this analog station's programme
     val blendToHd: Int,       // fades to HD / to analog since tuning
     val blendToAnalog: Int,
+    val blendDips: Int,       // build 43: quick dips over short HD gaps since tuning (AM - blend.hpp, "the AM hold")
     val blendHdSecs: Int,     // seconds of HD played since tuning
     val blendSinceSecs: Int,  // seconds since the current HD stretch began (0 while on analog)
     val blendMatchDb: Float,  // level correction applied to the analog, dB (negative = turned down)
@@ -273,6 +275,7 @@ data class Signal(
                 merLower = float("merLower", 0f),
                 merUpper = float("merUpper", 0f),
                 merCount = long("merCount", 0).toInt(),
+                berCount = long("berCount", 0).toInt(),                // build 43
                 ber = float("ber"),
                 berAvg = float("berAvg"),
                 berMin = float("berMin"),
@@ -312,6 +315,7 @@ data class Signal(
                 blendMismatch = bool("blendMismatch"),
                 blendToHd = long("blendToHd", 0).toInt(),
                 blendToAnalog = long("blendToAnalog", 0).toInt(),
+                blendDips = long("blendDips", 0).toInt(),              // build 43
                 blendHdSecs = long("blendHdSecs", 0).toInt(),
                 blendSinceSecs = long("blendSinceSecs", 0).toInt(),
                 blendMatchDb = float("blendMatchDb", 0f),

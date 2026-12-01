@@ -24,6 +24,11 @@
 // gain) on made-up XEKAM 950 / KBRT 740 signals; 26 checks over random seconds that without am every
 // answer is build 41's (GainKeeper41 compiled in, see gainkeepertest_38.sh), and 27 the AM rules' two
 // promises over random seconds.
+// Build 43: 28-32 are AM's BER try (rule 3 on AM: Costa Mesa's intermod, San Juan Capistrano, a weak
+// station, a step that loses the sync) and rule 4's walk on AM; 33 checks over random seconds that
+// without the new inputs every answer is build 42's (GainKeeper42 compiled in, see
+// gainkeepertest_38.sh) - and that AM with good BER readings is build 42's too; 34 the AM promise
+// (never above the tune's gain) with BER readings anywhere.
 package io.github.derek20la.hidefradio
 
 import java.util.Random
@@ -505,6 +510,156 @@ fun main() {
             }
         }
         check("300,000 random seconds, $moves gain changes: $above above the tune's gain, $falseOverload down without a clip", above == 0 && falseOverload == 0 && moves > 200)
+    }
+
+    // ---------------- Build 43: AM - the BER try (rule 3 on AM) and rule 4's walk on AM ----------------
+    // One tick = one second; nrsc5 sends a BER reading about once a second while synced, so here one per
+    // second of sync. [berOf] = the BER at a gain (null = no sync there), [snrOf] = the analog AM's C/N.
+    fun berRun(start: Int, seconds: Int, berOf: (Int, Int) -> Float?, amByHd: Boolean = true,
+               snrOf: (Int) -> Float = { -99f }, peakOf: (Int, Int) -> Float = { _, _ -> -8f },
+               log: ArrayList<String>? = null): Pair<Int, List<String>> {
+        val k = GainKeeper(STEPS); k.restart(0)
+        var g = start; val moves = ArrayList<String>(); var berCount = 0
+        for (t in 1..seconds) {
+            val b = berOf(g, t)
+            if (b != null) berCount++
+            val to = k.tick(t * 1000L, g, peakOf(g, t), b != null, 0, 0f, 0f, true, false, true, -99f, true,
+                            berCount, b ?: -1f, amByHd, snrOf(g))
+            if (to != GainKeeper.NO_CHANGE) {
+                moves.add("${t}s ${g / 10.0}->${to / 10.0}" + (if (k.berTrying) " (BER try)" else if (k.walking) " (walk)" else ""))
+                g = to
+            }
+            log?.add("${t}s ${g / 10.0} dB ber ${b ?: -1f}")
+        }
+        return g to moves
+    }
+
+    println("28. Build 43, Costa Mesa 740 (11-30): the search took 33.8 dB, where KVNR's intermod sits on KBRT - BER 11.4 % at 28.0 and up, 5.9 % at 25.4, 3.4 % at 22.9")
+    val costaMesa = { g: Int, _: Int -> if (g >= 280) 0.114f else if (g >= 254) 0.059f else 0.034f }
+    val (end28, mv28) = berRun(338, 600, costaMesa)
+    println("   " + mv28.joinToString(", ") + "  (ends ${end28 / 10.0})")
+    check("walks 33.8 -> 28.0 (no better) -> 22.9 (3.4 %: kept) within 10 s, and stays there 10 minutes (${mv28.size} changes)",
+          end28 == 229 && mv28.size == 2 && mv28[0].contains("33.8->28.0") && mv28[1].contains("28.0->22.9") &&
+          mv28[1].substringBefore("s ").toInt() <= 10)
+    val (end28b, mv28b) = berRun(338, 600, costaMesa, amByHd = false)
+    check("... the same without amByHd (the BER try doesn't need it): ends ${end28b / 10.0}", end28b == 229 && mv28b == mv28)
+    // SJC 740 (11-30): 43.4 dB the best (BER 4 %), 43.9 / 44.5 over a cliff (10 %)
+    val (end28c, mv28c) = berRun(439, 300, { g, _ -> if (g >= 439) 0.101f else if (g >= 421) 0.040f else 0.050f })
+    println("   SJC 740 from 43.9 dB: " + mv28c.joinToString(", ") + "  (ends ${end28c / 10.0})")
+    check("SJC 740 from 43.9 (BER 10 %): one step, to 38.6 (5 dB+), kept (ends ${end28c / 10.0})", end28c == 386 && mv28c.size == 1)
+
+    println("29. Build 43, 950 at San Juan Capistrano (BER 4.6-6.6 % at every gain): no BER try, ever")
+    val (end29, mv29) = berRun(338, 600, { _, t -> 0.046f + (t % 7) * 0.003f })
+    check("10 minutes on 33.8 dB, no change (${mv29.size})", end29 == 338 && mv29.isEmpty())
+    // and a short bad patch: 9.5 % for ONE reading, then fine - two readings in a row are needed
+    val (_, mv29b) = berRun(338, 300, { _, t -> if (t % 40 == 0) 0.095f else 0.05f })
+    check("single bad readings (9.5 % once every 40 s) start nothing (${mv29b.size} changes)", mv29b.isEmpty())
+
+    println("30. Build 43, a weak AM station (BER 10 % at 33.8, worse lower down): the walk finds nothing, goes back, waits 2 minutes")
+    val weak = { g: Int, _: Int -> 0.10f + (338 - minOf(g, 338)) / 10f * 0.01f }
+    val (end30, mv30) = berRun(338, 600, weak)
+    println("   " + mv30.take(4).joinToString(", ") + " ...  (${mv30.size} changes, ends ${end30 / 10.0})")
+    val starts30 = mv30.filter { it.contains("33.8->28.0") }.map { it.substringBefore("s ").toInt() }
+    check("3 steps down, then back to 33.8 dB (${mv30.take(4)})", mv30.size >= 4 && mv30[1].contains("28.0->22.9") &&
+          mv30[2].contains("22.9->16.6") && mv30[3].contains("->33.8"))
+    check("walks start at least 2 minutes apart (${starts30}), ends on 33.8, never above it",
+          starts30.zipWithNext().all { (a, b) -> b - a >= 120 } && end30 == 338 && mv30.none { it.substringAfter("->").substringBefore(" ").toDouble() > 33.8 })
+
+    println("31. Build 43, BER 11 % at 33.8, and no sync at all at 28.0 and below")
+    val (end31, mv31) = berRun(338, 40, { g, _ -> if (g >= 338) 0.11f else null })
+    println("   " + mv31.joinToString(", "))
+    check("back to 33.8 dB about 6 s after the step that lost the sync (${mv31.size} changes, ends ${end31 / 10.0})",
+          end31 == 338 && mv31.size == 2 && mv31[1].substringBefore("s ").toInt() - mv31[0].substringBefore("s ").toInt() in 6..8)
+
+    println("32. Build 43, rule 4 on AM: the search chose 33.8 dB by the HD figure, but nothing syncs there or at 28.0; 25.4 and below sync")
+    val (end32, mv32) = berRun(338, 60, { g, t -> if (g <= 254 && t > 2) 0.05f else null })
+    println("   " + mv32.joinToString(", "))
+    check("one walk step 8 s after the first reading (9 s here), 33.8 -> 25.4 (6 dB), syncs there and stays (ends ${end32 / 10.0})",
+          end32 == 254 && mv32.size == 1 && mv32[0].startsWith("9s 33.8->25.4"))
+    val (end32b, mv32b) = berRun(338, 60, { g, t -> if (g <= 254 && t > 2) 0.05f else null }, amByHd = false)
+    check("... an AM tune NOT chosen by its HD figure (an analog-only station) never walks (${mv32b.size} changes)", end32b == 338 && mv32b.isEmpty())
+    // the analog AM's C/N 6 dB worse per 6 dB less gain (a weak station, not an overload): back after the first step
+    val (end32c, mv32c) = berRun(338, 60, { _, _ -> null }, snrOf = { g -> 26f - (338 - g) / 10f })
+    println("   C/N falling with the gain: " + mv32c.joinToString(", "))
+    check("C/N 3 dB+ worse at the first step: back at once, no second step (ends ${end32c / 10.0})",
+          end32c == 338 && mv32c.size == 2 && mv32c[1].endsWith("->33.8"))
+
+    println("33. Build 43: tick without the new AM inputs (berCount, ber, amByHd, amSnrDb) - every answer the same as build 42's GainKeeper")
+    val old42 = try { Class.forName("io.github.derek20la.hidefradio.GainKeeper42") } catch (e: ClassNotFoundException) { null }
+    if (old42 == null) println("   (skipped: GainKeeper42 is not compiled in - see gainkeepertest_38.sh)")
+    else {
+        val k42o = old42.getConstructor(IntArray::class.java).newInstance(STEPS)
+        val tick42 = old42.getMethod("tick", Long::class.java, Int::class.java, Float::class.java, Boolean::class.java, Int::class.java,
+                                     Float::class.java, Float::class.java, Boolean::class.java, Boolean::class.java, Boolean::class.java,
+                                     Float::class.java, Boolean::class.java)
+        val restart42 = old42.getMethod("restart", Long::class.java)
+        val k43 = GainKeeper(STEPS)
+        val rnd = Random(43)
+        var now = 0L; var gain = 207; var merCount = 0; var differ = 0; var moves = 0; var tries = 0
+        var base = -8f; var locked = true; var sweep = true; var fm = true; var am = false; var hdDec = true
+        k43.restart(0); restart42.invoke(k42o, 0L)
+        repeat(300_000) { n ->
+            now += 1000
+            if (rnd.nextInt(400) == 0) { base = -30f + rnd.nextFloat() * 32f }
+            if (rnd.nextInt(120) == 0) locked = !locked
+            if (rnd.nextInt(3000) == 0) {
+                k43.restart(now); restart42.invoke(k42o, now); gain = STEPS[rnd.nextInt(STEPS.size)]
+                sweep = rnd.nextBoolean(); am = rnd.nextInt(3) == 0; fm = !am && rnd.nextInt(4) != 0; hdDec = rnd.nextInt(5) != 0; locked = rnd.nextBoolean()
+            }
+            if (locked && n % 3 != 0) merCount++
+            val peak = if (rnd.nextInt(200) == 0) -99f else minOf(0f, base + (gain - 207) / 10f + rnd.nextFloat() * 3f)
+            val lo = 4f + (rnd.nextFloat() * 6f) - Math.abs(gain - 207) / 40f - (if (rnd.nextInt(6) == 0) 6f else 0f); val up = lo - 2f + rnd.nextFloat() * 4f
+            val quiet = if (hdDec && rnd.nextBoolean()) -99f else -30f - rnd.nextFloat() * 10f
+            val a = k43.tick(now, gain, peak, locked, merCount, lo, up, sweep, fm, hdDec, quiet, am)
+            val b = tick42.invoke(k42o, now, gain, peak, locked, merCount, lo, up, sweep, fm, hdDec, quiet, am) as Int
+            if (a != b) differ++
+            if (a != GainKeeper.NO_CHANGE) { gain = a; moves++; if (k43.tryingTo >= 0) tries++ }
+        }
+        check("300,000 random seconds (FM and AM), $moves gain changes ($tries tries): $differ answers differ", differ == 0 && moves > 1000 && tries > 100)
+
+        // AM with BER readings that are all good (under 9 %), in sync from the first second (so rule 4 has nothing to do):
+        // the BER try never starts - every answer is build 42's, peaks, clips and all.
+        val k43b = GainKeeper(STEPS); val k42b = old42.getConstructor(IntArray::class.java).newInstance(STEPS)
+        var berCount = 0; differ = 0; moves = 0; gain = 338; base = -8f
+        k43b.restart(0); restart42.invoke(k42b, 0L)
+        repeat(300_000) {
+            now += 1000
+            if (rnd.nextInt(400) == 0) { base = -30f + rnd.nextFloat() * 31f }
+            if (rnd.nextInt(3000) == 0) { k43b.restart(now); restart42.invoke(k42b, now); gain = STEPS[10 + rnd.nextInt(STEPS.size - 10)] }
+            berCount++
+            val ber = 0.02f + rnd.nextFloat() * 0.069f
+            val peak = if (rnd.nextInt(200) == 0) -99f else minOf(0f, base + (minOf(gain, 297) - 297) / 10f + rnd.nextFloat() * 2f)
+            val a = k43b.tick(now, gain, peak, true, 0, 0f, 0f, true, false, true, -99f, true, berCount, ber, rnd.nextBoolean(), 20f + rnd.nextFloat() * 10f)
+            val b = tick42.invoke(k42b, now, gain, peak, true, 0, 0f, 0f, true, false, true, -99f, true) as Int
+            if (a != b) differ++
+            if (a != GainKeeper.NO_CHANGE) { gain = a; moves++ }
+        }
+        check("AM, 300,000 random seconds in sync with BER 2-8.9 %: $moves gain changes, $differ answers differ from build 42", differ == 0 && moves > 200)
+    }
+
+    println("34. Build 43, AM over random seconds with BER readings anywhere (0-25 %), sync coming and going: never above the tune's gain")
+    run {
+        val k = GainKeeper(STEPS)
+        val rnd = Random(4343)
+        var now = 0L; var gain = 338; var tuned = 338; var above = 0; var moves = 0; var base = -8f; var berCount = 0
+        var locked = true; var berTries = 0; var amHd = true
+        k.restart(0)
+        repeat(300_000) {
+            now += 1000
+            if (rnd.nextInt(400) == 0) { base = -30f + rnd.nextFloat() * 31f }
+            if (rnd.nextInt(90) == 0) locked = !locked
+            if (rnd.nextInt(3000) == 0) { k.restart(now); gain = STEPS[10 + rnd.nextInt(STEPS.size - 10)]; tuned = gain; amHd = rnd.nextBoolean() }
+            if (locked) berCount++
+            val peak = if (rnd.nextInt(200) == 0) -99f else minOf(0f, base + (minOf(gain, 297) - 297) / 10f + rnd.nextFloat() * 2f)
+            val a = k.tick(now, gain, peak, locked, 0, 0f, 0f, true, false, true, -99f, true, berCount, rnd.nextFloat() * 0.25f, amHd, 15f + rnd.nextFloat() * 15f)
+            if (a != GainKeeper.NO_CHANGE) {
+                moves++
+                if (k.berTrying) berTries++
+                if (a > tuned) above++
+                gain = a
+            }
+        }
+        check("300,000 random seconds, $moves gain changes ($berTries in BER tries): $above above the tune's gain", above == 0 && moves > 500 && berTries > 100)
     }
 
     println(if (fails == 0) "ALL PASS" else "$fails FAILED")

@@ -3,8 +3,15 @@
 ## Where we stopped (2026-11-24, end of the day)
 
 - Done: 0a (harness on the Mac, baseline) and 0 (the move into `core/`, phone test passed).
-- Next: step 0b (the C API), build 43. (Build 42 went to the AM auto-gain - 1.4.2, committed on this
-  branch from the Lenovo, 2026-11-28; see `claude/Build_42_AM_autogain.md` in the claude.ai project.)
+- Next: step 0b (the C API), build 44. (Build 42 went to the AM auto-gain and build 43 to the AM
+  blend hold + AM gain BER try + the short-delay FM fix - both 1.4.2, committed on this branch from
+  the Lenovo, 2026-11-28 / 12-01; see `claude/Build_42_AM_autogain.md` and `claude/Build_43_*.md`
+  in the claude.ai project.)
+- **Before 0b, on the Mac: make a new regress baseline.** Build 43 changed the harness's output on
+  purpose: apptest prints a `dips N` column (every `.out` hash), and the AM hold changes the AM Auto
+  audio (`xeka-auto.wav`). Every FM WAV and every other output is byte-identical to build 42 (checked
+  on Linux, build 42 against build 43). After `git pull`: `cd tools/harness && sh build.sh &&
+  sh regress.sh > regress-baseline.txt`, and commit it.
 - To decide first:
   1. Install Android's command-line build tools on the MacBook (Homebrew: a JDK, the SDK
      and the NDK), so phone builds no longer need the Lenovo. The commands are shown before
@@ -50,7 +57,8 @@ ngsoftfm from GitHub). Their paths were updated but not tested.
   deleted. rtl-sdr's own CMakeLists needs `Version.cmake`, so 0b must restore both.
 
 **Build number:** from now on, every step tested on the phone gets the next build number
-(`versionCode` in `app/build.gradle.kts`), so test installs can be told apart. Step 0b = build 43 (42 = the AM auto-gain, 1.4.2).
+(`versionCode` in `app/build.gradle.kts`), so test installs can be told apart. Step 0b = build 44 (42 = the AM auto-gain,
+43 = the AM blend hold / BER try, both 1.4.2).
 A release from `main` in the meantime must skip past the branch's numbers.
 
 ## Step 0a: the harness on the Mac (done, 2026-11-24)

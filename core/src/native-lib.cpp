@@ -643,6 +643,7 @@ static bool g_hdFed = true;                                // streaming thread o
 static std::atomic<int> g_hdRest{hdsearch::SEARCHING};     // for the screen: searching / resting / looking
 static std::atomic<int> g_hdLookInS{0};                    // for the screen: seconds until the next look
 static std::atomic<bool> g_hdRestAllowed{true};            // tests only (setHdRestNative)
+static std::atomic<bool> g_amHoldAllowed{true};            // build 43, tests only (setAmHoldNative): the AM hold in blend.hpp
 
 // Called from onNrsc5Event (streaming thread): add audio to the ring,
 // but only if it belongs to the selected program (9b). The check happens
@@ -2467,6 +2468,10 @@ Java_io_github_derek20la_hidefradio_RadioEngine_startStreamNative(
     if (amMode) g_align.setHint(0);
     g_blend.setRestartLatency(amMode ? AM_BLEND_LATENCY_FRAMES : blend::RESTART_LATENCY);
     g_blend.setOffsetTolerance(amMode ? blend::OFFSET_TOLERANCE_AM : blend::OFFSET_TOLERANCE);
+    // Build 43: AM holds onto the HD - short HD gaps get a quick 50 ms dip to the analog instead of
+    // a full fade and a wait, and real dropouts get AM's own shorter waits (blend.hpp, "the AM
+    // hold"). FM: off, as ever. (Only the harness ever switches it off on AM: setAmHoldNative.)
+    g_blend.setAmHold(amMode && g_amHoldAllowed.load());
     g_drift.setPointSigma(amMode ? AM_ALIGN_SIGMA_FRAMES : 1.0);
     // ... and the clock correction does not steer on AM (1.1): with measurements good to a
     // millisecond it would take minutes to know the crystal's error to a few ppm, and a wrong
@@ -2843,6 +2848,8 @@ Java_io_github_derek20la_hidefradio_RadioEngine_getProgramsNative(JNIEnv* env, j
 //   mode        e.g. "MP3" (empty = not known yet)
 //   offsetHz, merLower, merUpper (dB, true sides), ber/berAvg/berMin/berMax (0..1, -1 = none yet)
 //   merCount         - MER readings since tuning (M10c step 2)
+//   berCount         - BER readings since tuning (build 43: one every ~1 s while synced; the
+//                      gain watchdog's "BER try" on AM counts on it to see a NEW reading)
 //   kbps, crcErrors  - of the program being played (kbps 0 = not measured yet)
 //   gainDb (-1 = tuner AGC), gainAuto 1/0, peakDbfs
 //   gainRemembered 1/0, gainSearchMs (M10c: how auto-gain found its start)
@@ -2861,7 +2868,7 @@ Java_io_github_derek20la_hidefradio_RadioEngine_getSignalNative(JNIEnv* env, job
     snprintf(buf, sizeof(buf),
              "synced=%d\nlocked=%d\neverSynced=%d\nmode=%s\noffsetHz=%.0f\n"
              "merLower=%.1f\nmerUpper=%.1f\nmerCount=%d\n"
-             "ber=%.6f\nberAvg=%.6f\nberMin=%.6f\nberMax=%.6f\n"
+             "ber=%.6f\nberAvg=%.6f\nberMin=%.6f\nberMax=%.6f\nberCount=%d\n"
              "kbps=%.1f\ncrcErrors=%lld\n"
              "gainDb=%.1f\ngainAuto=%d\npeakDbfs=%.1f\n"
              "gainRemembered=%d\ngainSearchMs=%d\n"
@@ -2873,6 +2880,7 @@ Java_io_github_derek20la_hidefradio_RadioEngine_getSignalNative(JNIEnv* env, job
              st.berCount > 0 ? st.berSum / st.berCount : -1.0,
              st.berCount > 0 ? st.berMin : -1.0f,
              st.berCount > 0 ? st.berMax : -1.0f,
+             st.berCount,                              // build 43: BER readings since the tune (the gain watchdog's AM rule 3)
              sp.kbps, sp.crcErrors,
              g_gainTenths.load() < 0 ? -1.0f : g_gainTenths.load() / 10.0f, g_gainAuto.load() ? 1 : 0, g_peakDbfs.load(),
              g_gainRemembered.load() ? 1 : 0, g_gainSearchMs.load(),
@@ -2915,9 +2923,10 @@ Java_io_github_derek20la_hidefradio_RadioEngine_getSignalNative(JNIEnv* env, job
                           : b.state == blend::HD ? "hd" : b.state == blend::TO_HD ? "toHd"
                           : b.state == blend::TO_ANALOG ? "toAnalog" : "analog";
         snprintf(buf, sizeof(buf),
-                 "blendState=%s\nblendAligned=%d\nblendMismatch=%d\nblendToHd=%d\nblendToAnalog=%d\n"
+                 "blendState=%s\nblendAligned=%d\nblendMismatch=%d\nblendToHd=%d\nblendToAnalog=%d\nblendDips=%d\n"
                  "blendHdSecs=%.0f\nblendSinceSecs=%.0f\nblendMatchDb=%.1f\nblendReason=%s\n",
                  state, b.aligned ? 1 : 0, b.mismatch ? 1 : 0, b.toHd, b.toAnalog,
+                 b.dips,                                // build 43: quick dips over short HD gaps (AM)
                  b.hdFrames / 44100.0, b.hdSince / 44100.0, b.matchDb, b.reason.c_str());
         out += buf;
         snprintf(buf, sizeof(buf), "blendSilent=%d\nblendSilentSecs=%.0f\nblendSilences=%d\n",
@@ -3454,6 +3463,15 @@ extern "C" JNIEXPORT void JNICALL
 Java_io_github_derek20la_hidefradio_RadioEngine_setHdRestNative(JNIEnv*, jobject, jboolean on) {
     g_hdRestAllowed = on == JNI_TRUE;
     LOGI("HD search rest: %s", on == JNI_TRUE ? "on" : "OFF (test)");
+}
+
+// Build 43 - tests only (the desktop harness; the app never calls it): the AM hold on / off
+// (blend.hpp: quick dips over short HD gaps, AM's own waits). Off = the AM blend exactly as in
+// build 42, for before / after comparisons. Takes effect at the next tune.
+extern "C" JNIEXPORT void JNICALL
+Java_io_github_derek20la_hidefradio_RadioEngine_setAmHoldNative(JNIEnv*, jobject, jboolean on) {
+    g_amHoldAllowed = on == JNI_TRUE;
+    LOGI("AM hold: %s", on == JNI_TRUE ? "on" : "OFF (test)");
 }
 
 // Kotlin (RadioEngine): external fun getAudioDroppedNative(): Long - values dropped because the ring was full

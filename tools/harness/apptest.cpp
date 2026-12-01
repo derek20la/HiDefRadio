@@ -8,6 +8,8 @@
 //   IQSTEP=1 = "virtual time": no waiting, the same numbers every run (see below);  PRINT=1 = a status line every second
 //   DRIFT=off = no clock correction (drift.hpp);  SIGDUMP=20 = print the app's whole status text once, at 20 s
 //   HDREST=off = the HD search never rests (hdsearch.hpp) - the engine as it was before build 9
+//   AMHOLD=off = build 43: no AM hold (blend.hpp: quick dips over short HD gaps, AM's own waits) -
+//                  the AM blend exactly as in build 42, for before / after comparisons
 //   UNMATCHED=hd = the app's default for "If the HD signal is another station's": play it anyway
 //                  (not set = stay on the analog, as every test before build 9 ran)
 //   IQLOOP=1 = play the recording round and round (rtl_stub.c)
@@ -82,6 +84,7 @@ int main(int argc, char **argv) {
     J(setBlendUnmatchedNative)(&env, nullptr, getenv("UNMATCHED") && strcmp(getenv("UNMATCHED"), "hd") == 0 ? JNI_TRUE : JNI_FALSE);
     // HDREST=off: the HD search never rests (hdsearch.hpp) - the engine as it was before build 9.
     if (getenv("HDREST") && strcmp(getenv("HDREST"), "off") == 0) J(setHdRestNative)(&env, nullptr, JNI_FALSE);
+    if (getenv("AMHOLD") && strcmp(getenv("AMHOLD"), "off") == 0) J(setAmHoldNative)(&env, nullptr, JNI_FALSE);   // build 43
     // STEREO=mono / STEREO=stereo: the FM stereo setting (default Auto, as the app ships)
     // build 21: NRSC-1 de-emphasis on analog AM - on unless AMDEEMPH=off (the app's default is on)
     J(setAmDeemphasisNative)(&env, nullptr, getenv("AMDEEMPH") && strcmp(getenv("AMDEEMPH"), "off") == 0 ? JNI_FALSE : JNI_TRUE);
@@ -183,10 +186,10 @@ int main(int argc, char **argv) {
             if (getenv("SIGDUMP") && !dumped && t >= atof(getenv("SIGDUMP"))) { dumped = true; printf("---- getSignalNative at %.2f s ----\n%s----\n", t, sig.c_str()); }
             std::map<std::string, std::string> kv; std::stringstream ss(sig); std::string line;
             while (getline(ss, line)) { size_t eq = line.find('='); if (eq != std::string::npos) kv[line.substr(0, eq)] = line.substr(eq + 1); }
-            printf("%7.2f  prog %d  synced %s  hd %-4s %2s%% demod %2s%%  align %-9s %7s ms %s fr r %s n=%s/%s  blend %-8s toHd %s toAnalog %s  '%s'  clock %s ppm (%s, in use %s, err %s fr, tuning says %s%s%s%s, scatter x%s) carrier %s Hz  rds %s '%s'%s%s same %s '%s' contest %s own %s%s\n", t, (int)J(getProgramNative)(E, nullptr),
+            printf("%7.2f  prog %d  synced %s  hd %-4s %2s%% demod %2s%%  align %-9s %7s ms %s fr r %s n=%s/%s  blend %-8s toHd %s toAnalog %s dips %s  '%s'  clock %s ppm (%s, in use %s, err %s fr, tuning says %s%s%s%s, scatter x%s) carrier %s Hz  rds %s '%s'%s%s same %s '%s' contest %s own %s%s\n", t, (int)J(getProgramNative)(E, nullptr),
                    kv["synced"].c_str(), kv["hdSearch"].c_str(), kv["hdLoadPct"].c_str(), kv["fmLoadPct"].c_str(),
                    kv["alignState"].c_str(), kv["alignMs"].c_str(), kv["alignFrames"].c_str(), kv["alignCorr"].c_str(), kv["alignCount"].c_str(), kv["alignTries"].c_str(),
-                   kv["blendState"].c_str(), kv["blendToHd"].c_str(), kv["blendToAnalog"].c_str(), kv["blendReason"].c_str(),
+                   kv["blendState"].c_str(), kv["blendToHd"].c_str(), kv["blendToAnalog"].c_str(), kv["blendDips"].c_str(), kv["blendReason"].c_str(),
                    kv["clockPpm"].c_str(), kv["clockState"].c_str(), kv["clockUsePpm"].c_str(), kv["clockErr"].c_str(), kv["clockGuessPpm"].c_str(),
                    kv["clockUnused"].empty() ? "" : "; NOT USED: ", kv["clockUnused"].c_str(), kv["clockUnused"].empty() ? "" : (" " + kv["clockUnusedPpm"]).c_str(),
                    kv["clockScatter"].c_str(), kv["fmOffsetHz"].c_str(),
