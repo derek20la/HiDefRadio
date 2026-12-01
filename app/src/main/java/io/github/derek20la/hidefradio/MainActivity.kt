@@ -1368,6 +1368,8 @@ class MainActivity : AppCompatActivity() {
      * 11d: what the blend (Auto) is doing:
      *   "HD for 42 s, analog -4.2 dB
      *    to HD 3×, to analog 2×, HD 250 s in all, last: dropout ahead"
+     * Build 43, AM: "to HD 2×, to analog 1×, quick dips 7×, HD 40 s in all, ..." - a quick dip is a
+     * 50 ms dip to the analog over a short HD gap (blend.hpp, "the AM hold"), not a fade.
      * or "analog - the HD is another station's", "sub-channel plays live"...
      */
     private fun blendRow(s: Signal): List<Pair<String, String>> {
@@ -1387,6 +1389,7 @@ class MainActivity : AppCompatActivity() {
         val level = if (s.blendMatchDb != 0f) String.format(Locale.US, ", analog %+.1f dB", s.blendMatchDb) else ""
         val history = if (s.blendToHd == 0) "" else
             "\nto HD ${s.blendToHd}×, to analog ${s.blendToAnalog}×" +
+            (if (s.blendDips > 0) ", quick dips ${s.blendDips}×" else "") +     // build 43: AM, short gaps bridged
             (if (s.blendSilences > 0) ", to silence ${s.blendSilences}×" else "") + ", HD ${s.blendHdSecs} s in all" +
             (if (s.blendReason.isNotEmpty()) ", last: ${s.blendReason}" else "")
         return listOf("Blend" to what + level + history)
@@ -1479,6 +1482,8 @@ class MainActivity : AppCompatActivity() {
      * "trying 15.7 dB…" while one runs (the Gain row shows the tried gain then).
      * Build 41: "no HD sync - trying 33.8 dB…" while the watchdog's rule 4 looks lower down for
      * the sync a tune's HD gain didn't get (GainKeeper.kt, rule 4).
+     * Build 43, AM: "high BER - trying 28.0 dB…" while the BER try runs, and "BER tries 1, kept 1"
+     * (AM sends no MER; the BER try uses the same counters - GainKeeper.kt, rule 3 on AM).
      */
     private fun watchdogRow(s: Signal): List<Pair<String, String>> {
         val keeper = RadioService.instance?.gainKeeper ?: return emptyList()
@@ -1492,7 +1497,9 @@ class MainActivity : AppCompatActivity() {
         }
         val tries = when {
             keeper.walking -> String.format(Locale.US, "no HD sync - trying %.1f dB…", keeper.tryingTo / 10.0)   // build 41
+            keeper.berTrying -> String.format(Locale.US, "high BER - trying %.1f dB…", keeper.tryingTo / 10.0)   // build 43
             keeper.tryingTo >= 0 -> String.format(Locale.US, "trying %.1f dB…", keeper.tryingTo / 10.0)
+            s.am -> "BER tries ${keeper.tries}, kept ${keeper.kept}"                                               // build 43
             else -> "MER tries ${keeper.tries}, kept ${keeper.kept}"
         }
         return listOf("Watchdog" to "$changes\n$tries")

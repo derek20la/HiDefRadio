@@ -689,12 +689,20 @@ class RadioService : Service() {
                                   // (Auto or Digital only; Analog only = the analog demodulator alone),
                                   // checked against the analog's quieting (-99 = not measured)
                                   hdDecoding = !(s.demodOn && !s.auto), quietDb = s.fmQuietDb,
-                                  am = s.am)           // build 42: the AM rules (a real clip only; never above the tune's gain)
+                                  am = s.am,           // build 42: the AM rules (a real clip only; never above the tune's gain)
+                                  // build 43, AM: the BER try (BER readings: counter + latest), and rule 4's
+                                  // walk for a tune whose gain the search chose by its HD figure, checked
+                                  // against the analog AM's carrier-to-noise. FM: none of it - nor where the
+                                  // gain does nothing (an rtl_tcp server on AM, build 32): nothing to try there.
+                                  berCount = if (s.am && !s.gainNoEffect) s.berCount else -1, ber = s.ber,
+                                  amByHd = s.am && !s.gainNoEffect && s.gainQuality >= 0,
+                                  amSnrDb = if (s.am) s.amSnrDb else -99f)
         if (newGain != GainKeeper.NO_CHANGE) {
             // (M10c step 2: "trying" = a MER try starts; the keeper decides after ~5 s.)
-            Log.i(TAG, "Gain watchdog: peak %.1f dBFS, MER %.1f / %.1f -> %.1f dB%s".format(Locale.US,
-                peak, s.merLower, s.merUpper, newGain / 10.0,
-                if (keeper.walking) " (no HD sync: walking down)" else if (keeper.tryingTo >= 0) " (trying)" else ""))
+            Log.i(TAG, "Gain watchdog: peak %.1f dBFS, MER %.1f / %.1f, BER %.2f %% -> %.1f dB%s".format(Locale.US,
+                peak, s.merLower, s.merUpper, s.ber * 100, newGain / 10.0,
+                if (keeper.walking) " (no HD sync: walking down)" else if (keeper.berTrying) " (high BER: trying lower)"   // build 43
+                else if (keeper.tryingTo >= 0) " (trying)" else ""))
             gainBusy = true
             val seq = retuneSeq.get()
             engine.execute {

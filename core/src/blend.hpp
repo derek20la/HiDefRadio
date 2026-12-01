@@ -71,6 +71,57 @@
 // that is only applied when it is not 1 - so on every ordinary station the samples come
 // out exactly as before.
 //
+// THE AM HOLD (build 43): AM holds onto the HD. Everything above was tuned on FM, where a
+// dropout is usually the start of a bad patch (a hill, an underpass, multipath while driving):
+// fade to the analog, wait (0 / 3 / 8 / 15 s, longer each time it happens again soon), and
+// come back only when 2 s of clean HD lie ahead. AM HD fails differently. On XEKAM 950 and
+// KBRT 740 at a test site and a test site (recordings of 11-28 ... 11-30) the HD is
+// good - BER ~5 % - but loses a single audio frame (2,048 samples = 92.9 ms; now and then two
+// or three: 139-278 ms) 10-25 times a minute, often in pairs 0.3-0.9 s apart, with clean HD
+// on both sides. With the FM rules each of those cost a 0.5 s fade to the analog plus the
+// wait, so Auto spent long stretches (up to 15.7 s) on AM's 5 kHz mono analog for a 0.09 s
+// hole: on the HD only 74 % of the time after it first came in (34 files; worst 26.5 %).
+// And on AM the analog is a big step down - you hear every one of those trips.
+// So on AM (setAmHold, native-lib sets it on every AM tune) a SHORT gap gets a "quick dip":
+//
+//     HD      ======================XX=================   (XX = 0.09 s lost; 0.5 s+ clean after)
+//     heard   HD HD HD HD HD HD HD \__/ HD HD HD HD HD     a 50 ms fade down to the aligned,
+//                                  ^dip                    level-matched analog, and straight back
+//
+//   - It is seen coming (the look-ahead, above), but the blend STAYS on the HD until the gap is
+//     close: the dip starts when the gap is within 50 ms (the fade) + 10 ms + the length of the
+//     current read, so the fade is down before the gap however big a buffer the audio player
+//     asks for. The 50 ms fades are raised cosines, like the 0.5 s ones, just 10x as fast.
+//   - "Short" = at most 0.3 s, and followed by at least 0.5 s of clean HD.
+//   - Gaps close together share ONE dip (merging): another short gap with less than 0.5 s of
+//     good HD before it joins the dip, up to 1 s in all. (Two dips 0.4 s apart sound busier
+//     than one a little longer - and that pattern is common: 950 at 16:33 on 11-28 had 25 gaps
+//     in under a minute.)
+//   - Back up once the next 0.5 s of HD are clean.
+//   - A dip is not a "return" to the analog: no wait after it, the escalating wait doesn't
+//     count it, and the "HD held for 10 s" counter carries on. At least 0.5 s of HD between
+//     two dips. Not back on the HD within 1.3 s -> the gap was not short after all: it becomes an
+//     ordinary fallback (counted in "to analog", the wait starts - as if it had been one all along).
+//   - Dips are counted (Status::dips): the signal details say "quick dips 7x".
+// AM also gets its own, shorter waits after an ordinary fallback - 0 / 1 / 3 / 6 s, and 1 s of
+// clean HD ahead to come back (FM: 0 / 3 / 8 / 15 s and 2 s). The analog is what costs on AM, and
+// AM's long gaps (a car passing, a sync loss) are over quickly.
+// Result on the 34 AM recordings, Auto, time on the HD after it first came in: 73.9 % -> 93.4 %
+// (worst file 26.5 % -> 43.2 %); the longest stretch of analog went from 9-16 s to usually under
+// 1 s. The dips are what matters: dips alone 90.2 %, AM's waits alone 77.2 %. Stations whose HD
+// is unusable anyway (BER 10-12 %: three of the files) stay on the analog, as before.
+// FM is not touched by any of this: there a lost frame comes with a bad patch, and the FM analog
+// (stereo, 15 kHz) is a far smaller step down from the HD.
+//
+// A STATION WITH A SHORT DELAY (build 43): the blend fades to the HD only when the next 2 s
+// (CLEAN_FRAMES) of HD are clean - so 2 s of HD must lie ahead of the play point at all. On a
+// normal FM station that is 0.3 s (we play 0.3 s behind live) + the station's analog delay
+// (~2.5 s) = ~2.8 s. 104.5 XHLTN (MX, heard at a test site 11-29) delays its analog
+// by only 1.53 s: 1.8 s ahead, less than the 2 s asked for, so Auto could NEVER go to its HD
+// (the aligner was happy, the HD clean). Now, when a station's delay leaves less than 2.1 s
+// ahead, the blend asks for what there is minus 0.1 s - at least 1 s (cleanNeed()). Every normal
+// station has 2.1 s or more and is untouched. (XHLTN in Auto: never on the HD -> 99 % of the time.)
+//
 // Threads: pushAnalog/pushHd on the streaming thread, read() on the audio
 // thread, status()/reset() from wherever. One mutex (m_), a LEAF lock: it is
 // taken while native-lib holds g_statusMutex (pushHd) - never the other way.
@@ -112,6 +163,27 @@ static const float MAX_MATCH_DB = 12.0f;                  // never scale the ana
 // (Tuned on 20 recordings with the antenna moved every ~10 s, 2026-09-28: 5/15/30 s and a
 //  60 s reset kept the analog playing far longer than the dropouts themselves.)
 static const long long DWELL_FRAMES[] = { 0, RATE * 3, RATE * 8, RATE * 15 };
+// The AM hold (build 43; see the top of the file). The numbers come from the harness runs on the
+// a test site / a test site recordings of 11-28 ... 11-30 (34 AM files with HD):
+static const long long DIP_FADE_FRAMES = RATE / 20;       // a quick dip fades in 50 ms each way (raised cosine) ...
+static const long long DIP_STEP = FADE_FRAMES / DIP_FADE_FRAMES;   // ... = the 0.5 s ramp run 10 steps at a time
+static const long long DIP_MAX_GAP = RATE * 3 / 10;       // a gap of at most 0.3 s is "short" (AM loses 0.09-0.28 s) ...
+static const long long DIP_CLEAN_AFTER = RATE / 2;        // ... when 0.5 s of clean HD follows it. Also: back up on the
+                                                          //   HD once 0.5 s ahead is clean, and a gap with less good HD
+                                                          //   than this before it joins the dip before it (merging)
+static const long long DIP_MAX_SPAN = RATE;               // one dip covers at most 1 s, merged gaps and all
+static const long long DIP_SPACING = RATE / 2;            // at least 0.5 s of HD between two dips
+static const long long DIP_LEAD = DIP_FADE_FRAMES + RATE / 100;   // start the dip when the gap is this close (60 ms)
+                                                          //   + the length of the read being made (decide's `reading`)
+static const long long DIP_GIVE_UP = RATE * 13 / 10;      // not back on the HD 1.3 s after the dip began -> an ordinary
+                                                          //   fallback (the longest dip, 1 s, plus its fades and a margin)
+// AM's own waits after an ordinary fallback (FM: DWELL_FRAMES, CLEAN_FRAMES), and the clean HD
+// ahead it asks for to come back.
+static const long long DWELL_FRAMES_AM[] = { 0, RATE * 1, RATE * 3, RATE * 6 };
+static const long long CLEAN_FRAMES_AM = RATE;            // 1 s
+// A station with a short delay (build 43, 104.5 XHLTN; see the top of the file and cleanNeed()):
+static const long long SHORT_AHEAD_SPARE = RATE / 10;     // ask for what lies ahead minus 0.1 s ...
+static const long long SHORT_AHEAD_MIN = RATE;            // ... but never for less than 1 s
 // "The HD plays alone" (see the top of the file):
 static const long long ALONE_FIRST_GOOD = RATE * 2;       // the HD must have been good this long before it comes in
 static const long long ALONE_NET_FRAMES = RATE * 10;      // this much silence -> the other station's analog is given back
@@ -134,7 +206,8 @@ struct Status {
     bool aligned = false;         // HD (when playing) is time-aligned with the analog
     bool mismatch = false;        // the aligner says the HD1 and the analog don't match (another station?)
     int toHd = 0, toAnalog = 0;   // fades started, since the tune
-    long long hdFrames = 0;       // frames played from the HD (blended) since the tune
+    int dips = 0;                 // build 43: quick dips over short HD gaps (AM), since the tune
+    long long hdFrames = 0;      // frames played from the HD (blended) since the tune
     long long hdSince = 0;        // frames since the current HD stretch began (0 when not on HD)
     float matchDb = 0;            // the analog level correction in use (dB, negative = turned down)
     std::string reason;           // why the last fade happened (for the details)
@@ -163,6 +236,7 @@ public:
         matchDb_ = 0; matchTargetDb_ = 0;
         alone_ = false; heardAnalog_ = true; aGain_ = 1.0f; rampStep_ = 1;     // "the HD plays alone" 
         hdGoodRun_ = 0; silentFrames_ = 0; needGood_ = ALONE_FIRST_GOOD;
+        dip_ = false; sinceDip_ = DIP_SPACING; dipStart_ = 0;   // the AM hold (build 43): the first dip may come at once
         st_ = Status();
     }
 
@@ -205,6 +279,14 @@ public:
         // is empty, so without it the reader would simply play everything as it arrives and the
         // latency would be one block, not 3 s.
         holdBack_ = std::max(0LL, latency_ - RESTART_LATENCY);
+    }
+    // Build 43: the AM hold (see the top of the file) - quick dips over short HD gaps, and AM's
+    // own shorter waits after a real dropout. native-lib turns it on for every AM tune and off
+    // for FM (the harness can switch it off to compare: AMHOLD=off). Off = everything exactly as
+    // in build 42. Not cleared by reset() - native-lib sets it on every tune.
+    void setAmHold(bool on) {
+        std::lock_guard<std::mutex> lock(m_);
+        amHold_ = on;
     }
     // How far the aligner's figure may move before the blend re-aligns (fade out, new offset,
     // fade in): 3 frames on FM, where the alignment is good to a fraction of a frame; 100 on
@@ -298,6 +380,7 @@ public:
             play_ = std::max(0LL, aWritten_ - latency_);
             restart_ = false;
             if (state_ != ANALOG) { state_ = ANALOG; ramp_ = 0; }   // start on the analog...
+            if (dip_) { dip_ = false; rampStep_ = 1; }    // (build 43: a quick dip that was running is over)
             hdStreak_ = 0; dwellUntil_ = 0;
             // ...unless the HD is ready this very moment (see decide): coming back
             // to HD1 from a sub-channel, the aligner still has its measurement and the HD ring
@@ -320,7 +403,7 @@ public:
         if (al.accepted > 0) matchTargetDb_ = std::max(-MAX_MATCH_DB, std::min(MAX_MATCH_DB, -al.gainDb));
         else matchTargetDb_ = 0;
         if (foreign_) matchTargetDb_ = 0;                 // that measurement belongs to another programme
-        decide(al);                                       // state changes, once per read (every ~46 ms)
+        decide(al, (long long)n);                         // state changes, once per read (every ~46 ms)
         const float aTarget = heardAnalog_ ? 1.0f : 0.0f; // the analog leg, heard or muted
         const float aStep = 1.0f / (float)FADE_FRAMES;
 
@@ -338,7 +421,8 @@ public:
                 l *= aGain_; r *= aGain_;
             }
             if (state_ != ANALOG) {
-                // the blend ramp: 0 = analog, 1 = HD (rampStep_ is 1, or 4 to and from silence)
+                // the blend ramp: 0 = analog, 1 = HD (rampStep_ is 1, or 4 to and from silence,
+                // or 10 in a quick dip - build 43)
                 if (state_ == TO_HD && ramp_ < FADE_FRAMES) ramp_ = std::min(FADE_FRAMES, ramp_ + rampStep_);
                 else if (state_ == TO_ANALOG && ramp_ > 0) ramp_ = std::max(0LL, ramp_ - rampStep_);
                 float g = 0.5f - 0.5f * std::cos((float)M_PI * (float)ramp_ / (float)FADE_FRAMES);
@@ -350,8 +434,18 @@ public:
                 }
                 l = (1 - g) * l + g * hl;
                 r = (1 - g) * r + g * hr;
-                if (state_ == TO_HD && ramp_ == FADE_FRAMES) { state_ = HD; }
-                if (state_ == TO_ANALOG && ramp_ == 0) {
+                if (state_ == TO_HD && ramp_ == FADE_FRAMES) {
+                    state_ = HD;
+                    // Build 43: back up from a quick dip - the dip is over. Fades go back to
+                    // 0.5 s, and the 0.5 s before the next dip may start counts from here.
+                    if (dip_) { dip_ = false; rampStep_ = 1; sinceDip_ = 0; }
+                }
+                if (state_ == TO_ANALOG && ramp_ == 0 && dip_) {
+                    // Build 43: down in a quick dip (the AM hold) - the analog stands in for a
+                    // short gap. Not a "return" to the analog: no wait, the counters untouched;
+                    // decide() brings the HD back as soon as the gap is behind us.
+                    state_ = ANALOG;
+                } else if (state_ == TO_ANALOG && ramp_ == 0) {
                     state_ = ANALOG;
                     // Came back to analog: wait before trying HD again (longer each time it
                     // happens again soon - a signal on the edge would otherwise flap).
@@ -359,13 +453,14 @@ public:
                     else {
                     if (hdStreak_ >= HD_HELD_RESET) returns_ = 0;
                     if (reversible_) {                    // came back because of a dropout
-                        dwellUntil_ = play_ + DWELL_FRAMES[std::min(returns_, 3)];
+                        dwellUntil_ = play_ + dwellFor(returns_);   // (build 43: AM's own waits on AM)
                         returns_++;
                     }
                     }
                     hdStreak_ = 0;
                 }
                 if (state_ == HD || state_ == TO_HD) { st_.hdFrames++; hdStreak_++; }
+                if (state_ == HD) sinceDip_++;            // build 43: HD played since the last quick dip
             }
             out[2 * i] = clip(l);
             out[2 * i + 1] = clip(r);
@@ -403,6 +498,34 @@ private:
         return true;
     }
 
+    // Build 43: is HD frame f received and good? (hdClean for one frame.)
+    bool hdGoodAt(long long f) const {
+        return f >= hdOldest_ && f < hdFrontier_ && hdGood_[(size_t)(f % (long long)HD_RING)];
+    }
+
+    // How long to wait on the analog after a fade back to it, the `returns`-th time in a row:
+    // FM 0 / 3 / 8 / 15 s; AM with the hold (build 43) 0 / 1 / 3 / 6 s.
+    long long dwellFor(int returns) const {
+        return (amHold_ ? DWELL_FRAMES_AM : DWELL_FRAMES)[std::min(returns, 3)];
+    }
+
+    // Build 43 - a station with a short delay (104.5 XHLTN, see the top of the file): how much
+    // clean HD to ask for before going to it, with the HD `offset` frames ahead of the analog.
+    // `want` = the usual figure (2 s, AM 1 s). When this station can't give us want + 0.1 s of
+    // HD ahead of the play point - XHLTN ~1.6-1.8 s, normal stations ~2.8 s - ask for what it
+    // can give minus 0.1 s (room for nrsc5 handing its audio over in steps: the newest HD
+    // frame wanders +-0.08 s around the newest analog one), but never for less than 1 s.
+    // "What it can give" comes from the station's delay - how far we play behind the newest
+    // analog, plus how far its HD runs ahead of its analog - not from the HD received so far:
+    // when the HD stops coming (a sync loss) what is left of it shrinks second by second, and
+    // that must not lower the bar. So every station with 2.1 s or more ahead gets `want`,
+    // exactly as before, whatever its HD does.
+    long long cleanNeed(long long offset, long long want) const {
+        const long long ahead = (aWritten_ - play_) + offset;
+        if (ahead >= want + SHORT_AHEAD_SPARE) return want;
+        return std::max(SHORT_AHEAD_MIN, ahead - SHORT_AHEAD_SPARE);
+    }
+
     void startFade(State to, bool aligned, long long offset, const char *why) {
         if (to == TO_HD) { offset_ = offset; aligned_ = aligned; st_.toHd++; }
         else st_.toAnalog++;
@@ -422,17 +545,40 @@ private:
     }
 
     // Called with m_ held, once per read(): should the blend change direction?
-    void decide(const align::Status &al) {
+    // `reading` = how many frames this read() is about to play (build 43: a quick dip must be
+    // down before the gap, and this read plays on without another decision).
+    void decide(const align::Status &al, long long reading) {
         bool alignedOk = al.state == 2;
         bool noMatch = al.state == 3 && play_ >= NOMATCH_FRAMES;
         st_.mismatch = noMatch;
         bool resume = resume_;                            // the first decision after a (re)start
         resume_ = false;
         if (foreign_ || alone_) { decideAlone(resume); return; }   // the analog is another station's
+        if (state_ == ANALOG && dip_) {
+            // Build 43, the AM hold: down in a quick dip over a short gap. Back up as soon as the
+            // next 0.5 s of HD are clean (the gap - or the merged gaps - behind us), with the same
+            // 50 ms fade (rampStep_ is still DIP_STEP). The offset stays: the aligner hasn't moved.
+            if (hdClean(play_ - offset_, DIP_CLEAN_AFTER)) {
+                state_ = TO_HD; st_.reason = "HD back after a short gap";
+            } else if (play_ - dipStart_ > DIP_GIVE_UP) {
+                // Not back after 1.3 s: the gap was longer than it looked (more frames went
+                // missing behind it). From here it is an ordinary fallback, exactly as if the blend
+                // had faded down for it: counted as "to analog", the wait (AM's) starts, the
+                // escalation counts it, and the "HD held" counter starts over.
+                dip_ = false; rampStep_ = 1;
+                if (hdStreak_ >= HD_HELD_RESET) returns_ = 0;
+                dwellUntil_ = play_ + dwellFor(returns_);
+                returns_++; hdStreak_ = 0;
+                st_.toAnalog++; st_.reason = "dropout ahead";
+            }
+            return;
+        }
         if (state_ == ANALOG) {
             if (play_ < dwellUntil_) return;
             if (alignedOk) {
-                if (hdClean(play_ - al.offsetFrames, CLEAN_FRAMES))
+                // How much clean HD ahead before fading to it: 2 s (AM with the hold: 1 s) - or,
+                // on a station with a short delay, what there is (build 43, cleanNeed).
+                if (hdClean(play_ - al.offsetFrames, cleanNeed(al.offsetFrames, amHold_ ? CLEAN_FRAMES_AM : CLEAN_FRAMES)))
                     goToHd(resume, true, al.offsetFrames, "HD is good");
             } else if (noMatch && (unmatchedPlaysHd_ || sameStation_ == SAME_YES)) {
                 // No time alignment possible: play the HD ~0.3 s behind live (a one-time jump).
@@ -459,16 +605,72 @@ private:
         // during the 0.5 s crossfade - nothing like a fade out and in.
         long long tol = std::max((long long)tolerance_, (long long)al.toleranceFrames);
         bool realign = aligned_ && alignedOk && std::llabs(al.offsetFrames - offset_) > tol;
+        // Build 43, the AM hold: something bad ahead while on the (aligned) HD - a short gap that
+        // a quick dip can bridge? Then stay on the HD until the gap is close, and dip.
+        if (bad && !realign && amHold_ && aligned_ && state_ == HD && sinceDip_ >= DIP_SPACING) {
+            switch (shortGapAhead(look, reading)) {
+            case GAP_NOT_YET:                             // short, but not close yet: stay on the HD
+                return;
+            case GAP_DIP_NOW:                             // short and close: down, 50 ms
+                state_ = TO_ANALOG; rampStep_ = DIP_STEP; dip_ = true;
+                reversible_ = false;                      // (the dip comes back up by its own rule, above)
+                dipStart_ = play_; st_.dips++; st_.reason = "short gap - quick dip";
+                return;
+            case GAP_NOT_SHORT:                           // a real dropout: the ordinary fade, below
+                break;
+            }
+        }
         if (bad || realign) {
             if (state_ != TO_ANALOG) {
                 startFade(TO_ANALOG, aligned_, offset_, bad ? "dropout ahead" : "re-aligning");
                 reversible_ = bad;                        // a re-alignment must finish (new offset on the way back)
             }
-        } else if (state_ == TO_ANALOG && reversible_ && hdClean(play_ - offset_, CLEAN_FRAMES)) {
+        } else if (state_ == TO_ANALOG && reversible_ && hdClean(play_ - offset_, cleanNeed(offset_, CLEAN_FRAMES))) {
             // The problem ahead went away (a piece arrived late?) and the next 2 s are
-            // clean: go straight back up instead of finishing the fade.
+            // clean: go straight back up instead of finishing the fade. (Build 43: or, on a
+            // station with a short delay, what there is ahead - cleanNeed.)
             state_ = TO_HD; st_.reason = "HD is good again";
         }
+    }
+
+    // Build 43, the AM hold - what is the first bad stretch in the next `look` frames of HD?
+    //   GAP_DIP_NOW   short (<= 0.3 s, with merging: up to 1 s of short gaps close together),
+    //                 followed by 0.5 s of clean HD, and close: time for the quick dip
+    //   GAP_NOT_YET   the same, but not close yet - stay on the HD for now
+    //   GAP_NOT_SHORT none of that (a long gap, or one we can't see the end of): the ordinary fade
+    // "Close" = the gap begins within DIP_LEAD (the 50 ms fade + 10 ms) + `reading` (this read()
+    // plays that much before the next decision): the fade is all the way down before the gap.
+    //
+    //   HD:   ....good....XX..good..XXX....good, 0.5 s or more....
+    //                     b0      b1                           (b0 = first bad frame,
+    //                     |<- one dip, at most 1 s ->|          b1 = the first good one after
+    //                                                            the last gap that joins in)
+    // A gap joins the one before it when the good HD between them is less than 0.5 s (the dip
+    // would barely be back up before it had to go down again). Frames not received yet count as
+    // bad, but a stretch we can't see the end of is never called short.
+    enum GapAhead { GAP_NOT_SHORT, GAP_NOT_YET, GAP_DIP_NOW };
+    GapAhead shortGapAhead(long long look, long long reading) const {
+        const long long h = play_ - offset_;              // the HD frame for the play point
+        long long b0 = -1;                                // the first bad frame ahead
+        for (long long f = h; f < h + look; f++) if (!hdGoodAt(f)) { b0 = f; break; }
+        if (b0 < 0) return GAP_NOT_SHORT;                 // (nothing bad in the look-ahead: not our case)
+        long long b1 = b0;                                // walk to the end of this gap ...
+        while (b1 < b0 + DIP_MAX_GAP + 1 && !hdGoodAt(b1)) b1++;
+        if (b1 - b0 > DIP_MAX_GAP) return GAP_NOT_SHORT;  // ... longer than 0.3 s: a real dropout
+        // Merging: while the good HD after the gap is less than 0.5 s, the next gap belongs to
+        // this dip too (if it is short itself and the whole dip stays within 1 s).
+        while (!hdClean(b1, DIP_CLEAN_AFTER) && b1 - b0 <= DIP_MAX_SPAN) {
+            long long g = b1;                             // the next bad frame after this good stretch
+            while (g < b1 + DIP_CLEAN_AFTER && hdGoodAt(g)) g++;
+            if (g >= hdFrontier_) break;                  // not received yet: can't tell (-> not short, below)
+            long long e = g;                              // the end of that gap
+            while (e < g + DIP_MAX_GAP + 1 && !hdGoodAt(e)) e++;
+            if (e - g > DIP_MAX_GAP) return GAP_NOT_SHORT;   // a long gap behind the short one
+            b1 = e;
+        }
+        if (b1 - b0 > DIP_MAX_SPAN) return GAP_NOT_SHORT; // more than 1 s of gaps: a bad patch, not a blip
+        if (!hdClean(b1, DIP_CLEAN_AFTER)) return GAP_NOT_SHORT;   // no 0.5 s of clean HD after it (yet)
+        return b0 - h > DIP_LEAD + reading ? GAP_NOT_YET : GAP_DIP_NOW;
     }
 
     // The decisions while the analog on this frequency is another station's
@@ -481,6 +683,7 @@ private:
             alone_ = true; heardAnalog_ = true; aGain_ = 1.0f; rampStep_ = 1;
             needGood_ = ALONE_FIRST_GOOD; silentFrames_ = 0;
             dwellUntil_ = 0; returns_ = 0;
+            dip_ = false;                                 // (build 43: a quick dip doesn't carry over into these rules)
         }
         const bool onHd = state_ == HD || state_ == TO_HD;
         if (!foreign_ || !unmatchedPlaysHd_) {
@@ -555,9 +758,14 @@ private:
     bool alone_ = false;                                  // ... and decideAlone() is in charge
     bool heardAnalog_ = true;                             // what stands in for the HD: the analog (true) or silence
     float aGain_ = 1.0f;                                  // the analog leg's gain, slewing to 1 (heard) or 0 (muted)
-    long long rampStep_ = 1;                              // fade speed: 1 = 0.5 s, ALONE_FAST = 0.125 s
+    long long rampStep_ = 1;                              // fade speed: 1 = 0.5 s, ALONE_FAST = 0.125 s, DIP_STEP = 50 ms (build 43)
     long long hdGoodRun_ = 0;                             // frames of good HD in one piece, up to the newest
     long long silentFrames_ = 0, needGood_ = ALONE_FIRST_GOOD;
+    // The AM hold (build 43)
+    bool amHold_ = false;                                 // setAmHold: quick dips + AM's own waits (AM tunes)
+    bool dip_ = false;                                    // a quick dip is running (down, or on its way down or up)
+    long long sinceDip_ = DIP_SPACING;                    // frames of HD played since the last dip ended
+    long long dipStart_ = 0;                              // play_ when the running dip began (DIP_GIVE_UP)
     Status st_;
 };
 
