@@ -14,8 +14,8 @@
 - Step 1, the Mac command-line radio, is done (below): build 45, tested with the V4 on the
   MacBook in downtown Los Angeles (2026-12-03, passed; AM HD can't be received there).
 - **Now: step 2** (Derek, 2026-12-03: the gain watchdog into the core first, then SwiftUI;
-  PLAN.md, "How step 2 is done"): 2a-1 done (below); 2a-2 - the engine runs the watchdog - coded
-  and proven on the Mac (below), its phone test is build 46. Then 2b, the SwiftUI window.
+  PLAN.md, "How step 2 is done"): 2a-1 and 2a-2 done (below) - the engine runs the watchdog;
+  build 46, phone test passed (2026-12-03). Next: 2b, the SwiftUI window.
   Still open from the field test: the 1.4.2 release (builds 42 + 43, by merging macos-port into
   main), KIOZ alignment, the AM aligner's slow start, `app/build.gradle.kts` CRLF. It brings the macOS libusb backend into
   `core/CMakeLists.txt`, and the first real test of `hidef_open_usb_index` / `hidef_list_dongles`
@@ -123,7 +123,7 @@
    the rounding), each differed within the first runs.
 3. Not run: regress.sh and the Android build - nothing includes gainkeeper.hpp yet (2a-2).
 
-**2a-2, the engine runs the watchdog (coded 2026-12-03; phone test = build 46):**
+**2a-2, the engine runs the watchdog (done 2026-12-03; build 46, phone test passed):**
 - `engine.h`: `hidef_watch_gain(nowMs, &out)`, once a second, a control call (it sets the gain).
   The answer, `hidef_gain_watch`: what it did (OFF / RESTARTED / STEADY / CHANGED), from -> to
   and why (rules / a MER try / the no-sync walk / the AM BER try), the readings it used (for the
@@ -168,8 +168,21 @@
    61,274 ticks.
 3. The Mac build (`cmake --build macos/build`): 0 warnings. `assembleDebug`: BUILD SUCCESSFUL,
    0 warnings; the APK has `watchGainNative` (native) and `GainWatch` (dex), no `GainKeeper`.
-4. Still to do: the phone test, build 46 (the log's "Gain watchdog: ..." lines and the details'
-   Watchdog row as before), and hidefradio's live watchdog with the V4.
+4. Phone test, build 46 (built and installed from the MacBook with `adb install -r`, the first
+   install from this Mac - the phone had to allow its USB debugging key; moto g stylus 5G 2024,
+   V4, downtown Los Angeles, FM; 2026-12-03, passed). Derek: the Watchdog row updated and the
+   blend stayed smooth. The log (12:11-12:15):
+   - 7 gain changes, all MER tries on 104.3 MYFM, each logged twice in the same millisecond - the
+     engine's "Gain watchdog: 1.4 -> 2.7 dB" and RadioService's line in the old format ("peak
+     -7.6 dBFS, MER 8.5 / 11.2, BER 0.33 % -> 2.7 dB (trying)"): the engine sets the gain inside
+     the call. Two tries went back after 4-5 s (worse MER); 1.4 -> 2.7 was kept, and a try on to
+     3.7 went back to 2.7.
+   - Remembering, end to end: 104.3 came back at 12:12:58 with the old "remembered 1.4 dB (15.4
+     when chosen)"; after the kept try and 20 s at 2.7, at 12:14:51 with "remembered 2.7 dB ...
+     0.0 when chosen" - 0 = "tested", written by GainMemory.set from the engine's answer.
+   - Retunes (104.3 -> 95.5 KLOS -> 104.3, and more): no watchdog action right after a tune (the
+     first call after one only restarts). No crash of the app.
+5. Not run yet: hidefradio's live watchdog with the V4 on the Mac.
 
 ## Step 1: the Mac command-line radio (done, 2026-12-03; build 45 tested on the MacBook)
 
