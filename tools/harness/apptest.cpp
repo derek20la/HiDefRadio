@@ -29,6 +29,7 @@
 // what the run cost: the two loads the app shows in its signal details (demod, HD decode),
 // averaged over the run, and the processor time of the whole harness per second of radio.
 #include "engine.cpp"
+#include "jni.cpp"          // 0b: the Android app's JNI wrappers - the J(...) calls below go through them
 extern "C" { extern void (*rtl_stub_after_block)(double seconds); extern volatile int rtl_stub_eof; }
 #include <map>
 #include <sstream>

@@ -219,7 +219,11 @@ target_link_libraries(nrsc5 PUBLIC faad_hdc fftw3f rtlsdr m)
 # used in the AndroidManifest.xml file.
 add_library(${CMAKE_PROJECT_NAME} SHARED
         # List C/C++ source files with relative paths to this CMakeLists.txt.
-        ${HIDEF_CORE}/src/engine.cpp)
+        ${HIDEF_CORE}/src/engine.cpp      # the engine (macOS port 0b: plain C++, no JNI in it)
+        jni.cpp)                          # 0b: Kotlin's JNI functions, wrapping the engine's C API
+
+# 0b: core/include holds engine.h, the engine's plain-C API ("hidef/engine.h"), shared with the Mac app.
+target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE ${HIDEF_CORE}/include)
 
 # Specifies libraries CMake should link to your target library. You
 # can link libraries from various origins, such as libraries defined in this

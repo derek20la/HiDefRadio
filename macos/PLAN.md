@@ -176,8 +176,9 @@ tools/harness/                 builds from core/; from 0b it calls engine.h dire
   `hidef_free()`: one call, no buffer size to guess (Swift: `defer { hidef_free(p) }`). `jni.cpp`
   turns it into the same Java string as today (`NewStringUTF`, or the UTF-16 helper where it is
   used today).
-- Arrays: small fixed ones (gain steps, the IQ-record figures) go into a buffer the caller passes;
-  logo and art bytes come back allocated, with their length, freed with `hidef_free()`.
+- Arrays: the IQ-record figures (two numbers) go into a buffer the caller passes; gain steps and
+  logo / art bytes come back allocated, with their count, freed with `hidef_free()` (0b-1: gain
+  steps too, since their number isn't fixed).
 - `hidef_read_audio(int16_t *buf, int frames, int timeout_ms)` writes into the caller's buffer;
   `jni.cpp` copies it into the `ShortArray` as today.
 - All 44 functions stay, the 3 harness switches included (the Mac CLI will use them too).

@@ -98,7 +98,7 @@ the same station, a strong one, the same FM stereo setting. With `SPEEDTEST` the
 line's "whole harness" figure includes the test's own work.
 
 How it works: `rtl_stub.c` is a fake librtlsdr that "receives" the file, `fftw3.h` is a tiny
-stand-in for FFTW, `apptest.cpp` includes `engine.cpp` and calls its JNI functions with a
+stand-in for FFTW, `apptest.cpp` includes `engine.cpp` and (since 0b) `app/src/main/cpp/jni.cpp`, and calls the JNI functions with a
 fake `JNIEnv`. nrsc5, FAAD2 and the librtlsdr headers are copied into `build/` from the app's
 vendored copies (`core/external`), so the harness runs exactly the decoder the app
 ships, HiDef Radio's nrsc5 patches included (until build 26 it downloaded them from GitHub).

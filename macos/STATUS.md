@@ -5,8 +5,9 @@
 - Done: 0a (harness on the Mac, baseline), 0 (the move into `core/`, phone test passed), the
   regress baseline for build 43, and all three "before 0b" pieces: the Dec 2 recordings in
   `regress.sh`, the blend counter fix, the Android build tools on the MacBook (below).
-- Next: step 0b (the C API), the next build number (44, unless the 1.4.2 release takes it
-  first). (Build 42 went to the AM auto-gain and build 43 to the AM
+- Now: step 0b (the C API), one sub-step at a time (PLAN.md, "How 0b is done"): 0b-1 done
+  (below), next 0b-2. Its phone test gets the next build number (44, unless the 1.4.2 release
+  takes it first). (Build 42 went to the AM auto-gain and build 43 to the AM
   blend hold + AM gain BER try + the short-delay FM fix - both 1.4.2, committed on this branch from
   the Lenovo, 2026-11-28 / 12-01; see `claude/Build_42_AM_autogain.md` and `claude/Build_43_*.md`
   in the claude.ai project.)
@@ -89,6 +90,29 @@
      phone test.
   4. Then 0b, proven identical against step 2's baseline; its phone build carries the
      counter fix too (one phone test for both).
+
+## Step 0b: the C API (in progress)
+
+**0b-1, the split (done 2026-12-02):**
+- First `git mv core/src/native-lib.cpp core/src/engine.cpp` alone (19958c7), with every path
+  that points at it; comments that describe history keep the old name. IDENTICAL.
+- `core/include/hidef/engine.h`: the 44 functions + `hidef_free`, plain C, each commented from
+  RadioEngine.kt's own comments. `engine.cpp` implements them: its 44 JNI entry points were
+  converted by a script that checked every replacement's count; no JNI is left in it.
+- `app/src/main/cpp/jni.cpp`: the 44 JNI functions under Kotlin's names, only type conversions.
+  9b's `toJString` moved here unchanged and serves the same three calls (status, programs,
+  signal); the rest use `NewStringUTF` as before. `readAudio` keeps its reused buffer and copies
+  into the Kotlin array outside the engine's lock, as before.
+- Android CMake: + `jni.cpp`, + `core/include`. Harness: `build.sh` copies `engine.h` and
+  `jni.cpp` next to the engine (no new flag, so the "# build:" lines are unchanged);
+  `apptest.cpp` includes `jni.cpp`, so its `J(...)` calls go through the Android wrappers.
+
+**Proof:**
+1. `regress.sh check`: IDENTICAL (the harness through `jni.cpp` -> `engine.h` -> `engine.cpp`).
+2. Mac `assembleDebug`: successful, 0 warnings in the whole log. `libhidefradio.so` (arm64-v8a)
+   exports the same 44 `Java_..._RadioEngine_` functions, plus the 45 `hidef_` ones. (The debug
+   APK grew from 8.9 to 11 MB on disk only: Gradle updates debug APKs in place and left the old
+   library's 2.3 MB as a gap; the entries add up to 9.2 MB, as before.)
 
 ## Step 0: the move into core/ (done, 2026-11-24; phone test passed)
 
