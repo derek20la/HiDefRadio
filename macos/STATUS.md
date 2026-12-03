@@ -5,8 +5,8 @@
 - Done: 0a (harness on the Mac, baseline), 0 (the move into `core/`, phone test passed), the
   regress baseline for build 43, and all three "before 0b" pieces: the Dec 2 recordings in
   `regress.sh`, the blend counter fix, the Android build tools on the MacBook (below).
-- Now: step 0b (the C API), one sub-step at a time (PLAN.md, "How 0b is done"): 0b-1 to
-  0b-4 done (below), next 0b-5 (the pins). Its phone test gets the next build number (44, unless the 1.4.2 release
+- Now: step 0b (the C API), one sub-step at a time (PLAN.md, "How 0b is done"): all five
+  sub-steps done (below). Next: 0b's phone test, build 44, built and installed from the MacBook. Its phone test gets the next build number (44, unless the 1.4.2 release
   takes it first). (Build 42 went to the AM auto-gain and build 43 to the AM
   blend hold + AM gain BER try + the short-delay FM fix - both 1.4.2, committed on this branch from
   the Lenovo, 2026-11-28 / 12-01; see `claude/Build_42_AM_autogain.md` and `claude/Build_43_*.md`
@@ -174,6 +174,34 @@ rtl_tcp connection yet.
    `Java_..._RadioEngine_` functions and the 45 `hidef_` ones.
 3. `regress.sh` not run: the harness builds with its own `build.sh` and reads no CMake file, so
    0b-4 can't change it.
+
+**0b-5, the pins (done 2026-12-03):**
+- `core/external/PINS.md`: one pin line per library (git: a commit hash; tar: a release URL and
+  its SHA-256), what each is, our changes, and how the copies were checked. `tools/vendor.sh
+  <lib>|all` reads the pin from there, fetches exactly that version, keeps this repo's way
+  (LF line endings, nothing executable), applies our patch, replaces `core/external/<lib>`, and
+  warns about files a `.gitignore` inside the library would hide.
+- Each vendored copy was compared with its upstream (5 downloads, with Derek's OK): nrsc5 =
+  `derek20la/nrsc5` 9dff25a; FFTW = the 3.3.10 release + one line in `neon.c`, now
+  `core/external/patches/fftw.patch` (its CMakeLists' "3.3.9" is upstream's slip); libusb =
+  the 1.0.30 release (only line endings differ: 23 Windows files); FAAD2 = tag 2.11.2 + nrsc5's
+  HDC patch; rtl-sdr-blog = upstream `aed0ea1` (the closest of its 485 commits) + our
+  `rtlsdr_open_fd()`.
+- The rtl-sdr-blog fork (with Derek's OK): github.com/derek20la/rtl-sdr-blog, branch `hidef` =
+  `aed0ea1` + one commit with our patch: `6927dce`.
+- rtl-sdr-blog's two missing files are back: `cmake/Modules/Version.cmake` and
+  `cmake/rtlsdrConfig.cmake` (added with `git add -f`; its own `.gitignore` says `*.cmake`).
+- README and the app's NOTICES.txt (the licences screen) name the fork and the FFTW change.
+
+**Proof:**
+1. `vendor.sh all` re-vendored all five libraries from their pins: every SHA-256 and commit
+   matched, both patches applied, and git saw no change in any existing file (content or mode).
+   The only difference: the two restored cmake files.
+2. Mac `assembleDebug`: successful, 0 warnings. (vendor.sh gives files their commit's or
+   release's date, so the build only recompiled rtl-sdr-blog, whose fork commit is new; the
+   contents were byte-identical anyway.)
+3. `regress.sh check` (the harness's copies of FAAD2 and rtl-sdr-blog deleted first, so they
+   came from the re-vendored files): IDENTICAL.
 
 ## Step 0: the move into core/ (done, 2026-11-24; phone test passed)
 

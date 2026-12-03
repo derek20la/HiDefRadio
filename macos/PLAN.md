@@ -136,9 +136,10 @@ tools/harness/                 builds from core/; from 0b it calls engine.h dire
     Without it, the program is killed by SIGPIPE when an rtl_tcp server drops the
     connection.
 - **CMake:** one `core/CMakeLists.txt` that both apps include.
-- **Pins:** `core/external/PINS.md` plus `tools/vendor.sh <lib> <commit>`, which downloads
-  that commit into `core/external/<lib>` so `git diff` shows exactly what changed. Updating a
-  library then means changing one pin and running one command.
+- **Pins:** `core/external/PINS.md` plus `tools/vendor.sh <lib>`, which downloads the pinned
+  version into `core/external/<lib>` so `git diff` shows exactly what changed. Updating a
+  library then means changing one pin and running one command. (0b-5: vendor.sh reads the pin
+  from PINS.md itself, so each pin is written in one place only, not on the command line.)
   - **Before switching any library to `vendor.sh`,** check that today's vendored copy
     matches what is being pinned. If it doesn't, the difference is saved as a patch file
     (`core/external/patches/<lib>.patch`) and listed in `PINS.md`.
