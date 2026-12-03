@@ -1,22 +1,41 @@
 # macOS port: status
 
-## Where we stopped (2026-11-24, end of the day)
+## Where we stopped (2026-12-02)
 
-- Done: 0a (harness on the Mac, baseline) and 0 (the move into `core/`, phone test passed).
+- Done: 0a (harness on the Mac, baseline), 0 (the move into `core/`, phone test passed), and the
+  regress baseline for build 43 (below).
 - Next: step 0b (the C API), build 44. (Build 42 went to the AM auto-gain and build 43 to the AM
   blend hold + AM gain BER try + the short-delay FM fix - both 1.4.2, committed on this branch from
   the Lenovo, 2026-11-28 / 12-01; see `claude/Build_42_AM_autogain.md` and `claude/Build_43_*.md`
   in the claude.ai project.)
-- **Before 0b, on the Mac: make a new regress baseline.** Build 43 changed the harness's output on
-  purpose: apptest prints a `dips N` column (every `.out` hash), and the AM hold changes the AM Auto
-  audio (`xeka-auto.wav`). Every FM WAV and every other output is byte-identical to build 42 (checked
-  on Linux, build 42 against build 43). After `git pull`: `cd tools/harness && sh build.sh &&
-  sh regress.sh > regress-baseline.txt`, and commit it.
+- **Regress baseline for build 43 (done on the Mac, 2026-12-02).** Harness rebuilt at 890d994.
+  `sh regress.sh check` against the old (build 41) baseline said NOT IDENTICAL, exactly where
+  expected: all 17 apptest `.out` hashes (the new `dips N` column) and `xeka-auto.wav` (the AM
+  hold). Every other WAV (kmzt, kklq, kost, z90, xeka-hd) and every stand-alone test output still
+  matched. New engine sources hash `27a8e2276e10d3c3`; compiler and flags unchanged. That the
+  `.out` files differ *only* by the dips column was checked on Linux (build 42 against 43), not
+  again on the Mac. Note: `amgaintest` (new in build 43) is built but is not part of `regress.sh`.
+- **Field test, build 43 (San Juan Capistrano, 12-01 / 12-02;
+  `claude/Field_test_2026-12-02_build43_SJC.md` in the claude.ai project):** AM HD held 95-100 %
+  after the first lock (950 and 740), BER 3-5 %, the BER try never fired; no behaviour changes
+  needed. What it leaves:
+  - A cosmetic counter fix in `blend.hpp` `decide()`: a quick dip that meets a second short gap
+    while fading back up is counted as "to analog" (and gets the "dropout ahead" reason). Audio
+    byte-identical in the harness, but the counter and reason text change, so `.out` logs can.
+    See decide item 3.
+  - To watch: one 950 tune took 58.9 s to sync (every other tune 1.2-2.9 s). If it happens again,
+    start an IQ recording right after tuning, so the acquisition can be replayed.
+  - Still open from the field test: the 1.4.2 release (builds 42 + 43) by merging `macos-port`
+    into `main`; KIOZ low-r alignment; the AM aligner's ~14-18 s start; `app/build.gradle.kts`
+    CRLF line endings.
 - To decide first:
   1. Install Android's command-line build tools on the MacBook (Homebrew: a JDK, the SDK
      and the NDK), so phone builds no longer need the Lenovo. The commands are shown before
      they run. Releases stay on the Lenovo.
   2. The version-number proposal in `PLAN.md` ("Version numbers").
+  3. (added 2026-12-02) Where the field test's counter fix goes. 0b's proof is "regress output
+     identical", so the fix can't be in the same change as the 0b refactor: it goes either just
+     before 0b (its own commit + a new baseline, phone-tested together with 0b) or after 0b.
 
 ## Step 0: the move into core/ (done, 2026-11-24; phone test passed)
 
