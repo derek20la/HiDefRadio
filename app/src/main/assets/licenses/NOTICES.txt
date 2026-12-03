@@ -22,7 +22,7 @@ librtlsdr (RTL-SDR Blog fork) — talks to the RTL-SDR dongle
 Copyright (C) 2012-2014 Steve Markgraf, Dimitri Stolnikov, and others
 https://github.com/rtlsdrblog/rtl-sdr-blog
 License: GNU GPL version 2 or later
-Changed for HiDef Radio: added rtlsdr_open_fd(), so the dongle can be opened with the USB permission Android gives the app (marked "HiDef Radio patch" in the source).
+Changed for HiDef Radio: added rtlsdr_open_fd(), so the dongle can be opened with the USB permission Android gives the app (marked "HiDef Radio patch" in the source). The changed version: https://github.com/derek20la/rtl-sdr-blog (branch hidef).
 
 libusb 1.0.30 — USB access
 Copyright (C) 2001 Johannes Erdfelt, 2007-2008 Daniel Drake, 2012-2023 Nathan Hjelm, and others
@@ -33,6 +33,7 @@ FFTW 3.3.10 — Fast Fourier Transforms
 Copyright (C) 2003, 2007-14 Matteo Frigo and Massachusetts Institute of Technology
 https://www.fftw.org
 License: GNU GPL version 2 or later
+Changed for HiDef Radio: on 64-bit ARM, one line in simd-support/neon.c skips a check that only 32-bit ARM needs (marked "HiDef Radio" in the source).
 
 FAAD2 2.11.2 — AAC audio decoder
 Code from FAAD2 is copyright (c) Nero AG, www.nero.com
