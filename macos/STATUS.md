@@ -6,7 +6,7 @@
   regress baseline for build 43, and all three "before 0b" pieces: the Dec 2 recordings in
   `regress.sh`, the blend counter fix, the Android build tools on the MacBook (below).
 - Now: step 0b (the C API), one sub-step at a time (PLAN.md, "How 0b is done"): 0b-1 to
-  0b-3 done (below), next 0b-4. Its phone test gets the next build number (44, unless the 1.4.2 release
+  0b-4 done (below), next 0b-5 (the pins). Its phone test gets the next build number (44, unless the 1.4.2 release
   takes it first). (Build 42 went to the AM auto-gain and build 43 to the AM
   blend hold + AM gain BER try + the short-delay FM fix - both 1.4.2, committed on this branch from
   the Lenovo, 2026-11-28 / 12-01; see `claude/Build_42_AM_autogain.md` and `claude/Build_43_*.md`
@@ -152,6 +152,28 @@
 **Not tested yet:** `hidef_open_usb_index` / `hidef_list_dongles` only compiled and linked (against
 the fake dongle) - their real test is step 1 with the V4. `SO_NOSIGPIPE`: no test drops an
 rtl_tcp connection yet.
+
+**0b-4, `core/CMakeLists.txt` (done 2026-12-02):**
+- The NEON switch and the five libraries (libusb, librtlsdr, FFTW + NEON codelets, FAAD2,
+  nrsc5) moved from the Android CMakeLists into `core/CMakeLists.txt` word for word, plus
+  `hidefcore`: the engine (`engine.cpp`) as a static library, carrying `core/include` and the
+  five libraries (and `log` on Android).
+- The Android CMakeLists is now: `-O2` in Debug (kept at the top, so it covers `core/` and
+  `jni.cpp` alike), `add_subdirectory(core)`, and the app's library = `jni.cpp` + `hidefcore`
+  + `android` + `log`.
+- The macOS libusb backend is not written yet: `core/` stops with a message on anything but
+  Android. It comes with step 1, where it can be tested (PLAN.md, step 1).
+
+**Proof:**
+1. Gradle's `compile_commands.json` before and after (build folder normalised; the object
+   files ignored): the same 845 compile commands for the same 693 files; 692 files with exactly
+   the same flags in the same order (jni.cpp and every library file included). The one
+   difference: `engine.cpp` no longer gets `-Dhidefradio_EXPORTS` (CMake adds it to the sources
+   of a shared library; engine.cpp is in a static one now; nothing uses it).
+2. Mac `assembleDebug`: successful, 0 warnings; `libhidefradio.so` still exports the 44
+   `Java_..._RadioEngine_` functions and the 45 `hidef_` ones.
+3. `regress.sh` not run: the harness builds with its own `build.sh` and reads no CMake file, so
+   0b-4 can't change it.
 
 ## Step 0: the move into core/ (done, 2026-11-24; phone test passed)
 

@@ -237,7 +237,10 @@ hidefradio 1260k                  # AM (the V4's upconverter is handled by the d
     output rate.
   - SIGPIPE is ignored in the CLI as a second guard (the socket already has `SO_NOSIGPIPE`
     from 0b).
-- **Build:** `macos/CMakeLists.txt` includes `core/` and links everything statically
+- **Build:** `macos/CMakeLists.txt` includes `core/` and links everything statically. 0b-4 left
+  the macOS libusb backend for this step, where it can be tested: `os/darwin_usb.c` (+ the
+  posix events / threads files), `Xcode/config.h`, and the frameworks below. Its top level must
+  also keep `-O2` in Debug builds, as Android's does
   (Frameworks: IOKit, CoreFoundation, Security, AudioToolbox). No Homebrew libraries are
   needed at run time; the program depends only on Homebrew's cmake to build.
 - **Left out of step 1:** the live gain watchdog (the auto-gain search at each tune still
