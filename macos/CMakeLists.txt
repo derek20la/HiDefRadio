@@ -15,8 +15,21 @@ cmake_minimum_required(VERSION 3.22.1)
 # set before project(). (-DCMAKE_OSX_ARCHITECTURES=x86_64 on the command line would override it -
 # not tried yet.)
 set(CMAKE_OSX_ARCHITECTURES arm64 CACHE STRING "The Mac's processor type to build for")
+# Step 2b-2: the oldest macOS the app (and so everything here) is built for - 14 (Sonoma), for
+# SwiftUI's @Observable. Also set before project(); "if not set", because CMake keeps an empty
+# one in an existing build folder's cache - and -D... on the command line still wins.
+if (NOT CMAKE_OSX_DEPLOYMENT_TARGET)
+    set(CMAKE_OSX_DEPLOYMENT_TARGET 14.0 CACHE STRING "The oldest macOS to run on" FORCE)
+endif()
 
-project(hidefradio_mac C CXX)
+# Swift (step 2b-2): the SwiftUI app. CMake builds it only with the Ninja generator (2b-0).
+# With CMake's newer Swift rules (policy CMP0157, CMake 3.29+; read when Swift is enabled, so set
+# here): compiling and linking are separate steps. With the old ones, Ninja's dependency file
+# (HiDefRadio.d) landed inside the app bundle next to the program, and codesign refused it.
+if (POLICY CMP0157)
+    cmake_policy(SET CMP0157 NEW)
+endif()
+project(hidefradio_mac C CXX Swift)
 
 # As Android's top level: always optimize, even in Debug builds - real-time decoding is too slow
 # without it. (core/CMakeLists.txt leaves this to the project that includes it.)
@@ -48,3 +61,31 @@ target_compile_options(hidefradio PRIVATE -Wall -Wextra)
 # (Only macaudio: the engine, hidefcore, comes with it - naming both makes the linker warn about a
 # duplicate library.)
 target_link_libraries(hidefradio PRIVATE macaudio)
+
+# Step 2b-2: the SwiftUI app, HiDefRadio.app (app/; HiDefRadioApp.swift lists its files).
+#   - Swift 6 language mode (its strict checks of what runs on which thread);
+#   - Swift sees engine.h and macaudio.h as the module CHidef (app/CHidef/module.modulemap);
+#   - Info.plist from app/Info.plist.in, the version and build from version.properties - read
+#     here from core/CMakeLists.txt's own variables, so core/ needs no change;
+#   - ad-hoc signed after every build ("codesign -s -"): enough to run on this Mac, not notarized.
+# It links macaudio (which brings the engine); Swift's linker adds the C++ library they need.
+get_directory_property(HIDEF_VERSION DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/../core DEFINITION HIDEF_VERSION)
+get_directory_property(HIDEF_BUILD DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/../core DEFINITION HIDEF_BUILD)
+add_executable(HiDefRadio MACOSX_BUNDLE
+        app/HiDefRadioApp.swift
+        app/Radio.swift
+        app/Signal.swift
+        app/RadioView.swift)
+set_target_properties(HiDefRadio PROPERTIES
+        Swift_LANGUAGE_VERSION 6
+        MACOSX_BUNDLE_INFO_PLIST ${CMAKE_CURRENT_SOURCE_DIR}/app/Info.plist.in
+        MACOSX_BUNDLE_BUNDLE_NAME "HiDef Radio"
+        MACOSX_BUNDLE_GUI_IDENTIFIER io.github.derek20la.hidefradio.mac
+        MACOSX_BUNDLE_SHORT_VERSION_STRING ${HIDEF_VERSION}
+        MACOSX_BUNDLE_BUNDLE_VERSION ${HIDEF_BUILD})
+target_include_directories(HiDefRadio PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/app/CHidef)
+target_link_libraries(HiDefRadio PRIVATE macaudio)
+add_custom_command(TARGET HiDefRadio POST_BUILD
+        COMMAND codesign --force --sign - $<TARGET_BUNDLE_DIR:HiDefRadio>
+        COMMENT "Ad-hoc signing HiDefRadio.app"
+        VERBATIM)
