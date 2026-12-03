@@ -11,8 +11,12 @@
   the Lenovo, 2026-11-28 / 12-01; see `claude/Build_42_AM_autogain.md` and `claude/Build_43_*.md`
   in the claude.ai project.)
 - The version step is done too (below, 2026-12-03): `version.properties` + `tools/bump.sh`.
-- **Now: step 1, the Mac command-line radio** (PLAN.md, "How step 1 is done"): 1a and 1b done
-  (below), next 1c: Derek's test with the V4 on the MacBook (its build gets number 45). It brings the macOS libusb backend into
+- Step 1, the Mac command-line radio, is done (below): build 45, tested with the V4 on the
+  MacBook in downtown Los Angeles (2026-12-03, passed; AM HD can't be received there).
+- **Next: to decide with Derek.** Candidates: step 2 (SwiftUI, PLAN.md) - with, in its own
+  step first, the gain watchdog (GainKeeper.kt) moved into the core; the 1.4.2 release (builds
+  42 + 43, by merging macos-port into main - the field test's open item); the field test's other
+  open items (KIOZ alignment, the AM aligner's slow start, `app/build.gradle.kts` CRLF). It brings the macOS libusb backend into
   `core/CMakeLists.txt`, and the first real test of `hidef_open_usb_index` / `hidef_list_dongles`
   with the V4.
 - **Regress baseline for build 43 (done on the Mac, 2026-12-02).** Harness rebuilt at 890d994.
@@ -95,7 +99,7 @@
   4. Then 0b, proven identical against step 2's baseline; its phone build carries the
      counter fix too (one phone test for both).
 
-## Step 1: the Mac command-line radio (in progress)
+## Step 1: the Mac command-line radio (done, 2026-12-03; build 45 tested on the MacBook)
 
 **1a, the macOS libusb backend (done 2026-12-03):**
 - `core/CMakeLists.txt`: an `elseif (APPLE)` branch for libusb - the same core files plus
@@ -146,6 +150,22 @@
    callback played silence (gaps counted) and the program stayed responsive.
 4. Not tested yet (1c, with the V4): open by number, a live antenna, an analog-only station, AM,
    a retune with `f`, Ctrl-C and an immediate reopen.
+
+**1c, the test with the V4 on the MacBook (done 2026-12-03, build 45; downtown Los Angeles):**
+- `tools/bump.sh` (its first real use): highest seen 44 (main 41) -> BUILD=45; the rebuild
+  picked it up by itself (`--version`: "1.4.2 (build 45)").
+- Run from here with typed commands on a timer (Derek listened); every session exit 0, 0 gaps:
+  1. `--list`: "0: RTLSDRBlog Blog V4 (serial 00000001)"; opened by number, tuner R828D.
+  2. FM HD 103.5 (KOST): auto-gain by HD quality 8.7 dB; HD sync, MER 11-14 dB, BER ~0.00005;
+     blend analog -> HD after ~13 s (alignment 2,485 ms); HD2 ("sub") and back to HD1; retune
+     `f 102.7` (KIIS): auto-gain 3.7 dB, HD sync (lower sideband weaker, MER 1-7), blend -> HD
+     after ~13 s; `q` clean. About 55 s.
+  3. Analog FM, `-s analog 103.5`: "blend off, no HD" (nrsc5 not run), 15 s.
+  4. AM 640k (KFI, analog - no AM HD receivable downtown): auto-gain 25.4 dB, carrier locked,
+     SNR 24 dB, 1.5 Hz off; 20 s.
+  5. Ctrl-C (SIGINT) after 10 s of KOST with no input at all (stdin ended): "stopping ... bye";
+     started again at once: the V4 opened, KOST with HD sync - the first run had released it.
+- Derek: all sounded clean (the HD, the analog -> HD crossfade, HD2, analog FM, AM).
 
 ## The version step (done, 2026-12-03; the numbers stay 1.4.2 / build 44)
 
