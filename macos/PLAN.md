@@ -153,6 +153,67 @@ tools/harness/                 builds from core/; from 0b it calls engine.h dire
 - **Harness:** it switches to calling `engine.h` directly, exactly as the Mac app will.
 - **Proof:** `regress.sh` output identical, then another phone test.
 
+### How 0b is done: five sub-steps (planned 2026-12-02)
+
+**Found first (2026-12-02):**
+- The engine exports 44 JNI functions, all `RadioEngine_...Native`. Kotlin declares 41 of them.
+  The other 3 (`setClockCorrection`, `setHdRest`, `setAmHold`) are switches only the harness uses.
+- JNI inside the engine: 31 `env->` calls, all inside the entry points except one helper (line 292)
+  that builds a UTF-16 Java string (for text with characters `NewStringUTF` can't carry).
+- The harness `#include`s `native-lib.cpp` and calls 29 entry points through its fake JNIEnv.
+- Android-only code outside the entry points: the logging in `native-lib.cpp`, `iqsource_tcp.hpp`
+  and `iqsource_usb.hpp`; `sched_getcpu` (2x, native-lib); `MSG_NOSIGNAL` (1x, iqsource_tcp).
+
+**API choices:**
+- One radio per process, as today: plain functions, no handle (`hidef_set_program(2)`, not
+  `hidef_set_program(engine, 2)`). The engine's state is global now; a handle would mean changing
+  code beyond the split. It can come later if ever needed.
+- Names: `hidef_` + the Kotlin name in snake_case, without `Native`
+  (`getSignalNative` -> `hidef_get_signal`, `openDongleNative(fd)` -> `hidef_open_usb_fd`).
+- Plain C types only (`int`, `int64_t`, `float`, `const char *`), declared `extern "C"` in
+  `core/include/hidef/engine.h`, so Swift can import it as it is.
+- Text comes back as a UTF-8 string the engine allocates, and the caller frees it with
+  `hidef_free()`: one call, no buffer size to guess (Swift: `defer { hidef_free(p) }`). `jni.cpp`
+  turns it into the same Java string as today (`NewStringUTF`, or the UTF-16 helper where it is
+  used today).
+- Arrays: small fixed ones (gain steps, the IQ-record figures) go into a buffer the caller passes;
+  logo and art bytes come back allocated, with their length, freed with `hidef_free()`.
+- `hidef_read_audio(int16_t *buf, int frames, int timeout_ms)` writes into the caller's buffer;
+  `jni.cpp` copies it into the `ShortArray` as today.
+- All 44 functions stay, the 3 harness switches included (the Mac CLI will use them too).
+
+**The sub-steps.** Each one is its own commit (or two), with `regress.sh check` IDENTICAL after it
+and, when it touches the Android build, a Mac `assembleDebug` with no warnings from our code.
+1. **0b-1, the split.** First `git mv core/src/native-lib.cpp core/src/engine.cpp` alone (paths
+   only, so git follows the history). Then the entry points become the `hidef_*` functions of
+   `engine.h`, and the JNI code (the 31 `env->` calls and the UTF-16 helper) moves to
+   `app/src/main/cpp/jni.cpp`: 44 wrappers with today's Kotlin names. The Android CMake builds
+   `engine.cpp` + `jni.cpp`. The harness still goes through JNI (`apptest` builds `jni.cpp` +
+   `engine.cpp` with its fake JNIEnv), so IDENTICAL proves the Android path: engine + wrappers =
+   today's `native-lib.cpp`.
+2. **0b-2, the harness on `engine.h`.** `apptest` calls the `hidef_*` functions directly, as the
+   Mac app will. IDENTICAL proves the C API alone gives the same results.
+3. **0b-3, the platform bits, behind `#ifdef` (the code Android compiles stays the same):** one
+   logging header (Logcat on Android, stderr elsewhere) for all three files; `sched_getcpu` only
+   on Linux / Android; `MSG_NOSIGNAL` there and `SO_NOSIGPIPE` on Apple; `UsbSource` gets
+   open-by-index next to open-by-fd (`hidef_open_usb_index`, plus `hidef_list_dongles` for
+   `--list`). The harness's `maccompat.h` is then no longer needed and goes.
+4. **0b-4, `core/CMakeLists.txt`:** the libraries + the engine as one library, included by the
+   Android CMake (and by the Mac CLI in step 1). Proof as in step 0: the Android compile commands
+   are the same files with the same flags; plus IDENTICAL and the Mac APK.
+5. **0b-5, the pins:** `PINS.md`, `tools/vendor.sh`, the check of each vendored copy against its
+   pin (differences saved as patch files), the rtl-sdr-blog fork, and rtl-sdr-blog's two missing
+   cmake files back. Every download and the `gh repo fork` command are shown and asked first.
+   Proof: `git diff core/external` shows only the restored files; IDENTICAL; the Mac APK.
+
+**Phone test, build 44, after 0b-5:** built on the MacBook (`versionCode` 44; the version stays
+1.4.2) and installed with `adb` from the MacBook over the Lenovo's debug build. Installing without
+uninstalling also proves the debug key. Checks: FM HD syncs and blends; AM HD, with "to analog"
+staying at 0 through quick dips (the counter fix); a program switch; the licences screen. If the
+phone is only at hand by the Lenovo, the Lenovo builds and installs it as before.
+
+Pushes: after each sub-step, with Derek's OK.
+
 ## Step 1: the Mac command-line radio
 
 ```
