@@ -56,6 +56,10 @@
 - **Before 0b, in order** (all decided 2026-12-02):
   1. `regress.sh` gets `950AM_XEKA_12-02_1410` and `740AM_KBRT_12-02_1415` (Auto) and
      `amgaintest`. No engine change, so every existing line must stay identical; new baseline.
+     **Done 2026-12-02:** `check` showed only 8 added lines (no old line changed).
+     xeka1410-auto ends `toAnalog 3 dips 5` and kbrt-auto `toAnalog 0 dips 0` (as in the field
+     test); amgaintest's HD figures, 22.3 dB (950) and 19.2 dB (740), match it too. The two runs
+     play 50 s and 37 s (the files are 52.1 s and 38.6 s).
   2. The counter fix in `blend.hpp` `decide()`. Proof: every WAV identical (new recordings
      too); only AM Auto `.out` lines may change (counter and reason text). New baseline.
   3. The Android build tools on the MacBook (item 1; needs the Lenovo's `debug.keystore`).

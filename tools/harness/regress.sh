@@ -6,7 +6,9 @@
 #   sh regress.sh > regress-baseline.txt          # once, on the code before the refactor
 #   sh regress.sh check                           # every later step: runs, then compares
 #
-# RECORDINGS=<folder> = where the five .cu8 recordings are (they stay outside the repo).
+# RECORDINGS=<folder> = where the seven .cu8 recordings are (they stay outside the repo): the five
+# baseline files at the top of the folder, and two from the build 43 field test (San Juan
+# Capistrano, 2026-12-02) in its "Dec 2" subfolder.
 # PORT=12345 = the local port for the rtl_tcp run.  NOBUILD=1 = use the build/ that is there.
 # OUT=<folder> = where the outputs go (default build/regress; emptied first).
 #
@@ -40,6 +42,15 @@ for f in 1260-3.cu8 950AM_XEKA_11-21_1118.cu8 kklq.cu8 \
 done
 KMZT="$R/1260-3.cu8"; XEKA="$R/950AM_XEKA_11-21_1118.cu8"; KKLQ="$R/kklq.cu8"
 KOST="$R/HiDefRadio_2026-11-16_17-43-35_103.5MHz_1488375sps.cu8"; Z90="$R/HiDefRadio_2026-10-26_10-39-53_90.3MHz_1488375sps.cu8"
+# Added 2026-12-02 (build 43 field test). Checked on their own because the loop above splits its
+# list on spaces, and the "Dec 2" folder name has one.
+#   XEKA1410 = 950 AM, 52.1 s, 33.8 dB auto-gain: the file where a quick dip meeting a second
+#              short gap is counted as "to analog" (the counter fix that comes next).
+#   KBRT     = 740 AM, 38.6 s, 29.7 dB: a second AM HD station, running close to clipping.
+XEKA1410="$R/Dec 2/950AM_XEKA_12-02_1410.cu8"; KBRT="$R/Dec 2/740AM_KBRT_12-02_1415.cu8"
+for f in "$XEKA1410" "$KBRT"; do
+    [ -f "$f" ] || { echo "missing recording: $f (set RECORDINGS=...)" >&2; exit 1; }
+done
 
 if [ -z "$NOBUILD" ]; then
     mkdir -p "$B"; sh "$HERE/build.sh" > "$B/build.log" 2>&1 || { tail -20 "$B/build.log" >&2; echo "build failed (log: $B/build.log)" >&2; exit 1; }
@@ -58,6 +69,10 @@ run kmzt-hd     IQFILE="$KMZT" IQSTEP=1 UNMATCHED=hd WAVOUT="$O/kmzt-hd.wav"   "
 run kmzt-auto   IQFILE="$KMZT" IQSTEP=1 UNMATCHED=hd WAVOUT="$O/kmzt-auto.wav" "$A" 1260000 2 24
 run xeka-hd     IQFILE="$XEKA" IQSTEP=1 WAVOUT="$O/xeka-hd.wav"   "$A" 950000 0 45
 run xeka-auto   IQFILE="$XEKA" IQSTEP=1 WAVOUT="$O/xeka-auto.wav" "$A" 950000 2 45
+# The two field-test files, Auto only: they are here for the AM blend (build 43's hold and the
+# dip counters). Played a little short of their ends (52.1 s and 38.6 s long).
+run xeka1410-auto IQFILE="$XEKA1410" IQSTEP=1 WAVOUT="$O/xeka1410-auto.wav" "$A" 950000 2 50
+run kbrt-auto     IQFILE="$KBRT"     IQSTEP=1 WAVOUT="$O/kbrt-auto.wav"     "$A" 740000 2 37
 run kklq-hd     IQFILE="$KKLQ" IQSTEP=1 WAVOUT="$O/kklq-hd.wav"   "$A" 100300000 0 40
 run kklq-auto   IQFILE="$KKLQ" IQSTEP=1 WAVOUT="$O/kklq-auto.wav" "$A" 100300000 2 40
 run kklq-nodrift IQFILE="$KKLQ" IQSTEP=1 DRIFT=off WAVOUT="$O/kklq-nodrift.wav" "$A" 100300000 2 40
@@ -86,6 +101,8 @@ run amtest     "$B/amtest"
 run identtest  "$B/identtest" "$HERE/../../app/src/main/assets/stations/fm.txt"
 run pstest     "$B/pstest"
 run gaintest   "$B/gaintest" "$KMZT" "$XEKA" "$KKLQ" "$KOST" "$Z90"
+# gaintest's AM twin (build 42): the AM auto-gain's HD figure over each AM recording.
+run amgaintest "$B/amgaintest" "$KMZT" "$XEKA" "$XEKA1410" "$KBRT"
 run searchtest "$B/searchtest"
 
 # The real-clock figures blanked before the text logs are checksummed, and the folder paths.
