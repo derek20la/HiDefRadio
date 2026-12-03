@@ -12,6 +12,11 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 CORE=${CORE:-$HERE/../../core}    # macOS port, step 0: the engine and its libraries moved here
 mkdir -p "$HERE/build" && cd "$HERE/build"
 cp "$CORE"/src/engine.cpp "$CORE"/src/*.hpp .
+# macOS port, step 0b: the engine's plain-C API (engine.cpp includes "hidef/engine.h", found here
+# next to it - no extra -I flag, so the recorded flags stay the same) and the Android app's JNI
+# wrappers over it (jni.cpp): in 0b-1 apptest still calls the Kotlin-named JNI functions.
+mkdir -p hidef && cp "$CORE"/include/hidef/engine.h hidef/
+cp "$HERE"/../../app/src/main/cpp/jni.cpp .
 mkdir -p cfg && cp "$CORE/nrsc5-config/config.h" cfg/
 cp "$HERE/apptest.cpp" "$HERE/blendtest.cpp" "$HERE/drifttest.cpp" "$HERE/mkdrift.cpp" "$HERE/searchtest.cpp" "$HERE/mkhdgap.cpp" "$HERE/mkcochannel.cpp" "$HERE/identtest.cpp" "$HERE/amtest.cpp" "$HERE/pstest.cpp" "$HERE/gaintest.cpp" "$HERE/amgaintest.cpp" "$HERE/rtl_stub.c" "$HERE/fftw3.h" .
 # nrsc5, rtl-sdr-blog and FAAD2 come from the vendored copies in core/external,

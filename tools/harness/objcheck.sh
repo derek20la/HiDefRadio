@@ -19,7 +19,7 @@ CORE=${CORE:-$HERE/../../core}
 B=$HERE/build
 [ -d "$B/nrsc5" ] || { echo "run build.sh first" >&2; exit 1; }
 OUT=$(mktemp -d)
-mkdir -p "$OUT/src" && cp "$CORE"/src/engine.cpp "$CORE"/src/*.hpp "$OUT/src/"
+mkdir -p "$OUT/src" && cp "$CORE"/src/engine.cpp "$CORE"/src/*.hpp "$OUT/src/" && mkdir -p "$OUT/src/hidef" && cp "$CORE"/include/hidef/engine.h "$OUT/src/hidef/"
 cp "$HERE"/blendtest.cpp "$HERE"/drifttest.cpp "$HERE"/searchtest.cpp "$HERE"/identtest.cpp "$OUT/src/"
 J=${JAVA_HOME:-/usr/lib/jvm/java-21-openjdk-amd64}
 INC="-I $B/stub -I $B/nrsc5/include -I $B/rtl-sdr-blog/include -I $J/include -I $J/include/linux"

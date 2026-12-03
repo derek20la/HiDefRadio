@@ -1,4 +1,6 @@
-#include <jni.h>
+#include "hidef/engine.h"   // 0b: the plain-C API this file implements (app/src/main/cpp/jni.cpp wraps it for Kotlin)
+#include <cstdlib>          // malloc / free: the text and arrays handed out through engine.h
+#include <cstring>          // memcpy
 #include <string>
 #include <thread>          // std::thread - the background streaming thread
 #include <atomic>          // std::atomic - numbers shared safely between threads
@@ -256,41 +258,17 @@ static bool looksLikeLogo(const char *name) {
     return name != nullptr && name[0] == 'S' && name[1] == 'L';
 }
 
-// 9b: text from the station (song titles, names) -> a Java String, safely.
-// JNI's NewStringUTF() crashes the app (in debug builds) on characters it
-// doesn't expect, e.g. an emoji in a song title or a broken byte. So we decode
-// the UTF-8 ourselves into UTF-16 (what Java strings use) and replace anything
-// broken with "?".
-static jstring toJString(JNIEnv *env, const std::string &s) {
-    std::u16string out;
-    out.reserve(s.size());
-    size_t i = 0;
-    while (i < s.size()) {
-        unsigned char c = (unsigned char)s[i];
-        uint32_t cp;
-        int extra;
-        if (c < 0x80)              { cp = c;        extra = 0; }
-        else if ((c >> 5) == 0x06) { cp = c & 0x1F; extra = 1; }
-        else if ((c >> 4) == 0x0E) { cp = c & 0x0F; extra = 2; }
-        else if ((c >> 3) == 0x1E) { cp = c & 0x07; extra = 3; }
-        else { out += u'?'; i++; continue; }            // not a valid first byte
-        bool ok = true;                                  // check the continuation bytes
-        for (int k = 1; k <= extra; k++) {
-            if (i + k >= s.size() || ((unsigned char)s[i + k] >> 6) != 0x02) { ok = false; break; }
-            cp = (cp << 6) | ((unsigned char)s[i + k] & 0x3F);
-        }
-        if (!ok || cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF)) { out += u'?'; i++; continue; }
-        if (cp >= 0x10000) {                             // e.g. emoji: needs two UTF-16 units
-            cp -= 0x10000;
-            out += (char16_t)(0xD800 + (cp >> 10));
-            out += (char16_t)(0xDC00 + (cp & 0x3FF));
-        } else {
-            out += (char16_t)cp;
-        }
-        i += extra + 1;
-    }
-    return env->NewString(reinterpret_cast<const jchar *>(out.data()), (jsize)out.size());
+// 0b (macOS port): text handed out through engine.h - a malloc'd copy of the UTF-8, which the
+// caller frees with hidef_free(). Until 0b the entry points made Java strings right here; the
+// careful conversion of station text into one (9b's toJString) is now in
+// app/src/main/cpp/jni.cpp, used for the same three calls as before.
+static char *dupText(const std::string &s) {
+    char *p = static_cast<char *>(std::malloc(s.size() + 1));
+    if (p != nullptr) std::memcpy(p, s.c_str(), s.size() + 1);
+    return p;
 }
+
+void hidef_free(void *p) { std::free(p); }
 
 // "HD1" .. "HD8"
 static std::string hdName(int program) {
@@ -855,35 +833,28 @@ static void demodAm(const unsigned char *buf, uint32_t len, bool hdSynced) {
     if (blockMs > 0) g_fmLoad.add(usedMs, blockMs, g_fmLoadPct);   // the "demod N %" figure, AM or FM
 }
 
-extern "C" JNIEXPORT jstring JNICALL
-Java_io_github_derek20la_hidefradio_RadioEngine_stringFromJNI(
-        JNIEnv* env,
-        jobject /* this */) {
+char *hidef_hello(void) {
     // Asking nrsc5 for its version proves the whole library linked in.
     const char *version = nullptr;
     nrsc5_get_version(&version);
     std::string hello = "Hello from C++ - nrsc5 ";
     hello += (version != nullptr) ? version : "?";
-    return env->NewStringUTF(hello.c_str());
+    return dupText(hello);
 }
 
 // Kotlin (RadioEngine): external fun openDongleNative(fd: Int): String
 // Opens the dongle with the fd Android gave us and reports what it found.
 // Build 17: the work is iq::UsbSource::open (iqsource_usb.hpp) - the same librtlsdr calls,
 // the same text back (Kotlin shows it under "Show debug info").
-extern "C" JNIEXPORT jstring JNICALL
-Java_io_github_derek20la_hidefradio_RadioEngine_openDongleNative(
-        JNIEnv* env,
-        jobject /* this */,
-        jint fd) {
+char *hidef_open_usb_fd(int fd) {
     if (g_src != nullptr) {
-        return env->NewStringUTF("librtlsdr: already open");
+        return dupText("librtlsdr: already open");
     }
     std::string report;
     std::unique_ptr<iq::Source> opened = iq::UsbSource::open(fd, &report);   // nullptr if it failed; report says why
     std::lock_guard<std::mutex> lock(g_srcMutex);
     g_src = std::move(opened);
-    return env->NewStringUTF(report.c_str());
+    return dupText(report);
 }
 
 // Kotlin (RadioEngine): external fun openTcpNative(host: String, port: Int): String
@@ -892,27 +863,20 @@ Java_io_github_derek20la_hidefradio_RadioEngine_openDongleNative(
 // calls, closeDongleNative - works the same on either source. Blocks for up to ~8 s if the
 // server doesn't answer (connect + its 12-byte greeting), so Kotlin calls it on the engine
 // thread. Returns the report (shown under "Show debug info"), or why it failed.
-extern "C" JNIEXPORT jstring JNICALL
-Java_io_github_derek20la_hidefradio_RadioEngine_openTcpNative(
-        JNIEnv* env, jobject /* this */, jstring jhost, jint port) {
-    if (g_src != nullptr) return env->NewStringUTF("source: already open");
-    const char *h = env->GetStringUTFChars(jhost, nullptr);
-    const std::string host = h != nullptr ? h : "";
-    if (h != nullptr) env->ReleaseStringUTFChars(jhost, h);
+char *hidef_open_tcp(const char *host, int port) {
+    if (g_src != nullptr) return dupText("source: already open");
+    const std::string hostName = host != nullptr ? host : "";   // 0b: UTF-8, from jni.cpp
     std::string report;
-    std::unique_ptr<iq::Source> opened = iq::TcpSource::open(host, (int)port, &report);   // nullptr if it failed
+    std::unique_ptr<iq::Source> opened = iq::TcpSource::open(hostName, (int)port, &report);   // nullptr if it failed
     std::lock_guard<std::mutex> lock(g_srcMutex);
     g_src = std::move(opened);
-    return env->NewStringUTF(report.c_str());
+    return dupText(report);
 }
 
 // Kotlin (RadioEngine): external fun closeDongleNative()
 // Shuts down the source (for the USB dongle: librtlsdr + libusb). Must run BEFORE Kotlin
 // closes the UsbDeviceConnection (which closes the fd).
-extern "C" JNIEXPORT void JNICALL
-Java_io_github_derek20la_hidefradio_RadioEngine_closeDongleNative(
-        JNIEnv* /* env */,
-        jobject /* this */) {
+void hidef_close_dongle(void) {
     stopStreaming();   // safety: never close while the streaming thread is running
     std::unique_ptr<iq::Source> old;
     {
@@ -2332,16 +2296,9 @@ static void streamThreadMain() {
 // hintTenthsDb (M10c): automatic only - the gain remembered for this
 //               frequency (try it first), or -1 = none.
 // hintQualityTenths (build 39a, FM): what GainMemory knows about that gain - see doAutoGainFm().
-extern "C" JNIEXPORT jstring JNICALL
-Java_io_github_derek20la_hidefradio_RadioEngine_startStreamNative(
-        JNIEnv* env,
-        jobject /* this */,
-        jint freqHz,
-        jint gainTenthsDb,
-        jint hintTenthsDb,
-        jint hintQualityTenths) {
-    if (g_src == nullptr) return env->NewStringUTF("Stream: dongle not open");
-    if (g_streaming)      return env->NewStringUTF("Stream: already running");
+char *hidef_start_stream(int freqHz, int gainTenthsDb, int hintTenthsDb, int hintQualityTenths) {
+    if (g_src == nullptr) return dupText("Stream: dongle not open");
+    if (g_streaming)      return dupText("Stream: already running");
 
     // 9d: the stopwatch for "time to sync" / "time to audio" starts here,
     // so it includes auto-gain (the listener waits for that too).
@@ -2350,7 +2307,7 @@ Java_io_github_derek20la_hidefradio_RadioEngine_startStreamNative(
     int r = g_src->setSampleRate(SAMPLE_RATE);
     if (r < 0) {
         LOGE("set_sample_rate failed: %d", r);
-        return env->NewStringUTF("Stream: set_sample_rate FAILED");
+        return dupText("Stream: set_sample_rate FAILED");
     }
     g_src->setFrequency((uint32_t)freqHz);
     g_src->flush();                         // throw away stale data
@@ -2499,7 +2456,7 @@ Java_io_github_derek20la_hidefradio_RadioEngine_startStreamNative(
     g_hdSearch.reset();                      // build 9: a new station gets its full 30 s of HD search
     g_hdSyncsSeen = 0; g_hdRestWas = hdsearch::SEARCHING; g_hdFed = true;
     g_hdRest = hdsearch::SEARCHING; g_hdLookInS = 0;
-    if (hdWanted() && !openHd()) return env->NewStringUTF("Stream: nrsc5_open_pipe FAILED");
+    if (hdWanted() && !openHd()) return dupText("Stream: nrsc5_open_pipe FAILED");
 
     uint32_t actualRate = g_src->sampleRate();
     uint32_t actualFreq = g_src->frequency();
@@ -2512,7 +2469,7 @@ Java_io_github_derek20la_hidefradio_RadioEngine_startStreamNative(
 
     std::string msg = "Tuned to " + std::to_string(actualFreq / 1000) + " kHz, "
                     + gainText + ", rate " + std::to_string(actualRate) + " samples/s";
-    return env->NewStringUTF(msg.c_str());
+    return dupText(msg);
 }
 
 // Stops streaming and WAITS for the thread to finish.
@@ -2550,9 +2507,7 @@ static void stopStreaming() {
 // the native side owns it and closes it. [maxSeconds] <= 0 = no limit.
 // 0 = recording; 1 = the radio is not streaming; 2 = a recording is already going on;
 // 3 = no memory for the 16 MB buffer. (On 1-3 the fd is closed here.)
-extern "C" JNIEXPORT jint JNICALL
-Java_io_github_derek20la_hidefradio_RadioEngine_startIqRecordNative(
-        JNIEnv* /* env */, jobject /* this */, jint fd, jint maxSeconds) {
+int hidef_start_iq_record(int fd, int maxSeconds) {
     if (!g_streaming.load()) { ::close(fd); return 1; }
     const long long maxBytes = maxSeconds > 0 ? (long long)maxSeconds * SAMPLE_RATE * 2 : 0;
     int r = g_iqRec.start(fd, maxBytes);
@@ -2565,70 +2520,56 @@ Java_io_github_derek20la_hidefradio_RadioEngine_startIqRecordNative(
 // Ends a recording that is going on and waits until its file is complete and closed (a
 // fraction of a second; not on the main thread). The result is then waiting for
 // takeIqRecordNative().
-extern "C" JNIEXPORT void JNICALL
-Java_io_github_derek20la_hidefradio_RadioEngine_stopIqRecordNative(JNIEnv*, jobject) {
+void hidef_stop_iq_record(void) {
     g_iqRec.finish(iqrec::BY_YOU);
 }
 
 // Kotlin (RadioEngine): external fun getIqRecordNative(): LongArray
 // [state (0 idle, 1 recording, 2 ended - waiting to be taken), bytes written so far]. Any thread.
-extern "C" JNIEXPORT jlongArray JNICALL
-Java_io_github_derek20la_hidefradio_RadioEngine_getIqRecordNative(JNIEnv* env, jobject) {
-    jlong v[2] = { (jlong)g_iqRec.state(), (jlong)g_iqRec.written() };
-    jlongArray a = env->NewLongArray(2);
-    if (a != nullptr) env->SetLongArrayRegion(a, 0, 2, v);
-    return a;
+void hidef_get_iq_record(int64_t out[2]) {
+    out[0] = (int64_t)g_iqRec.state();
+    out[1] = (int64_t)g_iqRec.written();
 }
 
 // Kotlin (RadioEngine): external fun takeIqRecordNative(): LongArray?
 // An ended recording's result - [bytes in the file, why it ended (iqrec::Reason)] - and the
 // recorder is free again. null = nothing ended (none, or still recording).
-extern "C" JNIEXPORT jlongArray JNICALL
-Java_io_github_derek20la_hidefradio_RadioEngine_takeIqRecordNative(JNIEnv* env, jobject) {
+bool hidef_take_iq_record(int64_t out[2]) {
     long long bytes = 0;
     int reason = 0;
-    if (!g_iqRec.collect(&bytes, &reason)) return nullptr;
+    if (!g_iqRec.collect(&bytes, &reason)) return false;
     LOGI("IQ recording saved: %lld bytes (reason %d)", bytes, reason);
-    jlong v[2] = { (jlong)bytes, (jlong)reason };
-    jlongArray a = env->NewLongArray(2);
-    if (a != nullptr) env->SetLongArrayRegion(a, 0, 2, v);
-    return a;
+    out[0] = (int64_t)bytes;
+    out[1] = (int64_t)reason;
+    return true;
 }
 
 // Kotlin (RadioEngine): external fun stopStreamNative()
 // Call before closeDongleNative() (closeDongleNative also does it, as a safety net).
-extern "C" JNIEXPORT void JNICALL
-Java_io_github_derek20la_hidefradio_RadioEngine_stopStreamNative(
-        JNIEnv* /* env */,
-        jobject /* this */) {
+void hidef_stop_stream(void) {
     stopStreaming();
 }
 
 // Kotlin polls these once per second (the "pull" model - C never calls Kotlin).
-extern "C" JNIEXPORT jboolean JNICALL
-Java_io_github_derek20la_hidefradio_RadioEngine_isDongleOpenNative(JNIEnv*, jobject) {
-    return g_src != nullptr ? JNI_TRUE : JNI_FALSE;
+bool hidef_is_dongle_open(void) {
+    return g_src != nullptr;
 }
 
-extern "C" JNIEXPORT jlong JNICALL
-Java_io_github_derek20la_hidefradio_RadioEngine_getStreamBytesNative(JNIEnv*, jobject) {
-    return (jlong)g_bytes.load();
+int64_t hidef_get_stream_bytes(void) {
+    return (int64_t)g_bytes.load();
 }
 
-extern "C" JNIEXPORT jboolean JNICALL
-Java_io_github_derek20la_hidefradio_RadioEngine_isStreamingNative(JNIEnv*, jobject) {
-    return g_streaming ? JNI_TRUE : JNI_FALSE;
+bool hidef_is_streaming(void) {
+    return g_streaming;
 }
 
-extern "C" JNIEXPORT jfloat JNICALL
-Java_io_github_derek20la_hidefradio_RadioEngine_getSignalLevelNative(JNIEnv*, jobject) {
+float hidef_get_signal_level(void) {
     return g_level.load();
 }
 
 // Kotlin (RadioEngine): external fun getStatusNative(): String
 // A readable summary of what nrsc5 has decoded so far (polled once per second).
-extern "C" JNIEXPORT jstring JNICALL
-Java_io_github_derek20la_hidefradio_RadioEngine_getStatusNative(JNIEnv* env, jobject) {
+char *hidef_get_status(void) {
     DecoderStatus st;
     {
         std::lock_guard<std::mutex> lock(g_statusMutex);
@@ -2760,7 +2701,7 @@ Java_io_github_derek20la_hidefradio_RadioEngine_getStatusNative(JNIEnv* env, job
         out += buf;
         if (!g_lastLot.empty()) out += "\nLast LOT: " + g_lastLot;
     }
-    return toJString(env, out);   // 9b: safe for any station text
+    return dupText(out);   // 9b: safe for any station text
 }
 
 // ======================= Milestone 9b: programs (HD1..HD8) =======================
@@ -2771,9 +2712,7 @@ Java_io_github_derek20la_hidefradio_RadioEngine_getStatusNative(JNIEnv* env, job
 // still waiting in the ring plays to the end, fading out over its last 20 ms;
 // the new program's audio is added right after it, fading in (see pushAudio).
 // No gap, no click.
-extern "C" JNIEXPORT void JNICALL
-Java_io_github_derek20la_hidefradio_RadioEngine_setProgramNative(
-        JNIEnv* /* env */, jobject /* this */, jint program) {
+void hidef_set_program(int program) {
     if (program < 0 || program >= MAX_PROGRAMS) return;
     std::lock_guard<std::mutex> lock(g_audioMutex);   // same lock pushAudio checks under
     if (program == g_program) return;
@@ -2803,8 +2742,7 @@ Java_io_github_derek20la_hidefradio_RadioEngine_setProgramNative(
 }
 
 // Kotlin (RadioEngine): external fun getProgramNative(): Int - the program being played
-extern "C" JNIEXPORT jint JNICALL
-Java_io_github_derek20la_hidefradio_RadioEngine_getProgramNative(JNIEnv*, jobject) {
+int hidef_get_program(void) {
     return g_program.load();
 }
 
@@ -2820,8 +2758,7 @@ static std::string clean(const std::string &s) {
     return r;
 }
 
-extern "C" JNIEXPORT jstring JNICALL
-Java_io_github_derek20la_hidefradio_RadioEngine_getProgramsNative(JNIEnv* env, jobject) {
+char *hidef_get_programs(void) {
     std::string out;
     {
         std::lock_guard<std::mutex> lock(g_statusMutex);
@@ -2833,7 +2770,7 @@ Java_io_github_derek20la_hidefradio_RadioEngine_getProgramsNative(JNIEnv* env, j
                  + "\t" + clean(pi.artist) + "\t" + clean(pi.title);
         }
     }
-    return toJString(env, out);
+    return dupText(out);
 }
 
 // ======================= Milestone 9d: signal details =======================
@@ -2856,8 +2793,7 @@ Java_io_github_derek20la_hidefradio_RadioEngine_getProgramsNative(JNIEnv* env, j
 //   syncMs, audioMs  - ms from tuning to first sync / first audio (-1 = not yet)
 //   tunedMs          - ms since tuning
 //   station, slogan  - text from the station (may be empty)
-extern "C" JNIEXPORT jstring JNICALL
-Java_io_github_derek20la_hidefradio_RadioEngine_getSignalNative(JNIEnv* env, jobject) {
+char *hidef_get_signal(void) {
     DecoderStatus st;
     {
         std::lock_guard<std::mutex> lock(g_statusMutex);
@@ -3041,7 +2977,7 @@ Java_io_github_derek20la_hidefradio_RadioEngine_getSignalNative(JNIEnv* env, job
     }
     out += "station=" + clean(st.stationName) + "\n";   // clean(): no new-lines inside a value
     out += "slogan=" + clean(st.slogan);
-    return toJString(env, out);                         // station text -> must use toJString
+    return dupText(out);                         // station text -> must use toJString
 }
 
 // ======================= Milestone 9e step 2: manual gain =======================
@@ -3053,9 +2989,7 @@ Java_io_github_derek20la_hidefradio_RadioEngine_getSignalNative(JNIEnv* env, job
 // (Going back to "Auto" needs a restart of the stream instead, because
 // the auto-gain has to measure before streaming starts.)
 // Must run on the engine thread (never at the same time as a tune).
-extern "C" JNIEXPORT jint JNICALL
-Java_io_github_derek20la_hidefradio_RadioEngine_setGainNative(
-        JNIEnv* /* env */, jobject /* this */, jint gainTenthsDb) {
+int hidef_set_gain(int gainTenthsDb) {
     if (g_src == nullptr || gainTenthsDb < 0) return -1;
     if (g_direct) return -1;                            // 14c: direct sampling - the tuner is off
     g_src->setGainMode(true);                           // manual gain
@@ -3075,23 +3009,21 @@ Java_io_github_derek20la_hidefradio_RadioEngine_setGainNative(
 // Kotlin (RadioEngine): external fun takePeakMaxNative(): Float
 // The loudest block's peak (dBFS) since the last call, then starts over.
 // -99 = no samples arrived meanwhile.
-extern "C" JNIEXPORT jfloat JNICALL
-Java_io_github_derek20la_hidefradio_RadioEngine_takePeakMaxNative(JNIEnv*, jobject) {
+float hidef_take_peak_max(void) {
     return g_peakMax.exchange(-99.0f);
 }
 
 // Kotlin (RadioEngine): external fun getGainStepsNative(): IntArray
 // The gain steps THIS dongle's tuner has (tenths of a dB, low to high).
 // Empty if the dongle isn't open.
-extern "C" JNIEXPORT jintArray JNICALL
-Java_io_github_derek20la_hidefradio_RadioEngine_getGainStepsNative(JNIEnv* env, jobject) {
+int *hidef_get_gain_steps(int *count) {
     std::vector<int> gains;
     if (g_src != nullptr) gains = g_src->gainSteps();
-    jintArray out = env->NewIntArray((jsize)gains.size());
-    if (out != nullptr && !gains.empty()) {
-        std::vector<jint> values(gains.begin(), gains.end());
-        env->SetIntArrayRegion(out, 0, (jsize)values.size(), values.data());
-    }
+    *count = (int)gains.size();
+    if (gains.empty()) return nullptr;
+    int *out = static_cast<int *>(std::malloc(gains.size() * sizeof(int)));   // 0b: freed with hidef_free
+    if (out == nullptr) { *count = 0; return nullptr; }
+    std::memcpy(out, gains.data(), gains.size() * sizeof(int));
     return out;
 }
 
@@ -3099,9 +3031,7 @@ Java_io_github_derek20la_hidefradio_RadioEngine_getGainStepsNative(JNIEnv* env, 
 // Like setGainNative, but it's the watchdog moving the AUTO gain: the gain
 // stays "auto" in the details. Live, no gap. Returns the gain now set, or -1.
 // Must run on the engine thread (never at the same time as a tune).
-extern "C" JNIEXPORT jint JNICALL
-Java_io_github_derek20la_hidefradio_RadioEngine_setAutoGainNative(
-        JNIEnv* /* env */, jobject /* this */, jint gainTenthsDb) {
+int hidef_set_auto_gain(int gainTenthsDb) {
     if (g_src == nullptr || !g_streaming || gainTenthsDb < 0) return -1;
     if (g_direct) return -1;                            // 14c: direct sampling - the tuner is off
     int before = g_gainTenths.load();
@@ -3118,37 +3048,38 @@ Java_io_github_derek20la_hidefradio_RadioEngine_setAutoGainNative(
 
 // Kotlin (RadioEngine): external fun getPictureGenNative(): Int
 // Goes up whenever any picture changes (or on a retune). Cheap to call every second.
-extern "C" JNIEXPORT jint JNICALL
-Java_io_github_derek20la_hidefradio_RadioEngine_getPictureGenNative(JNIEnv*, jobject) {
+int hidef_get_picture_gen(void) {
     return g_pictureGen.load();
 }
 
-// A picture's bytes -> a new Java byte[] (or null if there's no picture).
-static jbyteArray toJBytes(JNIEnv *env, const Picture *p) {
+// A picture's bytes -> a malloc'd copy for engine.h (*size = how many), or NULL if there's no
+// picture. (0b: until then a Java byte[] made right here; jni.cpp makes it now.)
+static uint8_t *copyPicture(const Picture *p, int *size) {
+    *size = 0;
     if (p == nullptr || p->bytes.empty()) return nullptr;
-    jbyteArray arr = env->NewByteArray((jsize)p->bytes.size());
-    if (arr != nullptr)
-        env->SetByteArrayRegion(arr, 0, (jsize)p->bytes.size(),
-                                reinterpret_cast<const jbyte *>(p->bytes.data()));
-    return arr;
+    uint8_t *copy = static_cast<uint8_t *>(std::malloc(p->bytes.size()));
+    if (copy == nullptr) return nullptr;
+    std::memcpy(copy, p->bytes.data(), p->bytes.size());
+    *size = (int)p->bytes.size();
+    return copy;
 }
 
 // Kotlin (RadioEngine): external fun getLogoNative(program: Int): ByteArray?
 // The program's logo file (PNG/JPEG), else the station-wide logo, else null.
-extern "C" JNIEXPORT jbyteArray JNICALL
-Java_io_github_derek20la_hidefradio_RadioEngine_getLogoNative(JNIEnv* env, jobject, jint program) {
+uint8_t *hidef_get_logo(int program, int *size) {
+    *size = 0;
     if (program < 0 || program >= MAX_PROGRAMS) return nullptr;
     std::lock_guard<std::mutex> lock(g_statusMutex);
-    return toJBytes(env, chosenLogo(program));
+    return copyPicture(chosenLogo(program), size);
 }
 
 // Kotlin (RadioEngine): external fun getArtNative(program: Int): ByteArray?
 // The album art that goes with the current song (following XHDR), or null.
-extern "C" JNIEXPORT jbyteArray JNICALL
-Java_io_github_derek20la_hidefradio_RadioEngine_getArtNative(JNIEnv* env, jobject, jint program) {
+uint8_t *hidef_get_art(int program, int *size) {
+    *size = 0;
     if (program < 0 || program >= MAX_PROGRAMS) return nullptr;
     std::lock_guard<std::mutex> lock(g_statusMutex);
-    return toJBytes(env, chosenArt(program));
+    return copyPicture(chosenArt(program), size);
 }
 
 // ======================= Milestone 7: audio for Kotlin =======================
@@ -3165,21 +3096,19 @@ static void sourceFadeIn(int16_t *values, size_t n) {
 // Kotlin (RadioEngine): external fun readAudioNative(out: ShortArray, timeoutMs: Int): Int
 // Copies up to out.size audio values into `out`. If none are ready, waits up
 // to timeoutMs for some to arrive. Returns how many values were copied (0 = none).
-extern "C" JNIEXPORT jint JNICALL
-Java_io_github_derek20la_hidefradio_RadioEngine_readAudioNative(
-        JNIEnv* env, jobject /* this */, jshortArray out, jint timeoutMs) {
-    const jsize capacity = env->GetArrayLength(out);
-    static thread_local std::vector<int16_t> tmp;   // reused between calls (no re-allocating)
-    if ((jsize)tmp.size() < capacity) tmp.resize(capacity);
+int hidef_read_audio(int16_t *out, int capacity, int timeoutMs) {
+    // 0b: the values go straight into the caller's buffer. (Until then into a buffer here,
+    // copied into the Kotlin array at the end - jni.cpp makes that copy now, still outside
+    // the lock.)
 
     size_t n = 0;
     // 11d: in Auto, HD1 comes out of the blender (its own lock and wake-up); HD2+
     // play live from the HD ring, exactly as in Digital only.
     if (g_audioSource.load() == SOURCE_AUTO && g_program.load() == 0) {
         align::Status al = g_align.status();              // fetched first: the blender's lock is a leaf
-        n = g_blend.read(tmp.data(), (size_t)capacity / 2, timeoutMs, al) * 2;
+        n = g_blend.read(out, (size_t)capacity / 2, timeoutMs, al) * 2;
         std::lock_guard<std::mutex> lock(g_audioMutex);   // (only for g_sourceFadeLeft)
-        sourceFadeIn(tmp.data(), n);
+        sourceFadeIn(out, n);
     } else {
         std::unique_lock<std::mutex> lock(g_audioMutex);
         if (g_audioSource.load() == SOURCE_ANALOG) {
@@ -3188,8 +3117,8 @@ Java_io_github_derek20la_hidefradio_RadioEngine_readAudioNative(
                                [] { return g_fmRingCount > 0; });
             size_t frames = std::min((size_t)capacity / 2, g_fmRingCount);
             for (size_t i = 0; i < frames; i++) {
-                tmp[2 * i] = g_fmRing[g_fmRingRead * 2];
-                tmp[2 * i + 1] = g_fmRing[g_fmRingRead * 2 + 1];
+                out[2 * i] = g_fmRing[g_fmRingRead * 2];
+                out[2 * i + 1] = g_fmRing[g_fmRingRead * 2 + 1];
                 g_fmRingRead = (g_fmRingRead + 1) % FM_RING_FRAMES;
             }
             g_fmRingCount -= frames;
@@ -3199,27 +3128,24 @@ Java_io_github_derek20la_hidefradio_RadioEngine_readAudioNative(
                                [] { return g_ringCount > 0; });
             n = std::min((size_t)capacity, g_ringCount);
             for (size_t i = 0; i < n; i++) {
-                tmp[i] = g_ring[g_ringRead];
+                out[i] = g_ring[g_ringRead];
                 g_ringRead = (g_ringRead + 1) % AUDIO_RING_VALUES;
             }
             g_ringCount -= n;
         }
-        sourceFadeIn(tmp.data(), n);
+        sourceFadeIn(out, n);
     }
-    // Copy into the Kotlin array outside the lock (keeps the lock short).
-    if (n > 0) env->SetShortArrayRegion(out, 0, (jsize)n, tmp.data());
-    return (jint)n;
+    return (int)n;
 }
 
 // Kotlin (RadioEngine): external fun getAudioBufferedNative(): Int  - audio values waiting in the ring
-extern "C" JNIEXPORT jint JNICALL
-Java_io_github_derek20la_hidefradio_RadioEngine_getAudioBufferedNative(JNIEnv*, jobject) {
+int hidef_get_audio_buffered(void) {
     // 11d: Auto on HD1 = the blender (its output is stereo: values = frames * 2)
-    if (g_audioSource.load() == SOURCE_AUTO && g_program.load() == 0) return (jint)(g_blend.available() * 2);
+    if (g_audioSource.load() == SOURCE_AUTO && g_program.load() == 0) return (int)(g_blend.available() * 2);
     std::lock_guard<std::mutex> lock(g_audioMutex);
     // M11: the ring being played (analog: frames -> stereo values)
-    if (g_audioSource.load() == SOURCE_ANALOG) return (jint)(g_fmRingCount * 2);
-    return (jint)g_ringCount;
+    if (g_audioSource.load() == SOURCE_ANALOG) return (int)(g_fmRingCount * 2);
+    return (int)g_ringCount;
 }
 
 // Kotlin (RadioEngine): external fun setAudioSourceNative(source: Int)
@@ -3227,8 +3153,7 @@ Java_io_github_derek20la_hidefradio_RadioEngine_getAudioBufferedNative(JNIEnv*, 
 // 11d: 2 = auto (the blend). Works live: the next readAudioNative() serves the
 // other source, faded in. The rings are emptied so old audio isn't played first.
 // Must run on the engine thread (like every source/program change).
-extern "C" JNIEXPORT void JNICALL
-Java_io_github_derek20la_hidefradio_RadioEngine_setAudioSourceNative(JNIEnv*, jobject, jint source) {
+void hidef_set_audio_source(int source) {
     int wanted = source == SOURCE_ANALOG ? SOURCE_ANALOG : source == SOURCE_AUTO ? SOURCE_AUTO : SOURCE_HD;
     // (9c forced SOURCE_HD on AM here; since build 18 AM has an analog side, so the setting rules.)
     int before = g_audioSource.load();
@@ -3262,9 +3187,8 @@ Java_io_github_derek20la_hidefradio_RadioEngine_setAudioSourceNative(JNIEnv*, jo
 // Kotlin (RadioEngine): external fun setBlendUnmatchedNative(playHd: Boolean)
 // 11d: the "If the HD signal doesn't match the analog" setting - true = play the
 // HD anyway (unaligned, like a car radio), false = stay on the analog.
-extern "C" JNIEXPORT void JNICALL
-Java_io_github_derek20la_hidefradio_RadioEngine_setBlendUnmatchedNative(JNIEnv*, jobject, jboolean playHd) {
-    g_blend.setUnmatchedPlaysHd(playHd == JNI_TRUE);
+void hidef_set_blend_unmatched(bool playHd) {
+    g_blend.setUnmatchedPlaysHd(playHd);
     LOGI("Unmatched HD: %s", playHd ? "play it anyway" : "stay on analog");
 }
 
@@ -3273,8 +3197,7 @@ Java_io_github_derek20la_hidefradio_RadioEngine_setBlendUnmatchedNative(JNIEnv*,
 // to mono as the signal gets noisy, like a car radio), 1 = always mono (the L-R work
 // is skipped), 2 = stereo whenever there is a pilot, never blended. Works live: the
 // demodulator picks it up at its next block. Any thread.
-extern "C" JNIEXPORT void JNICALL
-Java_io_github_derek20la_hidefradio_RadioEngine_setStereoModeNative(JNIEnv*, jobject, jint mode) {
+void hidef_set_stereo_mode(int mode) {
     g_stereoMode = mode == 1 ? fm::STEREO_MONO : mode == 2 ? fm::STEREO_FULL : fm::STEREO_AUTO;
     LOGI("FM stereo: %s", mode == 1 ? "always mono" : mode == 2 ? "always stereo" : "auto (blend to mono when noisy)");
 }
@@ -3282,8 +3205,7 @@ Java_io_github_derek20la_hidefradio_RadioEngine_setStereoModeNative(JNIEnv*, job
 // Kotlin (RadioEngine): external fun setDeemphasisNative(us: Int)
 // 11b step 2: FM de-emphasis, 75 us (the Americas) or 50 us (the rest of the world),
 // from Settings -> Band (region). Works live, like the stereo setting. Any thread.
-extern "C" JNIEXPORT void JNICALL
-Java_io_github_derek20la_hidefradio_RadioEngine_setDeemphasisNative(JNIEnv*, jobject, jint us) {
+void hidef_set_deemphasis(int us) {
     int v = us == 50 ? 50 : 75;
     if (g_deemphUs.exchange(v) != v) LOGI("FM de-emphasis: %d us", v);
 }
@@ -3293,8 +3215,7 @@ Java_io_github_derek20la_hidefradio_RadioEngine_setDeemphasisNative(JNIEnv*, job
 // station's analog carries, and what most AM radios pass; wider for a non-HD station with wide
 // audio, at the price of hearing more of the neighbours). Works live: the demodulator picks it
 // up at its next block. Any thread. (Kotlin need not declare it until there is a setting.)
-extern "C" JNIEXPORT void JNICALL
-Java_io_github_derek20la_hidefradio_RadioEngine_setAmBandwidthNative(JNIEnv*, jobject, jint hz) {
+void hidef_set_am_bandwidth(int hz) {
     int v = std::max(am::MIN_BANDWIDTH_HZ, std::min(am::MAX_BANDWIDTH_HZ, (int)hz));
     if (g_amBandwidthHz.exchange(v) != v) LOGI("AM audio bandwidth: %d Hz", v);
 }
@@ -3305,9 +3226,8 @@ Java_io_github_derek20la_hidefradio_RadioEngine_setAmBandwidthNative(JNIEnv*, jo
 // off = flat, the station's audio as sent (some DXers like the extra treble for weak voices).
 // Works live: the demodulator picks it up at its next block. Any thread. The HD audio is
 // untouched either way (HD Radio's audio is not pre-emphasized).
-extern "C" JNIEXPORT void JNICALL
-Java_io_github_derek20la_hidefradio_RadioEngine_setAmDeemphasisNative(JNIEnv*, jobject, jboolean on) {
-    const bool v = on == JNI_TRUE;
+void hidef_set_am_deemphasis(bool on) {
+    const bool v = on;
     if (g_amDeemph.exchange(v) != v) LOGI("AM de-emphasis (NRSC-1): %s", v ? "on" : "off");
 }
 
@@ -3315,24 +3235,22 @@ Java_io_github_derek20la_hidefradio_RadioEngine_setAmDeemphasisNative(JNIEnv*, j
 // 13b: the call letters licensed on the frequency about to be tuned (from the FCC list in
 // the app, Stations.kt), separated by spaces; known = false: no list for this frequency.
 // Called before startStreamNative (which doesn't clear it). Any thread.
-extern "C" JNIEXPORT void JNICALL
-Java_io_github_derek20la_hidefradio_RadioEngine_setChannelCallsNative(JNIEnv *env, jobject, jstring calls, jboolean known) {
+void hidef_set_channel_calls(const char *calls, bool known) {
     std::vector<std::string> list;
     if (calls != nullptr) {
-        const char *text = env->GetStringUTFChars(calls, nullptr);    // plain letters: no special characters to worry about
+        const char *text = calls;    // plain letters: no special characters to worry about (0b: UTF-8, from jni.cpp)
         if (text != nullptr) {
             std::string word;
             for (const char *p = text; ; p++) {
                 if (*p == ' ' || *p == 0) { if (!word.empty()) list.push_back(word); word.clear(); if (*p == 0) break; }
                 else word += *p;
             }
-            env->ReleaseStringUTFChars(calls, text);
         }
     }
-    LOGI("FCC list: %s", known == JNI_TRUE ? (std::to_string(list.size()) + " call sign(s) licensed on this frequency").c_str()
+    LOGI("FCC list: %s", known ? (std::to_string(list.size()) + " call sign(s) licensed on this frequency").c_str()
                                            : "none for this frequency");
     std::lock_guard<std::mutex> lock(g_rdsMutex);
-    g_ident.setChannel(std::move(list), known == JNI_TRUE);
+    g_ident.setChannel(std::move(list), known);
 }
 
 // Kotlin (RadioEngine): external fun setHdOwnerNative(name: String, pi: Int)
@@ -3342,12 +3260,10 @@ Java_io_github_derek20la_hidefradio_RadioEngine_setChannelCallsNative(JNIEnv *en
 // With it the app knows from the first second that a different code on this frequency
 // (F000 = XETRA-FM) is another station's. Called before startStreamNative (which doesn't
 // clear it), like setChannelCallsNative. Any thread.
-extern "C" JNIEXPORT void JNICALL
-Java_io_github_derek20la_hidefradio_RadioEngine_setHdOwnerNative(JNIEnv *env, jobject, jstring name, jint pi) {
+void hidef_set_hd_owner(const char *name, int pi) {
     std::string owner;
     if (name != nullptr) {
-        const char *text = env->GetStringUTFChars(name, nullptr);     // letters and digits only (LogoCache.ownerKey)
-        if (text != nullptr) { owner = text; env->ReleaseStringUTFChars(name, text); }
+        owner = name;     // letters and digits only (LogoCache.ownerKey); 0b: UTF-8, from jni.cpp
     }
     if (owner.empty()) LOGI("Saved logo's owner: none");
     else if (pi >= 0) LOGI("Saved logo's owner: %s, RDS code %04X", owner.c_str(), (unsigned)pi & 0xFFFF);
@@ -3361,8 +3277,7 @@ Java_io_github_derek20la_hidefradio_RadioEngine_setHdOwnerNative(JNIEnv *env, jo
 // aligner itself decides: first ~8 s after tuning, then every 5 s). Takes
 // ~10-40 ms -> call it on the engine thread, never on the UI thread.
 // Returns 0 = nothing measured this time, 1 = a result was accepted, 2 = no match.
-extern "C" JNIEXPORT jint JNICALL
-Java_io_github_derek20la_hidefradio_RadioEngine_measureAlignmentNative(JNIEnv*, jobject) {
+int hidef_measure_alignment(void) {
     if (!g_streaming || !demodWanted()) return 0;   // 11d: off in Digital only (build 18: AM too)
     align::Result r;
     if (!g_align.measure(r)) return 0;
@@ -3402,8 +3317,7 @@ Java_io_github_derek20la_hidefradio_RadioEngine_measureAlignmentNative(JNIEnv*, 
 // Starts the speed test (see "the speed test" above): 10 s of recording, then some seconds
 // of work on its own thread; the radio plays on. Returns at once:
 // 0 = started, 1 = one is already under way, 2 = the radio is not playing.
-extern "C" JNIEXPORT jint JNICALL
-Java_io_github_derek20la_hidefradio_RadioEngine_startSpeedTestNative(JNIEnv*, jobject) {
+int hidef_start_speed_test(void) {
     std::lock_guard<std::mutex> lock(g_benchMutex);
     const int state = g_benchState.load();
     if (state == bench::RECORDING || state == bench::RUNNING) return 1;
@@ -3420,63 +3334,57 @@ Java_io_github_derek20la_hidefradio_RadioEngine_startSpeedTestNative(JNIEnv*, jo
 // Kotlin (RadioEngine): external fun getSpeedTestNative(): String - build 12.
 // "" = no test yet; else the progress ("recording 4 of 10 s", "working, step 2 of 6") or
 // the result (several lines).
-extern "C" JNIEXPORT jstring JNICALL
-Java_io_github_derek20la_hidefradio_RadioEngine_getSpeedTestNative(JNIEnv* env, jobject) {
+char *hidef_get_speed_test(void) {
     char line[160];
     std::lock_guard<std::mutex> lock(g_benchMutex);
     switch (g_benchState.load()) {
         case bench::RECORDING:
             snprintf(line, sizeof(line), "Speed test: recording this station, %.0f of %.0f s...",
                      (double)g_benchFill / 2.0 / SAMPLE_RATE, bench::SECONDS);
-            return env->NewStringUTF(line);
+            return dupText(line);
         case bench::RUNNING:
             snprintf(line, sizeof(line), "Speed test: working, step %d of %d... (the radio plays on)",
                      std::max(1, g_benchStep.load()), 2 * bench::RUNS);
-            return env->NewStringUTF(line);
+            return dupText(line);
         case bench::DONE:
-            return env->NewStringUTF(g_benchText.c_str());
+            return dupText(g_benchText);
         default:
-            return env->NewStringUTF("");
+            return dupText("");
     }
 }
 
 // Kotlin (RadioEngine): external fun isSpeedTestBusyNative(): Boolean - build 12 (greys the button).
-extern "C" JNIEXPORT jboolean JNICALL
-Java_io_github_derek20la_hidefradio_RadioEngine_isSpeedTestBusyNative(JNIEnv*, jobject) {
+bool hidef_is_speed_test_busy(void) {
     const int state = g_benchState.load();
-    return state == bench::RECORDING || state == bench::RUNNING ? JNI_TRUE : JNI_FALSE;
+    return state == bench::RECORDING || state == bench::RUNNING;
 }
 
 // Tests only (the desktop harness; the app never calls it): clock correction on / off.
 // Off = the analog audio goes to the aligner and the blender exactly as it comes from the
 // demodulator, as in every build before 6.
-extern "C" JNIEXPORT void JNICALL
-Java_io_github_derek20la_hidefradio_RadioEngine_setClockCorrectionNative(JNIEnv*, jobject, jboolean on) {
-    g_driftWanted = on == JNI_TRUE;
+void hidef_set_clock_correction(bool on) {
+    g_driftWanted = on;
     g_drift.setEnabled(g_driftWanted && g_mode != NRSC5_MODE_AM);
-    LOGI("Clock correction: %s", on == JNI_TRUE ? "on" : "OFF (test)");
+    LOGI("Clock correction: %s", on ? "on" : "OFF (test)");
 }
 
 // Tests only (the desktop harness; the app never calls it): the rest of the HD search on / off.
 // Off = nrsc5 gets every block in Auto whether it finds HD or not, as in every build before 9.
-extern "C" JNIEXPORT void JNICALL
-Java_io_github_derek20la_hidefradio_RadioEngine_setHdRestNative(JNIEnv*, jobject, jboolean on) {
-    g_hdRestAllowed = on == JNI_TRUE;
-    LOGI("HD search rest: %s", on == JNI_TRUE ? "on" : "OFF (test)");
+void hidef_set_hd_rest(bool on) {
+    g_hdRestAllowed = on;
+    LOGI("HD search rest: %s", on ? "on" : "OFF (test)");
 }
 
 // Build 43 - tests only (the desktop harness; the app never calls it): the AM hold on / off
 // (blend.hpp: quick dips over short HD gaps, AM's own waits). Off = the AM blend exactly as in
 // build 42, for before / after comparisons. Takes effect at the next tune.
-extern "C" JNIEXPORT void JNICALL
-Java_io_github_derek20la_hidefradio_RadioEngine_setAmHoldNative(JNIEnv*, jobject, jboolean on) {
-    g_amHoldAllowed = on == JNI_TRUE;
-    LOGI("AM hold: %s", on == JNI_TRUE ? "on" : "OFF (test)");
+void hidef_set_am_hold(bool on) {
+    g_amHoldAllowed = on;
+    LOGI("AM hold: %s", on ? "on" : "OFF (test)");
 }
 
 // Kotlin (RadioEngine): external fun getAudioDroppedNative(): Long - values dropped because the ring was full
-extern "C" JNIEXPORT jlong JNICALL
-Java_io_github_derek20la_hidefradio_RadioEngine_getAudioDroppedNative(JNIEnv*, jobject) {
+int64_t hidef_get_audio_dropped(void) {
     std::lock_guard<std::mutex> lock(g_audioMutex);
-    return (jlong)g_audioDropped;
+    return (int64_t)g_audioDropped;
 }

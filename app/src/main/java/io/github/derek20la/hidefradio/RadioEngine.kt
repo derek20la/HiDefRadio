@@ -1,7 +1,7 @@
 package io.github.derek20la.hidefradio
 
 /**
- * The radio "engine": every function that is written in C/C++ (engine.cpp).
+ * The radio "engine": every function that is written in C/C++ (core/src/engine.cpp, reached through app/src/main/cpp/jni.cpp).
  *
  * Milestone 8a: these used to live inside MainActivity. They are moved here, into
  * a Kotlin `object` (a single shared instance), so that ANY part of the app can use

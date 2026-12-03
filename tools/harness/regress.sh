@@ -121,8 +121,8 @@ clean() {
 }
 
 echo "# run: regress.sh, $(date '+%Y-%m-%d')"
-echo "# run: commit $(git -C "$HERE" rev-parse --short HEAD)$(git -C "$HERE" diff --quiet HEAD -- . "$SRC" || echo ' (+ uncommitted changes)')"
-echo "# run: engine sources $(cat "$SRC"/engine.cpp "$SRC"/*.hpp | shasum -a 256 | cut -c1-16) (engine.cpp + *.hpp)"
+echo "# run: commit $(git -C "$HERE" rev-parse --short HEAD)$(git -C "$HERE" diff --quiet HEAD -- . "$SRC" "$SRC/../include" "$HERE/../../app/src/main/cpp" || echo ' (+ uncommitted changes)')"
+echo "# run: engine sources $(cat "$SRC"/engine.cpp "$SRC"/*.hpp "$SRC"/../include/hidef/engine.h "$HERE"/../../app/src/main/cpp/jni.cpp | shasum -a 256 | cut -c1-16) (engine.cpp + *.hpp + engine.h + jni.cpp)"
 echo "# run: recordings $R"
 clang --version | head -1 | sed 's/^/# build: /'
 sed 's/^/# build: /' "$B/flags.txt"
