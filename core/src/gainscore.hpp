@@ -1,5 +1,5 @@
 // Build 39: "how good is this tuner gain for HD?" - measured from a short burst of samples,
-// without the HD decoder. Used by the FM auto-gain (doAutoGainFm() in native-lib.cpp).
+// without the HD decoder. Used by the FM auto-gain (doAutoGainFm() in engine.cpp).
 //
 // WHY. Until build 38 the auto-gain looked at ONE thing: how much of the dongle's 0..255
 // range the signal uses (the "peak"), and took the highest gain that stayed below -4 dBFS.

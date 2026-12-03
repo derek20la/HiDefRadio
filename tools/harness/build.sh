@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds the desktop harness: the app's whole native engine (native-lib.cpp) playing a .cu8
+# Builds the desktop harness: the app's whole native engine (engine.cpp) playing a .cu8
 # recording on a PC (Linux / macOS; needs cmake, gcc and clang++ - no JDK: jni.h is our own).
 #
 #   cd tools/harness && sh build.sh
@@ -11,7 +11,7 @@ set -e
 HERE=$(cd "$(dirname "$0")" && pwd)
 CORE=${CORE:-$HERE/../../core}    # macOS port, step 0: the engine and its libraries moved here
 mkdir -p "$HERE/build" && cd "$HERE/build"
-cp "$CORE"/src/native-lib.cpp "$CORE"/src/*.hpp .
+cp "$CORE"/src/engine.cpp "$CORE"/src/*.hpp .
 mkdir -p cfg && cp "$CORE/nrsc5-config/config.h" cfg/
 cp "$HERE/apptest.cpp" "$HERE/blendtest.cpp" "$HERE/drifttest.cpp" "$HERE/mkdrift.cpp" "$HERE/searchtest.cpp" "$HERE/mkhdgap.cpp" "$HERE/mkcochannel.cpp" "$HERE/identtest.cpp" "$HERE/amtest.cpp" "$HERE/pstest.cpp" "$HERE/gaintest.cpp" "$HERE/amgaintest.cpp" "$HERE/rtl_stub.c" "$HERE/fftw3.h" .
 # nrsc5, rtl-sdr-blog and FAAD2 come from the vendored copies in core/external,

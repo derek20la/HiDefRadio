@@ -1,7 +1,7 @@
 package io.github.derek20la.hidefradio
 
 /**
- * The radio "engine": every function that is written in C/C++ (native-lib.cpp).
+ * The radio "engine": every function that is written in C/C++ (engine.cpp).
  *
  * Milestone 8a: these used to live inside MainActivity. They are moved here, into
  * a Kotlin `object` (a single shared instance), so that ANY part of the app can use
@@ -38,7 +38,7 @@ object RadioEngine {
      * gainTenthsDb: 0 = 0.0 dB, 496 = 49.6 dB; negative = automatic (nrsc5-style).
      * hintTenthsDb (M10c): automatic only - the gain that worked on this
      * frequency last time (GainMemory); tried first, used if it still fits. -1 = none.
-     * (Build 39, FM: it is where the quality sweep starts - doAutoGainFm in native-lib.cpp.)
+     * (Build 39, FM: it is where the quality sweep starts - doAutoGainFm in engine.cpp.)
      * hintQualityTenths (build 39a, FM): GainMemory.quality() for that gain - if it was tested,
      * one look decides whether it is still good (no search). -1 = not known.
      */

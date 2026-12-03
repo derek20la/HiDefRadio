@@ -23,7 +23,7 @@
 // listener never hears the gap at all.
 //
 // So this class keeps
-//   - the analog audio (from fmdemod via native-lib, stereo) in a ring, indexed
+//   - the analog audio (from fmdemod via engine.cpp, stereo) in a ring, indexed
 //     by analog frame number since the tune (frame n = IQ time n * 33.75), and
 //   - the HD1 audio (stereo, from nrsc5) in a bigger ring, indexed by the
 //     aligner's time line (the same frame numbers, see Aligner::pushHd),
@@ -82,7 +82,7 @@
 // wait, so Auto spent long stretches (up to 15.7 s) on AM's 5 kHz mono analog for a 0.09 s
 // hole: on the HD only 74 % of the time after it first came in (34 files; worst 26.5 %).
 // And on AM the analog is a big step down - you hear every one of those trips.
-// So on AM (setAmHold, native-lib sets it on every AM tune) a SHORT gap gets a "quick dip":
+// So on AM (setAmHold, engine.cpp sets it on every AM tune) a SHORT gap gets a "quick dip":
 //
 //     HD      ======================XX=================   (XX = 0.09 s lost; 0.5 s+ clean after)
 //     heard   HD HD HD HD HD HD HD \__/ HD HD HD HD HD     a 50 ms fade down to the aligned,
@@ -124,7 +124,7 @@
 //
 // Threads: pushAnalog/pushHd on the streaming thread, read() on the audio
 // thread, status()/reset() from wherever. One mutex (m_), a LEAF lock: it is
-// taken while native-lib holds g_statusMutex (pushHd) - never the other way.
+// taken while engine.cpp holds g_statusMutex (pushHd) - never the other way.
 // Plain C++17, no dependencies except aligner.hpp's Status struct.
 #pragma once
 #include <cmath>
@@ -223,7 +223,7 @@ public:
     Blender() { reset(); }
 
     // A new tune: everything starts over. (Not while read() may be running with
-    // stale indices - native-lib stops the audio player before it retunes.)
+    // stale indices - engine.cpp stops the audio player before it retunes.)
     void reset() {
         std::lock_guard<std::mutex> lock(m_);
         analog_.assign(ANALOG_RING * 2, 0);
@@ -246,12 +246,12 @@ public:
         unmatchedPlaysHd_ = yes;
     }
 
-    // Is the HD the same station as the analog? Judged by native-lib (stationid.hpp) from the
+    // Is the HD the same station as the analog? Judged by engine.cpp (stationid.hpp) from the
     // analog's RDS PI code and the HD's call sign: SAME_UNKNOWN / SAME_YES / SAME_NO. Only matters
     // when the aligner finds NO match: SAME_YES = it's this station's HD, just processed so
     // differently that the audio doesn't correlate (KKLQ) -> play it whatever the setting
     // says; otherwise the "unmatched HD" setting decides, as before. A match always wins
-    // (a PI can be out of date). Not cleared by reset() - native-lib sets it on every tune.
+    // (a PI can be out of date). Not cleared by reset() - engine.cpp sets it on every tune.
     void setSameStation(int verdict) {
         std::lock_guard<std::mutex> lock(m_);
         sameStation_ = verdict;
@@ -259,7 +259,7 @@ public:
 
     // The analog on this frequency is ANOTHER station's than the HD (judged by
     // stationid.hpp from the RDS codes and the audio) - see "the HD plays alone" at the top.
-    // Not cleared by reset() - native-lib sets it on every tune, like setSameStation.
+    // Not cleared by reset() - engine.cpp sets it on every tune, like setSameStation.
     void setAnalogForeign(bool yes) {
         std::lock_guard<std::mutex> lock(m_);
         foreign_ = yes;
@@ -271,7 +271,7 @@ public:
     // station's analog (measured on KMZT 1260: 0 +- 0.1 s - the station's analog delay happens
     // to equal nrsc5's AM decoding latency), so the only way to see a dropout 2 s ahead is to
     // play the analog ~3 s behind live. Analog only is not affected (it plays from its own
-    // ring, live). Not cleared by reset() - native-lib sets it on every tune.
+    // ring, live). Not cleared by reset() - engine.cpp sets it on every tune.
     void setRestartLatency(long long frames) {
         std::lock_guard<std::mutex> lock(m_);
         latency_ = std::max(0LL, std::min((long long)ANALOG_RING - RATE, frames));
@@ -281,9 +281,9 @@ public:
         holdBack_ = std::max(0LL, latency_ - RESTART_LATENCY);
     }
     // Build 43: the AM hold (see the top of the file) - quick dips over short HD gaps, and AM's
-    // own shorter waits after a real dropout. native-lib turns it on for every AM tune and off
+    // own shorter waits after a real dropout. engine.cpp turns it on for every AM tune and off
     // for FM (the harness can switch it off to compare: AMHOLD=off). Off = everything exactly as
-    // in build 42. Not cleared by reset() - native-lib sets it on every tune.
+    // in build 42. Not cleared by reset() - engine.cpp sets it on every tune.
     void setAmHold(bool on) {
         std::lock_guard<std::mutex> lock(m_);
         amHold_ = on;
@@ -291,7 +291,7 @@ public:
     // How far the aligner's figure may move before the blend re-aligns (fade out, new offset,
     // fade in): 3 frames on FM, where the alignment is good to a fraction of a frame; 100 on
     // AM, where it is an envelope alignment good to a millisecond or two (aligner.hpp).
-    // Not cleared by reset() - native-lib sets it on every tune.
+    // Not cleared by reset() - engine.cpp sets it on every tune.
     void setOffsetTolerance(int frames) {
         std::lock_guard<std::mutex> lock(m_);
         tolerance_ = std::max(0, frames);
@@ -536,7 +536,7 @@ private:
     // From the analog to the HD: a crossfade - or, on the first decision after a (re)start
     // (`resume`: back on HD1 from a sub-channel), straight onto the HD. The listener was
     // hearing digital audio a moment ago and the HD1 is good, so there is nothing to blend
-    // from; native-lib's short fade-in covers the switch. Not counted as a fade ("to HD 3x").
+    // from; engine.cpp's short fade-in covers the switch. Not counted as a fade ("to HD 3x").
     void goToHd(bool resume, bool aligned, long long offset, const char *why) {
         if (!resume) { startFade(TO_HD, aligned, offset, why); return; }
         offset_ = offset; aligned_ = aligned;

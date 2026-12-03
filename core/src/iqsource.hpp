@@ -12,7 +12,7 @@
 // driver in five different places (opening the dongle, tuning, the auto-gain search, the
 // streaming thread, the gain controls). This file draws a line between the two halves:
 //
-//     a SOURCE  ---- cu8 samples ---->  the RADIO (native-lib.cpp and the DSP headers)
+//     a SOURCE  ---- cu8 samples ---->  the RADIO (engine.cpp and the DSP headers)
 //               <--- tune / gain -----
 //
 // iq::Source is the list of things the radio asks of a source. A source is anything that
@@ -58,7 +58,7 @@
 // tuner; rtl_tcp only sends the tuner type and the NUMBER of steps, so its source will use
 // the known table for that tuner type.
 //
-// Plain C++17, no Android in it. Header only: native-lib.cpp includes it, nothing else to
+// Plain C++17, no Android in it. Header only: engine.cpp includes it, nothing else to
 // build (no CMake change).
 #pragma once
 

@@ -21,7 +21,7 @@ data class Signal(
     // dongle is probably a V3 in direct sampling, which the server can't tell us). gainDb is -1 then.
     val gainNoEffect: Boolean,
     // Build 39: FM - this tune's auto gain was chosen by the quality sweep (it found HD sidebands
-    // and took the gain where they stand out of the noise best; doAutoGainFm in native-lib.cpp).
+    // and took the gain where they stand out of the noise best; doAutoGainFm in engine.cpp).
     val gainSwept: Boolean,
     // Build 39a: ... and how far the HD sideband stood out of the noise at that gain, in tenths
     // of a dB (-1 = not known, or the watchdog has moved the gain since). Kept by GainMemory.

@@ -50,14 +50,14 @@
 //   - "Digital only", and AM (which is HD only): there is nothing else to hear, and
 //     somebody waiting for a station's HD wants to know the moment it is there.
 //   - While an HD2 / HD3 ... program is selected: the same - silence until it is back.
-//   - ("Analog only" switches nrsc5 off altogether; that is native-lib's business.)
+//   - ("Analog only" switches nrsc5 off altogether; that is engine.cpp's business.)
 // Every time the rule starts to apply again, the full 30 s search starts again.
 //
-// HOW IT IS USED (native-lib.cpp, onSamples): one call to step() per block of samples,
+// HOW IT IS USED (engine.cpp, onSamples): one call to step() per block of samples,
 // just before the block would go to nrsc5. Time is the RECORDING's time - seconds of
 // samples since the tune, not the wall clock - so a recording played through the desktop
 // harness rests and looks at exactly the same samples every time (tools/harness).
-// native-lib gives nrsc5 a fresh start whenever the samples begin again after a rest; why
+// engine.cpp gives nrsc5 a fresh start whenever the samples begin again after a rest; why
 // is written down there, next to g_hdSearch.
 //
 // Plain C++17, no dependencies, no Android. Only the streaming thread uses it.

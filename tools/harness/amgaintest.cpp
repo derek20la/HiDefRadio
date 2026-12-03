@@ -2,7 +2,7 @@
 // gaintest.cpp.
 //   build/amgaintest file.cu8 [more.cu8 ...]
 // Cuts each recording into bursts as the AM auto-gain reads them (AM_BURST_BYTES, the first
-// quarter skipped - see doAutoGainAm() in native-lib.cpp), one burst every 0.25 s, and prints:
+// quarter skipped - see doAutoGainAm() in engine.cpp), one burst every 0.25 s, and prints:
 // the HD figure (median, the 10th and 90th percentile over the bursts), each side alone, in how
 // many bursts it "looks like HD", and the peak (median and loudest). For checking the HD-or-not
 // decision and how much one burst can be trusted, and for comparing recordings made at
@@ -14,7 +14,7 @@
 #include <cmath>
 #include <vector>
 #include "gainscore.hpp"
-static const int AM_BURST_BYTES = 160 * 1024;     // = native-lib.cpp
+static const int AM_BURST_BYTES = 160 * 1024;     // = engine.cpp
 int main(int argc, char **argv) {
     const double every = getenv("AMEVERY") ? atof(getenv("AMEVERY")) : 0.25;
     for (int a = 1; a < argc; a++) {

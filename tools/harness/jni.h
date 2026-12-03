@@ -1,7 +1,7 @@
 // Harness only (macOS port, step 0a): a stand-in for the JDK's <jni.h>, so the harness builds
 // with no JDK (on macOS and on Linux). The app itself is built with the NDK's own jni.h.
 //
-// It has only what native-lib.cpp and apptest.cpp use: the JNI types (with the JDK's class tree,
+// It has only what engine.cpp and apptest.cpp use: the JNI types (with the JDK's class tree,
 // so a jbyteArray can be passed where a jarray is wanted), JNIEXPORT / JNICALL, JNI_TRUE /
 // JNI_FALSE, and the 12 JNIEnv functions the engine calls. apptest.cpp fills in the table.
 // Harness and engine are compiled against this same file, so the table's layout need not

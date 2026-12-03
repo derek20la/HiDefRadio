@@ -81,7 +81,7 @@ import java.util.concurrent.atomic.AtomicInteger
  * while you listen (by the peak level, and by trying neighbouring steps' MER), and the gain that worked is remembered per frequency
  * (GainMemory), so the next tune can skip the search.
  * Build 39: on FM the tune's auto-gain picks the gain by the HD sidebands themselves (the
- * "quality sweep", native-lib.cpp); the watchdog doesn't climb above that gain on the peak
+ * "quality sweep", engine.cpp); the watchdog doesn't climb above that gain on the peak
  * alone, and only a tested gain is remembered (GainKeeper.gainTrusted).
  */
 class RadioService : Service() {
@@ -720,7 +720,7 @@ class RadioService : Service() {
         // it measures on every tune - but it does no harm either).
         if (s.locked && (s.am || keeper.gainTrusted) && keeper.stableForMs(now) >= REMEMBER_GAIN_AFTER_MS) {
             // Build 39a, FM: with the sweep's HD figure for this gain, or 0 = "tested" if a MER try
-            // moved it since - a tested gain needs no search next time (doAutoGainFm in native-lib.cpp).
+            // moved it since - a tested gain needs no search next time (doAutoGainFm in engine.cpp).
             GainMemory.set(this, freqHz, gain, if (s.am) -1 else maxOf(s.gainQuality, 0))   // only writes if it's different
         }
     }
