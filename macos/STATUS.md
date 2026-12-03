@@ -5,8 +5,8 @@
 - Done: 0a (harness on the Mac, baseline), 0 (the move into `core/`, phone test passed), the
   regress baseline for build 43, and all three "before 0b" pieces: the Dec 2 recordings in
   `regress.sh`, the blend counter fix, the Android build tools on the MacBook (below).
-- Now: step 0b (the C API), one sub-step at a time (PLAN.md, "How 0b is done"): 0b-1 done
-  (below), next 0b-2. Its phone test gets the next build number (44, unless the 1.4.2 release
+- Now: step 0b (the C API), one sub-step at a time (PLAN.md, "How 0b is done"): 0b-1 and
+  0b-2 done (below), next 0b-3. Its phone test gets the next build number (44, unless the 1.4.2 release
   takes it first). (Build 42 went to the AM auto-gain and build 43 to the AM
   blend hold + AM gain BER try + the short-delay FM fix - both 1.4.2, committed on this branch from
   the Lenovo, 2026-11-28 / 12-01; see `claude/Build_42_AM_autogain.md` and `claude/Build_43_*.md`
@@ -113,6 +113,18 @@
    exports the same 44 `Java_..._RadioEngine_` functions, plus the 45 `hidef_` ones. (The debug
    APK grew from 8.9 to 11 MB on disk only: Gradle updates debug APKs in place and left the old
    library's 2.3 MB as a gap; the entries add up to 9.2 MB, as before.)
+
+**0b-2, the harness on `engine.h` (done 2026-12-02):**
+- `apptest.cpp` calls the `hidef_*` functions directly, as the Mac app will: its 40 calls
+  through the Kotlin names (39 `J(...)` + `getProgramNative` at the end of a long `printf`)
+  became engine.h calls, and the fake JNIEnv (`FakeArray`, the function table, `str()`) went;
+  a `text()` helper takes the engine's malloc'd text and frees it.
+- The harness needs no JNI any more: `build.sh` no longer copies `jni.cpp` or the harness's own
+  `jni.h`, and `tools/harness/jni.h` is deleted. `jni.cpp` is compiled by the Android build
+  (the Mac `assembleDebug`), and stays in regress.sh's engine hash.
+- Proof: with the old `build/stub/jni.h` and `build/jni.cpp` deleted first (so nothing could
+  still use them), `regress.sh check`: IDENTICAL. (Also shows that no test station's text had
+  characters the old fake `NewString` turned into "?".) No Android file changed, so no APK build.
 
 ## Step 0: the move into core/ (done, 2026-11-24; phone test passed)
 

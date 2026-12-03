@@ -6,7 +6,7 @@ no phone, no dongle. It is how every DSP step of HiDef Radio was tested, and it 
 example of driving the engine outside Android.
 
     cd tools/harness
-    sh build.sh                      # Linux / macOS: cmake, gcc, clang++, no JDK (jni.h is our own)
+    sh build.sh                      # Linux / macOS: cmake, gcc, clang++, no JDK
     IQFILE=klos.cu8 IQPACE=1 WAVOUT=out.wav build/apptest 95500000 2 34
 
 **`regress.sh`** (macOS port, step 0a) is the proof that a refactor changed nothing: it builds,
@@ -98,8 +98,9 @@ the same station, a strong one, the same FM stereo setting. With `SPEEDTEST` the
 line's "whole harness" figure includes the test's own work.
 
 How it works: `rtl_stub.c` is a fake librtlsdr that "receives" the file, `fftw3.h` is a tiny
-stand-in for FFTW, `apptest.cpp` includes `engine.cpp` and (since 0b) `app/src/main/cpp/jni.cpp`, and calls the JNI functions with a
-fake `JNIEnv`. nrsc5, FAAD2 and the librtlsdr headers are copied into `build/` from the app's
+stand-in for FFTW, `apptest.cpp` includes `engine.cpp` and calls its plain-C API
+(`core/include/hidef/engine.h`) directly, as the Mac app will (until the macOS port's step
+0b-1 it called the JNI functions, with a fake `JNIEnv`). nrsc5, FAAD2 and the librtlsdr headers are copied into `build/` from the app's
 vendored copies (`core/external`), so the harness runs exactly the decoder the app
 ships, HiDef Radio's nrsc5 patches included (until build 26 it downloaded them from GitHub).
 `NRSC5_SRC=<dir>` builds another nrsc5 tree instead - see "The faster HD search" below.

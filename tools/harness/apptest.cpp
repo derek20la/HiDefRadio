@@ -28,8 +28,7 @@
 // Prints one line per 0.25 s with the keys of interest from getSignalNative(), and at the end
 // what the run cost: the two loads the app shows in its signal details (demod, HD decode),
 // averaged over the run, and the processor time of the whole harness per second of radio.
-#include "engine.cpp"
-#include "jni.cpp"          // 0b: the Android app's JNI wrappers - the J(...) calls below go through them
+#include "engine.cpp"       // the whole engine; since 0b-2 called through its plain-C API (hidef/engine.h), as the Mac app will
 extern "C" { extern void (*rtl_stub_after_block)(double seconds); extern volatile int rtl_stub_eof; }
 #include <map>
 #include <sstream>
@@ -40,30 +39,12 @@ static double cpuSeconds() {
     struct rusage u; getrusage(RUSAGE_SELF, &u);
     return (double)u.ru_utime.tv_sec + u.ru_utime.tv_usec / 1e6 + (double)u.ru_stime.tv_sec + u.ru_stime.tv_usec / 1e6;
 }
-struct FakeArray { std::vector<int16_t> s; std::vector<int8_t> b; std::vector<int32_t> i; std::vector<int64_t> l; };
-static jstring JNICALL fNewStringUTF(JNIEnv *, const char *t) { return (jstring) new std::string(t); }
-static jstring JNICALL fNewString(JNIEnv *, const jchar *c, jsize n) { auto *s = new std::string; for (jsize k = 0; k < n; k++) s->push_back(c[k] < 128 ? (char)c[k] : '?'); return (jstring)s; }
-static const char *JNICALL fGetStringUTFChars(JNIEnv *, jstring s, jboolean *) { return ((std::string *)s)->c_str(); }
-static void JNICALL fReleaseStringUTFChars(JNIEnv *, jstring, const char *) {}
-static jsize JNICALL fGetArrayLength(JNIEnv *, jarray a) { FakeArray *f = (FakeArray *)a; return (jsize)std::max({f->s.size(), f->b.size(), f->i.size(), f->l.size()}); }
-static jlongArray JNICALL fNewLongArray(JNIEnv *, jsize n) { auto *f = new FakeArray; f->l.resize((size_t)n); return (jlongArray)f; }   // 1.3: IQ recording
-static void JNICALL fSetLongArrayRegion(JNIEnv *, jlongArray a, jsize st, jsize n, const jlong *buf) { memcpy(((FakeArray *)a)->l.data() + st, buf, (size_t)n * 8); }
-static void JNICALL fSetShortArrayRegion(JNIEnv *, jshortArray a, jsize st, jsize n, const jshort *buf) { memcpy(((FakeArray *)a)->s.data() + st, buf, (size_t)n * 2); }
-static jbyteArray JNICALL fNewByteArray(JNIEnv *, jsize n) { auto *f = new FakeArray; f->b.resize((size_t)n); return (jbyteArray)f; }
-static jintArray JNICALL fNewIntArray(JNIEnv *, jsize n) { auto *f = new FakeArray; f->i.resize((size_t)n); return (jintArray)f; }
-static void JNICALL fSetByteArrayRegion(JNIEnv *, jbyteArray a, jsize st, jsize n, const jbyte *buf) { memcpy(((FakeArray *)a)->b.data() + st, buf, (size_t)n); }
-static void JNICALL fSetIntArrayRegion(JNIEnv *, jintArray a, jsize st, jsize n, const jint *buf) { memcpy(((FakeArray *)a)->i.data() + st, buf, (size_t)n * 4); }
-static std::string str(jstring s) { std::string r = *(std::string *)s; delete (std::string *)s; return r; }
-#define J(name) Java_io_github_derek20la_hidefradio_RadioEngine_##name
+// 0b-2: the harness calls the engine's plain-C API (hidef/engine.h) directly, exactly as the Mac
+// app will - no fake JNIEnv any more (until 0b-1 it called the Kotlin-named JNI functions).
+// engine.h hands text out malloc'd: take it as a std::string and give the engine's copy back.
+static std::string text(char *t) { std::string s = t != nullptr ? t : ""; hidef_free(t); return s; }
 int main(int argc, char **argv) {
     if (argc < 4) { fprintf(stderr, "usage\n"); return 1; }
-    static JNINativeInterface_ table{};
-    table.NewStringUTF = fNewStringUTF; table.NewString = fNewString; table.GetStringUTFChars = fGetStringUTFChars;
-    table.ReleaseStringUTFChars = fReleaseStringUTFChars; table.GetArrayLength = fGetArrayLength;
-    table.SetShortArrayRegion = fSetShortArrayRegion; table.NewByteArray = fNewByteArray; table.NewIntArray = fNewIntArray;
-    table.SetByteArrayRegion = fSetByteArrayRegion; table.SetIntArrayRegion = fSetIntArrayRegion;
-    table.NewLongArray = fNewLongArray; table.SetLongArrayRegion = fSetLongArrayRegion;
-    JNIEnv env; env.functions = &table;
     int hz = atoi(argv[1]), src = atoi(argv[2]); double secs = atof(argv[3]);
     struct Ev { double t; std::string what; int n; bool done; };
     std::vector<Ev> evs;
@@ -74,33 +55,35 @@ int main(int argc, char **argv) {
         std::string where = t + 4; size_t colon = where.rfind(':');
         static std::string host; host = where.substr(0, colon);
         int port = colon == std::string::npos ? 1234 : atoi(where.c_str() + colon + 1);
-        fprintf(stderr, "%s\n", str(J(openTcpNative)(&env, nullptr, (jstring)&host, port)).c_str());
+        fprintf(stderr, "%s\n", text(hidef_open_tcp(host.c_str(), port)).c_str());
     } else
-        fprintf(stderr, "%s\n", str(J(openDongleNative)(&env, nullptr, 3)).c_str());
+        fprintf(stderr, "%s\n", text(hidef_open_usb_fd(3)).c_str());
     {   // build 17: the gain steps as Kotlin's GainKeeper gets them (getGainStepsNative)
-        FakeArray *g = (FakeArray *)J(getGainStepsNative)(&env, nullptr);
-        printf("gain steps: %zu (%d ... %d)\n", g->i.size(), g->i.empty() ? -1 : g->i.front(), g->i.empty() ? -1 : g->i.back());
+        int n = 0;
+        int *g = hidef_get_gain_steps(&n);
+        printf("gain steps: %zu (%d ... %d)\n", (size_t)n, n == 0 ? -1 : g[0], n == 0 ? -1 : g[n - 1]);
+        hidef_free(g);
     }
-    J(setAudioSourceNative)(&env, nullptr, src);
-    J(setBlendUnmatchedNative)(&env, nullptr, getenv("UNMATCHED") && strcmp(getenv("UNMATCHED"), "hd") == 0 ? JNI_TRUE : JNI_FALSE);
+    hidef_set_audio_source(src);
+    hidef_set_blend_unmatched(getenv("UNMATCHED") && strcmp(getenv("UNMATCHED"), "hd") == 0);
     // HDREST=off: the HD search never rests (hdsearch.hpp) - the engine as it was before build 9.
-    if (getenv("HDREST") && strcmp(getenv("HDREST"), "off") == 0) J(setHdRestNative)(&env, nullptr, JNI_FALSE);
-    if (getenv("AMHOLD") && strcmp(getenv("AMHOLD"), "off") == 0) J(setAmHoldNative)(&env, nullptr, JNI_FALSE);   // build 43
+    if (getenv("HDREST") && strcmp(getenv("HDREST"), "off") == 0) hidef_set_hd_rest(false);
+    if (getenv("AMHOLD") && strcmp(getenv("AMHOLD"), "off") == 0) hidef_set_am_hold(false);   // build 43
     // STEREO=mono / STEREO=stereo: the FM stereo setting (default Auto, as the app ships)
     // build 21: NRSC-1 de-emphasis on analog AM - on unless AMDEEMPH=off (the app's default is on)
-    J(setAmDeemphasisNative)(&env, nullptr, getenv("AMDEEMPH") && strcmp(getenv("AMDEEMPH"), "off") == 0 ? JNI_FALSE : JNI_TRUE);
-    J(setStereoModeNative)(&env, nullptr, getenv("STEREO") && strcmp(getenv("STEREO"), "mono") == 0 ? 1 : getenv("STEREO") && strcmp(getenv("STEREO"), "stereo") == 0 ? 2 : 0);
+    hidef_set_am_deemphasis(!(getenv("AMDEEMPH") && strcmp(getenv("AMDEEMPH"), "off") == 0));
+    hidef_set_stereo_mode(getenv("STEREO") && strcmp(getenv("STEREO"), "mono") == 0 ? 1 : getenv("STEREO") && strcmp(getenv("STEREO"), "stereo") == 0 ? 2 : 0);
     // DRIFT=off: no clock correction (drift.hpp) - the engine as it was before build 6.
-    if (getenv("DRIFT") && strcmp(getenv("DRIFT"), "off") == 0) J(setClockCorrectionNative)(&env, nullptr, JNI_FALSE);
+    if (getenv("DRIFT") && strcmp(getenv("DRIFT"), "off") == 0) hidef_set_clock_correction(false);
     // CALLS="KGGI KJNY ...": the call letters licensed on this frequency, as the app's FCC list
     // gives them (Stations.callsOn). Not set = "no list for this frequency".
     std::string calls = getenv("CALLS") ? getenv("CALLS") : "";
-    J(setChannelCallsNative)(&env, nullptr, (jstring)&calls, getenv("CALLS") ? JNI_TRUE : JNI_FALSE);
+    hidef_set_channel_calls(calls.c_str(), getenv("CALLS") != nullptr);
     // OWNER="KDSC 19C2": the owner in the saved logo's file name (LogoCache.kt) - build 10.
     {
         std::string owner = getenv("OWNER") ? getenv("OWNER") : "", name = owner.substr(0, owner.find(' '));
         int pi = owner.find(' ') == std::string::npos ? -1 : (int)strtol(owner.c_str() + owner.find(' ') + 1, nullptr, 16);
-        J(setHdOwnerNative)(&env, nullptr, (jstring)&name, pi);
+        hidef_set_hd_owner(name.c_str(), pi);
     }
     const char *gainEnv = getenv("GAIN");
     int gain = (gainEnv && strcmp(gainEnv, "auto") == 0) ? -1 : 300;
@@ -109,7 +92,7 @@ int main(int argc, char **argv) {
     // GAINHINTQ=126 (build 39a, FM): what GainMemory knows about that gain - 126 = tested, its HD sideband stood 12.6 dB
     // over the floor; 0 = tested, no figure; not given = remembered by build 38 or older (-1)
     const int gainHintQ = getenv("GAINHINTQ") ? atoi(getenv("GAINHINTQ")) : -1;
-    fprintf(stderr, "%s\n", str(J(startStreamNative)(&env, nullptr, hz, gain, gainHint, gainHintQ)).c_str());
+    fprintf(stderr, "%s\n", text(hidef_start_stream(hz, gain, gainHint, gainHintQ)).c_str());
     // WAVOUT=file.wav: keep what the "AudioPlayer" hears (16-bit stereo, 44,100 Hz)
     static FILE *wav; static uint32_t wavBytes = 0;
     const char *wavName = getenv("WAVOUT");
@@ -122,7 +105,6 @@ int main(int argc, char **argv) {
         fwrite(&align, 2, 1, wav); fwrite(&bits, 2, 1, wav); fwrite("data", 1, 4, wav); fwrite(&wavBytes, 4, 1, wav);
     };
     if (wav) header();
-    static JNIEnv *E; E = &env;
     static std::vector<Ev> *events; events = &evs;
     static double nextAlign = 2.0, nextPrint, printEvery;
     // What the run cost. The engine publishes its two loads once a second (demod = the FM
@@ -136,36 +118,36 @@ int main(int argc, char **argv) {
     static auto tick = [](double t) {
         for (Ev &e : *events) if (!e.done && t >= e.t) {
             e.done = true;
-            if (e.what == "prog") J(setProgramNative)(E, nullptr, e.n);
-            else if (e.what == "gain") printf("        manual gain -> %d\n", J(setGainNative)(E, nullptr, e.n));      // build 17
-            else if (e.what == "again") printf("        watchdog gain -> %d\n", J(setAutoGainNative)(E, nullptr, e.n));
+            if (e.what == "prog") hidef_set_program(e.n);
+            else if (e.what == "gain") printf("        manual gain -> %d\n", hidef_set_gain(e.n));      // build 17
+            else if (e.what == "again") printf("        watchdog gain -> %d\n", hidef_set_auto_gain(e.n));
             else if (e.what == "rec") {               // 1.3: "t:rec:N" = start an IQ recording into $IQREC, N s limit (0 = none)
                 // Like Recorder.kt: an earlier recording that ended by itself is collected first; each
                 // recording gets a file of its own (iqrec.cu8, iqrec.cu8.2, ...).
-                if (FakeArray *r = (FakeArray *)J(takeIqRecordNative)(E, nullptr))
-                    printf("        IQ recording saved: %lld bytes, reason %lld\n", (long long)r->l[0], (long long)r->l[1]);
+                if (int64_t r[2]; hidef_take_iq_record(r))
+                    printf("        IQ recording saved: %lld bytes, reason %lld\n", (long long)r[0], (long long)r[1]);
                 static int recs = 0;
                 std::string name = getenv("IQREC") ? getenv("IQREC") : "iqrec.cu8";
                 if (++recs > 1) name += "." + std::to_string(recs);
                 int fd = open(name.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
-                printf("        IQ recording -> %d (0 = recording)\n", (int)J(startIqRecordNative)(E, nullptr, fd, e.n));
+                printf("        IQ recording -> %d (0 = recording)\n", hidef_start_iq_record(fd, e.n));
             } else if (e.what == "recstop") {         // "t:recstop:0" = the ⏺ button again
-                J(stopIqRecordNative)(E, nullptr);
-                FakeArray *r = (FakeArray *)J(takeIqRecordNative)(E, nullptr);
-                if (r) printf("        IQ recording saved: %lld bytes, reason %lld\n", (long long)r->l[0], (long long)r->l[1]);
+                hidef_stop_iq_record();
+                int64_t r[2];
+                if (hidef_take_iq_record(r)) printf("        IQ recording saved: %lld bytes, reason %lld\n", (long long)r[0], (long long)r[1]);
             }
-            else J(setAudioSourceNative)(E, nullptr, e.n);
+            else hidef_set_audio_source(e.n);
             printf("%7.2f  >>> %s %d\n", t, e.what.c_str(), e.n);
         }
-        if (t >= nextAlign) { nextAlign += 2.0; J(measureAlignmentNative)(E, nullptr); }   // Kotlin's alignWatcher
+        if (t >= nextAlign) { nextAlign += 2.0; hidef_measure_alignment(); }   // Kotlin's alignWatcher
         // Build 41: FMTRACE=1 prints, once a second, what RadioService hands the gain watchdog
         // (GainKeeper.tick): the second's loudest peak, sync, the MER reading count and values -
         // so the watchdog can be replayed on real recordings (and a file's MER / BER read off).
         static double nextTrace = 1.0;
         if (getenv("FMTRACE") && t >= nextTrace) {
             nextTrace += 1.0;
-            const float peakMax = J(takePeakMaxNative)(E, nullptr);
-            std::string sig = str(J(getSignalNative)(E, nullptr));
+            const float peakMax = hidef_take_peak_max();
+            std::string sig = text(hidef_get_signal());
             std::map<std::string, std::string> kv; std::stringstream ss(sig); std::string line;
             while (getline(ss, line)) { size_t eq = line.find('='); if (eq != std::string::npos) kv[line.substr(0, eq)] = line.substr(eq + 1); }
             // (Build 41 final: + the analog FM's quieting and carrier level - the "no sync -> lower" walk's guard)
@@ -176,18 +158,18 @@ int main(int argc, char **argv) {
         static bool speedStarted = false;           // SPEEDTEST=5: press the button once, at 5 s
         if (getenv("SPEEDTEST") && !speedStarted && t >= atof(getenv("SPEEDTEST"))) {
             speedStarted = true;
-            printf("%7.2f  >>> speed test: %d (0 = started)\n", t, (int)J(startSpeedTestNative)(E, nullptr));
+            printf("%7.2f  >>> speed test: %d (0 = started)\n", t, hidef_start_speed_test());
         }
         loadTicks += 1; loadFm += g_fmLoadPct.load(); loadHd += g_hdLoadPct.load(); lastT = t;
         if (g_hdRest.load() == hdsearch::RESTING) restTicks += 1;
         if (t >= nextPrint) {
             nextPrint += printEvery;
-            std::string sig = str(J(getSignalNative)(E, nullptr));
+            std::string sig = text(hidef_get_signal());
             static bool dumped = false;                 // SIGDUMP=20: print the whole status text once, at 20 s
             if (getenv("SIGDUMP") && !dumped && t >= atof(getenv("SIGDUMP"))) { dumped = true; printf("---- getSignalNative at %.2f s ----\n%s----\n", t, sig.c_str()); }
             std::map<std::string, std::string> kv; std::stringstream ss(sig); std::string line;
             while (getline(ss, line)) { size_t eq = line.find('='); if (eq != std::string::npos) kv[line.substr(0, eq)] = line.substr(eq + 1); }
-            printf("%7.2f  prog %d  synced %s  hd %-4s %2s%% demod %2s%%  align %-9s %7s ms %s fr r %s n=%s/%s  blend %-8s toHd %s toAnalog %s dips %s  '%s'  clock %s ppm (%s, in use %s, err %s fr, tuning says %s%s%s%s, scatter x%s) carrier %s Hz  rds %s '%s'%s%s same %s '%s' contest %s own %s%s\n", t, (int)J(getProgramNative)(E, nullptr),
+            printf("%7.2f  prog %d  synced %s  hd %-4s %2s%% demod %2s%%  align %-9s %7s ms %s fr r %s n=%s/%s  blend %-8s toHd %s toAnalog %s dips %s  '%s'  clock %s ppm (%s, in use %s, err %s fr, tuning says %s%s%s%s, scatter x%s) carrier %s Hz  rds %s '%s'%s%s same %s '%s' contest %s own %s%s\n", t, hidef_get_program(),
                    kv["synced"].c_str(), kv["hdSearch"].c_str(), kv["hdLoadPct"].c_str(), kv["fmLoadPct"].c_str(),
                    kv["alignState"].c_str(), kv["alignMs"].c_str(), kv["alignFrames"].c_str(), kv["alignCorr"].c_str(), kv["alignCount"].c_str(), kv["alignTries"].c_str(),
                    kv["blendState"].c_str(), kv["blendToHd"].c_str(), kv["blendToAnalog"].c_str(), kv["blendDips"].c_str(), kv["blendReason"].c_str(),
@@ -204,10 +186,10 @@ int main(int argc, char **argv) {
             fflush(stdout);
         }
     };
-    static FakeArray audio; audio.s.resize(4096);
+    static std::vector<int16_t> audio(4096);    // the AudioPlayer's buffer
     static auto pull = [](int timeoutMs) {            // like the AudioPlayer: takes what is ready
-        jint n = J(readAudioNative)(E, nullptr, (jshortArray)&audio, timeoutMs);
-        if (wav && n > 0) { fwrite(audio.s.data(), 2, (size_t)n, wav); wavBytes += (uint32_t)n * 2; }
+        int n = hidef_read_audio(audio.data(), (int)audio.size(), timeoutMs);
+        if (wav && n > 0) { fwrite(audio.data(), 2, (size_t)n, wav); wavBytes += (uint32_t)n * 2; }
         return n;
     };
     if (getenv("IQSTEP")) {
@@ -241,17 +223,17 @@ int main(int argc, char **argv) {
     if (getenv("SPEEDTEST")) {
         // The speed test works on its own thread: say how it is getting on, wait, print the result.
         std::string last;
-        for (int waited = 0; J(isSpeedTestBusyNative)(&env, nullptr) == JNI_TRUE && waited < 3000; waited++) {
-            std::string now = str(J(getSpeedTestNative)(&env, nullptr));
+        for (int waited = 0; hidef_is_speed_test_busy() && waited < 3000; waited++) {
+            std::string now = text(hidef_get_speed_test());
             if (now != last) { printf("%s\n", now.c_str()); last = now; }
             std::this_thread::sleep_for(std::chrono::milliseconds(100));
         }
-        printf("---- speed test ----\n%s\n----\n", str(J(getSpeedTestNative)(&env, nullptr)).c_str());
+        printf("---- speed test ----\n%s\n----\n", text(hidef_get_speed_test()).c_str());
     }
-    J(stopStreamNative)(&env, nullptr);
-    if (FakeArray *r = (FakeArray *)J(takeIqRecordNative)(&env, nullptr))      // 1.3: a recording still going on ends with the stream
-        printf("IQ recording saved: %lld bytes, reason %lld\n", (long long)r->l[0], (long long)r->l[1]);
-    J(closeDongleNative)(&env, nullptr);
+    hidef_stop_stream();
+    if (int64_t r[2]; hidef_take_iq_record(r))      // 1.3: a recording still going on ends with the stream
+        printf("IQ recording saved: %lld bytes, reason %lld\n", (long long)r[0], (long long)r[1]);
+    hidef_close_dongle();
     // What it cost. "whole harness" = everything this program did (nrsc5, the demodulator,
     // the aligner, the blend, this status text), in % of one core of THIS computer.
     if (loadTicks > 0 && lastT > 0)

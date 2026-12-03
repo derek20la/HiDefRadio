@@ -1,6 +1,6 @@
 #!/bin/sh
 # Builds the desktop harness: the app's whole native engine (engine.cpp) playing a .cu8
-# recording on a PC (Linux / macOS; needs cmake, gcc and clang++ - no JDK: jni.h is our own).
+# recording on a PC (Linux / macOS; needs cmake, gcc and clang++ - no JDK).
 #
 #   cd tools/harness && sh build.sh
 #
@@ -13,10 +13,10 @@ CORE=${CORE:-$HERE/../../core}    # macOS port, step 0: the engine and its libra
 mkdir -p "$HERE/build" && cd "$HERE/build"
 cp "$CORE"/src/engine.cpp "$CORE"/src/*.hpp .
 # macOS port, step 0b: the engine's plain-C API (engine.cpp includes "hidef/engine.h", found here
-# next to it - no extra -I flag, so the recorded flags stay the same) and the Android app's JNI
-# wrappers over it (jni.cpp): in 0b-1 apptest still calls the Kotlin-named JNI functions.
+# next to it - no extra -I flag, so the recorded flags stay the same). Since 0b-2 apptest calls it
+# directly, as the Mac app will; the Android app's JNI wrappers over it
+# (app/src/main/cpp/jni.cpp) are compiled by the Android build only.
 mkdir -p hidef && cp "$CORE"/include/hidef/engine.h hidef/
-cp "$HERE"/../../app/src/main/cpp/jni.cpp .
 mkdir -p cfg && cp "$CORE/nrsc5-config/config.h" cfg/
 cp "$HERE/apptest.cpp" "$HERE/blendtest.cpp" "$HERE/drifttest.cpp" "$HERE/mkdrift.cpp" "$HERE/searchtest.cpp" "$HERE/mkhdgap.cpp" "$HERE/mkcochannel.cpp" "$HERE/identtest.cpp" "$HERE/amtest.cpp" "$HERE/pstest.cpp" "$HERE/gaintest.cpp" "$HERE/amgaintest.cpp" "$HERE/rtl_stub.c" "$HERE/fftw3.h" .
 # nrsc5, rtl-sdr-blog and FAAD2 come from the vendored copies in core/external,
@@ -37,10 +37,11 @@ for f in nrsc5/src/*.c; do b=$(basename $f .c); [ $b = main ] && continue; [ $b 
   gcc -O2 -w -std=gnu11 -D_GNU_SOURCE -DHAVE_FAAD2 -DUSE_FAAD2 -I cfg -I shim -I nrsc5/src -I nrsc5/include -I rtl-sdr-blog/include -I faad2/include -c $f -o obj/$b.o; done
 ar rcs libnrsc5.a obj/*.o
 gcc -O2 -w -I rtl-sdr-blog/include -c rtl_stub.c -o rtl_stub.o
-# macOS port, step 0a: jni.h is the harness's own (no JDK needed), and maccompat.h fills in the
-# two Linux-only calls on macOS (it does nothing on Linux). The flags are saved in flags.txt so
-# regress.sh can record exactly how the baseline was built.
-cp "$HERE/jni.h" stub/ && cp "$HERE/maccompat.h" .
+# macOS port, step 0a: maccompat.h fills in the two Linux-only calls on macOS (it does nothing on
+# Linux). (0a also brought the harness's own jni.h, so that no JDK was needed; since 0b-2
+# nothing in the harness uses JNI.) The flags are saved in flags.txt so regress.sh can record
+# exactly how the baseline was built.
+cp "$HERE/maccompat.h" .
 APPFLAGS="-std=c++17 -O2 -w -DHIDEF_HARNESS -include maccompat.h -I stub -I nrsc5/include -I rtl-sdr-blog/include"
 echo "nrsc5: gcc -O2 -w -std=gnu11 -D_GNU_SOURCE -DHAVE_FAAD2 -DUSE_FAAD2; apptest: clang++ $APPFLAGS; tests: clang++ -std=c++17 -O2 (mkhdgap, mkcochannel -O3) -w" > flags.txt
 clang++ $APPFLAGS apptest.cpp rtl_stub.o libnrsc5.a faad2/build/libfaad_hdc.a -lpthread -lm -o apptest
