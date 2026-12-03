@@ -350,6 +350,42 @@ it in Kotlin (`gainkeepertest.kt`, `gainkeeperreplay.kt`); `kotlinc` comes with 
 two-pane layout, calling engine.h directly; the audio path from hidefradio (pull thread + ring +
 AudioQueue) reused; ad-hoc signed. Later: remembered gain, the FCC station list, logos and art.
 
+### How 2b is done (planned 2026-12-03, after 2a)
+
+**Found first:** Swift 6.4, Xcode 27.2 and CMake 4.5 are on the MacBook; CMake builds Swift only
+with the Ninja or the Xcode generator, and `macos/build` used Makefiles. The tablet layout
+(`layout-sw600dp-w720dp/activity_main.xml`): left pane = the radio (❮ VFD with its "HD" light ❯,
+⏸ ⏹; the HD program buttons, ⏺, ⚙; presets, the album art, logo + station name + ☆, program
+name, status hint, song title / artist, the start button, the signal line with its ● dot, the
+"other station's HD" notice); right pane = the signal details table (MainActivity fills it in),
+the debug text and the speed test.
+
+- **2b-0, the build tool:** Homebrew's `ninja`; `macos/build` made again with `-G Ninja` (it is
+  git-ignored output). Not the Xcode generator: the build stays the same two cmake commands.
+  Proof: hidefradio builds, 0 warnings.
+- **2b-1, the audio out of the command-line radio:** the pull thread, the ring and the AudioQueue
+  move from hidefradio.cpp into `macos/audio/macaudio.{h,cpp}` with a small C API (start, stop,
+  flush, gaps), used by hidefradio and the app - written once. Proof: 0 warnings, and hidefradio
+  with the V4 - which is also the open test of the live gain watchdog on the Mac (2a-2).
+- **2b-2, the app shell:** `macos/app/`, a SwiftUI app built as `HiDefRadio.app` by the same CMake
+  (Info.plist with the version from version.properties; ad-hoc signed with `codesign -s -`;
+  macOS 14 or later; Swift 6 language mode, 0 warnings). Swift imports engine.h and macaudio.h
+  through a module map in `macos/app/` (core/ unchanged). The threads as on Android: the UI reads
+  the signal once a second; ONE serial "engine" queue makes every control call (open, tune,
+  program, stop), the 2 s alignment and the 1 s gain watchdog; the audio is macaudio's. Quitting
+  stops the stream and closes the dongle. Proof: the window plays a station with the V4.
+- **2b-3, the two-pane window, as on the tablet:** left = ❮ / VFD with "HD" / ❯, ⏸ ⏹, the HD
+  program buttons, station and program name, song title and artist, the start button, the
+  signal line with its ● dot; right = the signal details table with MainActivity's rows (its
+  row-building ported from Kotlin), the Watchdog row included. Settings: the dongle
+  (`hidef_list_dongles`) or an rtl_tcp host:port, gain auto / manual, HD Radio auto / digital /
+  analog; the Americas defaults for the rest (as hidefradio).
+- **Proof:** development runs with the V4 along the way are not numbered; the finished 2b is one
+  Mac test, build 47: the app and hidefradio, FM stations, program switching, the blend, the
+  Watchdog row, and Quit leaving the dongle free for the next run.
+- **Left for later:** remembered gain, the FCC station list, logos and album art, presets,
+  recording, the debug text and the speed test, an app icon.
+
 ## Version numbers (proposed 2026-11-24; decided 2026-12-02: its own step right after 0b)
 
 Until that step, `versionCode` / `versionName` stay hand-edited in `app/build.gradle.kts`, but the

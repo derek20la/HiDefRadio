@@ -182,7 +182,26 @@
      0.0 when chosen" - 0 = "tested", written by GainMemory.set from the engine's answer.
    - Retunes (104.3 -> 95.5 KLOS -> 104.3, and more): no watchdog action right after a tune (the
      first call after one only restarts). No crash of the app.
-5. Not run yet: hidefradio's live watchdog with the V4 on the Mac.
+5. hidefradio's live watchdog with the V4 on the Mac (done with 2b-1's run, below): on 104.3
+   MYFM the same pattern as the phone's - a MER try 1.4 -> 2.7 dB kept, tries back to 1.4 that
+   went back to 2.7 after ~5 s - printed by hidefradio and logged by the engine, change for change.
+
+**2b, the SwiftUI window (in progress; PLAN.md, "How 2b is done"):**
+- **2b-0, the build tool (done 2026-12-03):** Homebrew's `ninja` 1.13.2. `macos/build` deleted
+  (git-ignored output, a Makefiles build) and made again with
+  `cmake -S macos -B macos/build -G Ninja -DCMAKE_BUILD_TYPE=Release`; the full build: 699 steps,
+  16 s, 0 warnings. (Configuring still prints FFTW's own CMake deprecation notice - third-party,
+  as before, not a compiler warning.)
+- **2b-1, the audio out of the command-line radio (done 2026-12-03):** `macos/audio/macaudio.{h,cpp}`
+  - hidefradio.cpp's pull thread, ring and AudioQueue, moved as they were, behind a plain-C API
+  (`hidef_mac_audio_open / close / start / stop / gaps`) Swift can import. One change: a Core
+  Audio failure halfway through opening now disposes of the queue instead of leaving it. CMake:
+  a `macaudio` library (-Wall -Wextra) that brings hidefcore with it; hidefradio links only
+  macaudio (naming both made the linker warn "ignoring duplicate libraries"). Build: 0 warnings.
+  Proof, with the V4 on the MacBook (downtown Los Angeles): `hidefradio -v 104.3` for 150 s, then
+  "q": tuned at 1.4 dB (by HD quality), HD sync after 0.69 s, the blend on HD all along, MER ~11,
+  **gaps 0** on every status line; the live gain watchdog as on the phone (2a-2, item 5); "q" ->
+  "stopping ... bye", exit 0. Unnumbered (a development run; the numbered Mac test is build 47).
 
 ## Step 1: the Mac command-line radio (done, 2026-12-03; build 45 tested on the MacBook)
 

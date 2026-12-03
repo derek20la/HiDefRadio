@@ -20,7 +20,8 @@
 //   - every 2 s while streaming: hidef_measure_alignment() - RadioService's alignWatcher (the
 //     blend needs it);
 //   - the audio: AudioPlayer.kt's loop - wait for 0.25 s of audio, then read 4,096 values at a
-//     time with a 200 ms timeout - into a ring buffer that Core Audio plays from;
+//     time with a 200 ms timeout - into a ring buffer that Core Audio plays from
+//     (macos/audio/macaudio.cpp since step 2b-1, shared with the SwiftUI app);
 //   - every second: hidef_watch_gain() - RadioService's gainWatcher, the live gain watchdog (in
 //     the engine since step 2a-2, build 46; left out of step 1). A gain change is printed.
 // Left out (PLAN.md): remembered gains (what the watchdog says may be remembered is not stored
@@ -29,18 +30,18 @@
 // THREADS - the same rules as on Android:
 //   - main thread = the "engine thread": every control call (open, tune, program, stop), the
 //     2 s alignment call, the 1 s gain watchdog (it sets the gain), the status line, the typed
-//     commands. One thread, so the engine never
-//     gets two control calls at once.
-//   - pull thread: AudioPlayer's loop. It is the only caller of hidef_read_audio(), and it waits
-//     while the ring is full - the job AudioTrack's blocking write() does on Android.
-//   - Core Audio's thread (the AudioQueue callback): only copies from the ring, and plays silence
-//     when the ring is empty (counted as a gap). It never waits and never calls the engine, so
-//     a slow moment in the engine can't make Core Audio stutter.
+//     commands. One thread, so the engine never gets two control calls at once.
+//   - pull thread (macaudio.cpp): AudioPlayer's loop. It is the only caller of
+//     hidef_read_audio(), and it waits while the ring is full - the job AudioTrack's blocking
+//     write() does on Android.
+//   - Core Audio's thread (macaudio.cpp's AudioQueue callback): only copies from the ring, and
+//     plays silence when the ring is empty (counted as a gap). It never waits and never calls
+//     the engine, so a slow moment in the engine can't make Core Audio stutter.
 // Core Audio is given the engine's 44.1 kHz 16-bit stereo and converts it to the Mac's own rate.
 
 #include "hidef/engine.h"
 
-#include <AudioToolbox/AudioToolbox.h>
+#include "macaudio.h"     // 2b-1: the audio output (the pull thread, the ring, Core Audio)
 
 #include <atomic>
 #include <cerrno>
@@ -112,126 +113,8 @@ std::string text(char *t) {
 
 // ============================== the audio ==============================
 
-constexpr int SAMPLE_RATE = 44100;                       // the engine's audio (engine.h)
-constexpr int PREBUFFER_VALUES = SAMPLE_RATE * 2 / 4;    // 0.25 s, stereo (AudioPlayer.kt)
-constexpr int READ_VALUES = 4096;                        // per read, ~46 ms (AudioPlayer.kt)
-constexpr int READ_TIMEOUT_MS = 200;                     // (AudioPlayer.kt)
-constexpr size_t RING_VALUES = 65536;                    // ~0.74 s; a power of two (see Ring)
-constexpr int QUEUE_BUFFERS = 3;                         // Core Audio's buffers ...
-constexpr int QUEUE_FRAMES = 1024;                       // ... of ~23 ms each
-
-// A single-producer / single-consumer ring of audio values: the pull thread writes, Core Audio's
-// thread reads, and neither ever waits for the other. `written` and `read` only ever grow (they
-// wrap around after 2^64 values - never); a value's slot is its count modulo RING_VALUES. Each
-// side changes only its own counter, so no lock is needed: release / acquire make the values
-// written into a slot visible before the counter that announces them.
-struct Ring {
-    int16_t values[RING_VALUES];
-    std::atomic<uint64_t> written{0};     // changed by the pull thread only
-    std::atomic<uint64_t> read{0};        // changed by Core Audio's thread only
-    std::atomic<bool> flush{false};       // the control thread asks Core Audio's thread to drop all
-};
-Ring g_ring;
-std::atomic<bool> g_playing{false};       // the pre-buffer is done: an empty ring is now a gap
-std::atomic<uint64_t> g_gaps{0};          // Core Audio callbacks that found the ring short
-
-// Core Audio's thread: fill one buffer from the ring, silence for whatever is missing.
-void playCallback(void *, AudioQueueRef queue, AudioQueueBufferRef buffer) {
-    int16_t *out = static_cast<int16_t *>(buffer->mAudioData);
-    const size_t want = buffer->mAudioDataBytesCapacity / sizeof(int16_t);
-    uint64_t r = g_ring.read.load(std::memory_order_relaxed);
-    const uint64_t w = g_ring.written.load(std::memory_order_acquire);
-    if (g_ring.flush.exchange(false)) r = w;                  // a retune: drop the old station
-    const size_t have = (size_t)(w - r);
-    const size_t n = have < want ? have : want;
-    for (size_t i = 0; i < n; i++) out[i] = g_ring.values[(r + i) % RING_VALUES];
-    if (n < want) {
-        std::memset(out + n, 0, (want - n) * sizeof(int16_t));
-        if (g_playing.load(std::memory_order_relaxed)) g_gaps++;
-    }
-    g_ring.read.store(r + n, std::memory_order_release);
-    buffer->mAudioDataByteSize = (UInt32)(want * sizeof(int16_t));
-    AudioQueueEnqueueBuffer(queue, buffer, 0, nullptr);
-}
-
-// The pull thread: AudioPlayer.kt's playLoop, writing into the ring instead of an AudioTrack.
-std::atomic<bool> g_pulling{false};
-std::thread g_puller;
-
-void pullLoop() {
-    // Pre-buffer: wait until 0.25 s of audio is saved up in the engine, so small gaps in the
-    // radio data don't cause clicks.
-    while (g_pulling && hidef_get_audio_buffered() < PREBUFFER_VALUES)
-        std::this_thread::sleep_for(std::chrono::milliseconds(20));
-    if (!g_pulling) return;
-    g_playing = true;
-    std::vector<int16_t> chunk(READ_VALUES);
-    while (g_pulling) {
-        const int n = hidef_read_audio(chunk.data(), READ_VALUES, READ_TIMEOUT_MS);
-        if (n <= 0) continue;                                   // nothing in 200 ms
-        // Wait while the ring has no room - the blocking write(): it paces this loop to the
-        // speed Core Audio plays at.
-        while (g_pulling) {
-            const uint64_t w = g_ring.written.load(std::memory_order_relaxed);
-            const uint64_t r = g_ring.read.load(std::memory_order_acquire);
-            if (RING_VALUES - (size_t)(w - r) >= (size_t)n) break;
-            std::this_thread::sleep_for(std::chrono::milliseconds(5));
-        }
-        if (!g_pulling) break;
-        const uint64_t w = g_ring.written.load(std::memory_order_relaxed);
-        for (int i = 0; i < n; i++) g_ring.values[(w + (uint64_t)i) % RING_VALUES] = chunk[(size_t)i];
-        g_ring.written.store(w + (uint64_t)n, std::memory_order_release);
-    }
-}
-
-void startPulling() {
-    g_pulling = true;
-    g_puller = std::thread(pullLoop);
-}
-
-// Stops the pull thread (it returns within the 200 ms read timeout) and has Core Audio drop
-// what is still in the ring.
-void stopPulling() {
-    g_pulling = false;
-    if (g_puller.joinable()) g_puller.join();
-    g_playing = false;
-    g_ring.flush = true;
-}
-
-// Core Audio's output queue: 44.1 kHz, 16-bit, stereo. Started once and left running; it plays
-// silence whenever the ring is empty (before the first station, during a retune).
-AudioQueueRef g_queue = nullptr;
-
-bool startAudio() {
-    AudioStreamBasicDescription format{};
-    format.mSampleRate = SAMPLE_RATE;
-    format.mFormatID = kAudioFormatLinearPCM;
-    format.mFormatFlags = kLinearPCMFormatFlagIsSignedInteger | kLinearPCMFormatFlagIsPacked;
-    format.mChannelsPerFrame = 2;
-    format.mBitsPerChannel = 16;
-    format.mBytesPerFrame = 4;
-    format.mFramesPerPacket = 1;
-    format.mBytesPerPacket = 4;
-    // nullptr run loop = the callback runs on a thread of Core Audio's own.
-    OSStatus s = AudioQueueNewOutput(&format, playCallback, nullptr, nullptr, nullptr, 0, &g_queue);
-    if (s != noErr) { std::fprintf(g_err, "hidefradio: Core Audio output failed (%d)\n", (int)s); return false; }
-    for (int i = 0; i < QUEUE_BUFFERS; i++) {
-        AudioQueueBufferRef b = nullptr;
-        s = AudioQueueAllocateBuffer(g_queue, QUEUE_FRAMES * 4, &b);
-        if (s != noErr) { std::fprintf(g_err, "hidefradio: Core Audio buffer failed (%d)\n", (int)s); return false; }
-        playCallback(nullptr, g_queue, b);                     // silence to begin with, queued
-    }
-    s = AudioQueueStart(g_queue, nullptr);
-    if (s != noErr) { std::fprintf(g_err, "hidefradio: Core Audio start failed (%d)\n", (int)s); return false; }
-    return true;
-}
-
-void stopAudio() {
-    if (g_queue == nullptr) return;
-    AudioQueueStop(g_queue, true);                             // true = at once
-    AudioQueueDispose(g_queue, true);
-    g_queue = nullptr;
-}
+// Step 2b-1: the audio output - the pull thread, the ring and Core Audio's AudioQueue - is in
+// macos/audio/macaudio.cpp now (hidef_mac_audio_*), shared with the SwiftUI app.
 
 // ============================== the radio ==============================
 
@@ -251,12 +134,12 @@ void tune(const Options &o, int freqHz, int program) {
     // -1 / -1: no remembered gain (GainMemory isn't on the Mac yet) - the full search runs.
     std::printf("%s\n", text(hidef_start_stream(freqHz, o.gainTenthsDb, -1, -1)).c_str());
     if (program > 0) hidef_set_program(program);             // the engine starts on HD1
-    startPulling();
+    hidef_mac_audio_start();
 }
 
 // RadioService.retune()'s order: stop playing, stop the stream, the tune sequence again.
 void retune(const Options &o, int freqHz) {
-    stopPulling();
+    hidef_mac_audio_stop();
     hidef_stop_stream();
     tune(o, freqHz, 0);                      // a new station starts on HD1
 }
@@ -284,7 +167,7 @@ void printStatus(int freqHz) {
     if (freqHz >= AM_BELOW_HZ) line += "  MER " + get("merLower") + "/" + get("merUpper");
     line += "  BER " + get("ber");
     line += "  gain " + get("gainDb") + (kv["gainAuto"] == "1" ? " auto" : "");
-    line += "  gaps " + std::to_string(g_gaps.load());
+    line += "  gaps " + std::to_string(hidef_mac_audio_gaps());
     std::printf("%s\n", line.c_str());
     std::fflush(stdout);
 }
@@ -419,7 +302,11 @@ int main(int argc, char **argv) {
     }
 
     // ---- play ----
-    if (!startAudio()) { hidef_close_dongle(); return 1; }
+    if (const int err = hidef_mac_audio_open(); err != 0) {   // 2b-1: macaudio.cpp
+        std::fprintf(g_err, "hidefradio: Core Audio output failed (%d)\n", err);
+        hidef_close_dongle();
+        return 1;
+    }
     int freqHz = o.freqHz;
     tune(o, freqHz, o.program);
     std::printf("type 1-8 (program), f <station>, d (details) or q, then Enter\n");
@@ -477,10 +364,10 @@ int main(int argc, char **argv) {
 
     // ---- shut down properly: the dongle must be free for the next run ----
     std::printf("stopping ...\n");
-    stopPulling();
+    hidef_mac_audio_stop();
     hidef_stop_stream();
     hidef_close_dongle();
-    stopAudio();
+    hidef_mac_audio_close();
     std::printf("bye\n");
     return 0;
 }
