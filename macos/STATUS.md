@@ -4,7 +4,8 @@
 
 - Done: 0a (harness on the Mac, baseline), 0 (the move into `core/`, phone test passed), and the
   regress baseline for build 43 (below).
-- Next: step 0b (the C API), build 44. (Build 42 went to the AM auto-gain and build 43 to the AM
+- Next: step 0b (the C API), the next build number (44, unless the 1.4.2 release takes it
+  first). (Build 42 went to the AM auto-gain and build 43 to the AM
   blend hold + AM gain BER try + the short-delay FM fix - both 1.4.2, committed on this branch from
   the Lenovo, 2026-11-28 / 12-01; see `claude/Build_42_AM_autogain.md` and `claude/Build_43_*.md`
   in the claude.ai project.)
@@ -25,6 +26,10 @@
     See decide item 3.
   - To watch: one 950 tune took 58.9 s to sync (every other tune 1.2-2.9 s). If it happens again,
     start an IQ recording right after tuning, so the acquisition can be replayed.
+  - The 10 field-test recordings are on the MacBook in `1260 AM/IQ/Dec 2/` (950 XEKA x6, 740 KBRT
+    x2, 105.3 KIOZ x2, plus the 9 screenshots). Not in `regress.sh` yet; candidates:
+    `950AM_XEKA_12-02_1410` (shows the counter quirk) and `740AM_KBRT_12-02_1415` (second AM
+    station, near clipping). Adding them means a new baseline: decide together with item 3.
   - Still open from the field test: the 1.4.2 release (builds 42 + 43) by merging `macos-port`
     into `main`; KIOZ low-r alignment; the AM aligner's ~14-18 s start; `app/build.gradle.kts`
     CRLF line endings.
@@ -32,10 +37,30 @@
   1. Install Android's command-line build tools on the MacBook (Homebrew: a JDK, the SDK
      and the NDK), so phone builds no longer need the Lenovo. The commands are shown before
      they run. Releases stay on the Lenovo.
+     **Decided 2026-12-02: yes, before 0b** (0b rewrites the JNI glue and the Android CMake; the
+     `#ifdef __ANDROID__` code only compiles with the NDK, so the Mac should build the APK to catch
+     mistakes before a Lenovo trip). Plan: the versions come from `app/build.gradle.kts` (same
+     Gradle / plugin / SDK / NDK as the Lenovo); copy the Lenovo's `debug.keystore` to the MacBook
+     first, so a Mac debug build installs over the Lenovo's without losing the app's data; prove
+     it with a Mac `assembleDebug` of 890d994-or-later. `adb` comes with the SDK, so the phone can
+     also be tested from the MacBook. About 3-4 GB.
   2. The version-number proposal in `PLAN.md` ("Version numbers").
+     **Decided 2026-12-02: accepted as written, done as its own small step right after 0b**
+     (`hidef_version()` goes into the `engine.h` that 0b creates). Until then the numbers stay
+     hand-edited in `app/build.gradle.kts`, but a build takes the next free number when it goes
+     onto a device; numbers are no longer reserved per step.
   3. (added 2026-12-02) Where the field test's counter fix goes. 0b's proof is "regress output
      identical", so the fix can't be in the same change as the 0b refactor: it goes either just
      before 0b (its own commit + a new baseline, phone-tested together with 0b) or after 0b.
+     **Decided 2026-12-02: before 0b**, after first adding the Dec 2 recordings to `regress.sh`.
+- **Before 0b, in order** (all decided 2026-12-02):
+  1. `regress.sh` gets `950AM_XEKA_12-02_1410` and `740AM_KBRT_12-02_1415` (Auto) and
+     `amgaintest`. No engine change, so every existing line must stay identical; new baseline.
+  2. The counter fix in `blend.hpp` `decide()`. Proof: every WAV identical (new recordings
+     too); only AM Auto `.out` lines may change (counter and reason text). New baseline.
+  3. The Android build tools on the MacBook (item 1; needs the Lenovo's `debug.keystore`).
+  4. Then 0b, proven identical against step 2's baseline; its phone build carries the
+     counter fix too (one phone test for both).
 
 ## Step 0: the move into core/ (done, 2026-11-24; phone test passed)
 
@@ -76,8 +101,9 @@ ngsoftfm from GitHub). Their paths were updated but not tested.
   deleted. rtl-sdr's own CMakeLists needs `Version.cmake`, so 0b must restore both.
 
 **Build number:** from now on, every step tested on the phone gets the next build number
-(`versionCode` in `app/build.gradle.kts`), so test installs can be told apart. Step 0b = build 44 (42 = the AM auto-gain,
-43 = the AM blend hold / BER try, both 1.4.2).
+(`versionCode` in `app/build.gradle.kts`), so test installs can be told apart. 42 = the AM auto-gain,
+43 = the AM blend hold / BER try, both 1.4.2. Since 2026-12-02 (PLAN "Version numbers") numbers are
+taken in the order builds go onto a device, not reserved per step: 0b gets 44 unless a release goes first.
 A release from `main` in the meantime must skip past the branch's numbers.
 
 ## Step 0a: the harness on the Mac (done, 2026-11-24)
