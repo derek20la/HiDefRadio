@@ -746,3 +746,21 @@ recording without HD - silence on the sub-channel, the analog back on HD1 (`blen
 `blend analog` in the `PRINT=1` lines):
 
     IQFILE=903.cu8 IQSTEP=1 PRINT=1 WAVOUT=out.wav build/apptest 90300000 2 9 0.01:prog:3 4:prog:0 7:prog:3
+
+## gainkeeperdiff: the gain watchdog in Kotlin and C++, side by side (macOS port, step 2a-1)
+
+The engine's C++ gain watchdog (`core/src/gainkeeper.hpp`) is a line-by-line port of the app's
+`GainKeeper.kt`. `gainkeeperdiff.sh` proves they decide the same: `gainkeeperdiff.py` plays a tuner
+and a station second by second (the peak, the HD's MER, sync and BER, the analog's quieting / C/N
+all depend on the gain; clips, fades, restarts, jumps in time) and gives every reading to both
+watchdogs at once - `gainkeeperdiff.kt` (the Kotlin file as it is) and `gainkeeperdiff.cpp` (the
+port). Their answers and everything the app reads from them must be identical every second; the
+answer is the next second's gain. Most runs round their readings as the app's text does (MER
+"11.6"), so averages land exactly on thresholds, where 32-bit against 64-bit arithmetic decides.
+
+    cd tools/harness && sh gainkeeperdiff.sh [runs] [first seed]     # default 300 from seed 1
+
+It needs kotlinc and java (by default those inside Android Studio on a Mac), clang++ and python3,
+and ends with how often each rule fired. 2026-12-03: 5,300 runs (6.3 million ticks) identical; a
+copy with the keep margin 0.49 dB instead of 0.5, and one summing averages in float instead of
+Kotlin's Double, were both caught at once.

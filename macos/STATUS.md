@@ -13,10 +13,10 @@
 - The version step is done too (below, 2026-12-03): `version.properties` + `tools/bump.sh`.
 - Step 1, the Mac command-line radio, is done (below): build 45, tested with the V4 on the
   MacBook in downtown Los Angeles (2026-12-03, passed; AM HD can't be received there).
-- **Next: to decide with Derek.** Candidates: step 2 (SwiftUI, PLAN.md) - with, in its own
-  step first, the gain watchdog (GainKeeper.kt) moved into the core; the 1.4.2 release (builds
-  42 + 43, by merging macos-port into main - the field test's open item); the field test's other
-  open items (KIOZ alignment, the AM aligner's slow start, `app/build.gradle.kts` CRLF). It brings the macOS libusb backend into
+- **Now: step 2** (Derek, 2026-12-03: the gain watchdog into the core first, then SwiftUI;
+  PLAN.md, "How step 2 is done"): 2a-1 done (below), next 2a-2 - the engine runs the watchdog.
+  Still open from the field test: the 1.4.2 release (builds 42 + 43, by merging macos-port into
+  main), KIOZ alignment, the AM aligner's slow start, `app/build.gradle.kts` CRLF. It brings the macOS libusb backend into
   `core/CMakeLists.txt`, and the first real test of `hidef_open_usb_index` / `hidef_list_dongles`
   with the V4.
 - **Regress baseline for build 43 (done on the Mac, 2026-12-02).** Harness rebuilt at 890d994.
@@ -98,6 +98,29 @@
      phone test.
   4. Then 0b, proven identical against step 2's baseline; its phone build carries the
      counter fix too (one phone test for both).
+
+## Step 2: the gain watchdog in the core, then SwiftUI (in progress)
+
+**2a-1, the GainKeeper port (done 2026-12-03):**
+- `core/src/gainkeeper.hpp`: GainKeeper.kt (build 43) line by line in C++ - the same ~40
+  constants, state and rules in the same order, its long explanation carried over. Kotlin's
+  arithmetic copied where it matters: 32-bit Float sums, `average()` as a Double sum (compared as
+  a Double where Kotlin does, `.toFloat()` where Kotlin does), `maxOf` / `maxOrNull` as Java's
+  Math.max (NaN, -0). Nothing includes it yet: neither app changes.
+- `tools/harness/gainkeeperdiff.{sh,py,kt,cpp}`: the comparison (README, "gainkeeperdiff"). A
+  simulated tuner and station drive both watchdogs in lockstep; every answer and all the state
+  the app reads must be the same, and the answer becomes the next second's gain. Built with
+  Android Studio's kotlinc and java.
+
+**Proof:**
+1. 300 + 5,000 runs (6.37 million ticks): identical. Then, with most runs rounding their
+   readings as the app's text does (so averages tie exactly at thresholds), 5,300 runs (6.31
+   million ticks): identical. Every rule fired: rule 1 ~124,000 times, rule 2 ~68,000, MER tries
+   ~25,000 (10,600 kept), AM BER tries ~4,000, rule 4's no-sync walk 418.
+2. The test catches mistakes: a copy with the keep margin 0.49 dB instead of 0.5, and one summing
+   averages in float instead of Double (caught only once readings were rounded - the reason for
+   the rounding), each differed within the first runs.
+3. Not run: regress.sh and the Android build - nothing includes gainkeeper.hpp yet (2a-2).
 
 ## Step 1: the Mac command-line radio (done, 2026-12-03; build 45 tested on the MacBook)
 

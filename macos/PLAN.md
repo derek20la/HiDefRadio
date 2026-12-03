@@ -311,6 +311,45 @@ build that Derek tests takes the next number.
 - Later still: remembered gain, the FCC station list (`app/src/main/assets/stations`),
   logos and art.
 
+### How step 2 is done (planned 2026-12-03)
+
+Derek's order: the gain watchdog moves into the core first (2a), then the SwiftUI window (2b).
+
+**Found first:** `GainKeeper.kt` is 771 lines (about 170 of explanation, 540 of logic, ~40 tuned
+constants): a pure state machine - `restart(now)`, then `tick(now, gain, peak, locked, MER, ...)`
+once a second, which returns a new gain or NO_CHANGE; `gainTrusted`, `stableForMs()`, `walking`,
+`berTrying` and `tryingTo` are read by RadioService. RadioService.watchGain() (once a second, on
+the main thread) takes the peak, reads the signal details, calls `tick`, applies a new gain with
+`setAutoGainNative` on the engine thread, and tells GainMemory what to remember. The harness tests
+it in Kotlin (`gainkeepertest.kt`, `gainkeeperreplay.kt`); `kotlinc` comes with Android Studio.
+
+**2a-1, the port, proven decision for decision:**
+- `core/src/gainkeeper.hpp`: GainKeeper.kt line by line in C++ (same constants, same state, same
+  order of rules; its explanations carried over). Header-only, like the other DSP headers.
+- The proof: a differential test. A small simulator (Python, tools/harness) plays a tuner and a
+  station - peak and MER depend on the gain, the HD drops when overloaded or weak, AM and FM,
+  BER, restarts - and drives two thin programs in lockstep: one with the Kotlin GainKeeper, one
+  with the C++ one. Each tick goes to both; their answers and state (new gain, gainTrusted,
+  stableForMs, walking, berTrying, tryingTo) must be identical, and the answer is fed back as the
+  next gain. Thousands of seeded runs; the test also counts how often each rule fired, so we can
+  see every rule was exercised. gainkeepertest.kt still passes against the Kotlin file.
+- Nothing in the apps changes yet.
+
+**2a-2, the engine runs it:**
+- engine.h: `hidef_watch_gain(nowMs, &result)` - what RadioService.watchGain() does, inside the
+  engine: take the peak, the same checks (auto gain, streaming), the tick with the engine's own
+  readings (the same values Kotlin parsed from the signal details - checked), and apply a new
+  gain. The result says what changed and why (for the log), and what the app may remember
+  (gain + quality) - GainMemory's storage stays in each app. Plus `hidef_restart_gain_watch()`.
+- Android: watchGain() calls it (a new JNI function); GainKeeper.kt goes (the harness keeps its
+  history for the old comparisons). Phone test: the next build number; the log's "Gain watchdog"
+  lines as before.
+- Mac: hidefradio calls it every second - the live watchdog, left out of step 1.
+
+**2b, the SwiftUI window** (planned in detail after 2a): an app bundle based on the Android tablet
+two-pane layout, calling engine.h directly; the audio path from hidefradio (pull thread + ring +
+AudioQueue) reused; ad-hoc signed. Later: remembered gain, the FCC station list, logos and art.
+
 ## Version numbers (proposed 2026-11-24; decided 2026-12-02: its own step right after 0b)
 
 Until that step, `versionCode` / `versionName` stay hand-edited in `app/build.gradle.kts`, but the
