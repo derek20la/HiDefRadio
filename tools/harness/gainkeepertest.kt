@@ -1,6 +1,6 @@
 // Harness only (build 39): the gain watchdog (GainKeeper.kt, plain Kotlin) on made-up signals.
 //
-//   kotlinc ../../app/src/main/java/io/github/derek20la/hidefradio/GainKeeper.kt gainkeepertest.kt -include-runtime -d gk.jar
+//   kotlinc GainKeeper.kt gainkeepertest.kt -include-runtime -d gk.jar
 //   java -jar gk.jar
 //
 // A tiny model of a station stands in for the radio: the peak rises dB for dB with the gain,

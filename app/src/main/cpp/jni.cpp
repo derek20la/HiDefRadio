@@ -198,6 +198,30 @@ JNI_FN(jintArray, getGainStepsNative)(JNIEnv *env, jobject) {
     hidef_free(steps);
     return out;
 }
+// macOS port 2a-2: the gain watchdog, in the engine now. Its answer (hidef_gain_watch) goes to
+// Kotlin as a DoubleArray in THIS order - GainWatch.kt reads it by the same numbers. A double
+// carries every int, float and millisecond time exactly; true / false = 1 / 0.
+JNI_FN(jdoubleArray, watchGainNative)(JNIEnv *env, jobject, jlong nowMs) {
+    hidef_gain_watch w;
+    hidef_watch_gain((int64_t)nowMs, &w);
+    const jdouble v[] = {
+        (jdouble)w.action,                                                   //  0
+        (jdouble)w.fromTenths, (jdouble)w.toTenths, (jdouble)w.why,          //  1  2  3
+        (jdouble)w.peakDbfs, (jdouble)w.merLower, (jdouble)w.merUpper,       //  4  5  6
+        (jdouble)w.ber,                                                      //  7
+        w.remember ? 1.0 : 0.0, (jdouble)w.freqHz,                           //  8  9
+        (jdouble)w.rememberTenths, (jdouble)w.rememberQuality,               // 10 11
+        (jdouble)w.downs, (jdouble)w.ups,                                    // 12 13
+        (jdouble)w.lastFromTenths, (jdouble)w.lastToTenths,                  // 14 15
+        (jdouble)w.lastAtMs,                                                 // 16
+        (jdouble)w.tries, (jdouble)w.kept, (jdouble)w.tryingToTenths,        // 17 18 19
+        w.walking ? 1.0 : 0.0, w.berTrying ? 1.0 : 0.0,                      // 20 21
+    };
+    const jsize n = (jsize)(sizeof v / sizeof v[0]);
+    jdoubleArray out = env->NewDoubleArray(n);
+    if (out != nullptr) env->SetDoubleArrayRegion(out, 0, n, v);
+    return out;
+}
 
 // pictures
 JNI_FN(jint, getPictureGenNative)(JNIEnv *, jobject) { return (jint)hidef_get_picture_gen(); }

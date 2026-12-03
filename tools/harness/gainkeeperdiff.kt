@@ -1,5 +1,5 @@
 // Harness only (macOS port, step 2a-1): one side of the GainKeeper comparison - the app's Kotlin
-// GainKeeper (app/src/main/java/.../GainKeeper.kt), driven by lines on stdin. The other side is
+// GainKeeper (tools/harness/GainKeeper.kt; the app's until build 46), driven by lines on stdin. The other side is
 // gainkeeperdiff.cpp (core/src/gainkeeper.hpp, the C++ port); gainkeeperdiff.py runs both in
 // lockstep and checks that every answer is the same. Built and run by gainkeeperdiff.sh.
 //

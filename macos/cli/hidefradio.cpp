@@ -20,13 +20,16 @@
 //   - every 2 s while streaming: hidef_measure_alignment() - RadioService's alignWatcher (the
 //     blend needs it);
 //   - the audio: AudioPlayer.kt's loop - wait for 0.25 s of audio, then read 4,096 values at a
-//     time with a 200 ms timeout - into a ring buffer that Core Audio plays from.
-// Left out of step 1 (PLAN.md): the live gain watchdog (the auto-gain search at each tune still
-// runs), remembered gains, the FCC call-letter list, logos and album art, recording.
+//     time with a 200 ms timeout - into a ring buffer that Core Audio plays from;
+//   - every second: hidef_watch_gain() - RadioService's gainWatcher, the live gain watchdog (in
+//     the engine since step 2a-2, build 46; left out of step 1). A gain change is printed.
+// Left out (PLAN.md): remembered gains (what the watchdog says may be remembered is not stored
+// on the Mac yet), the FCC call-letter list, logos and album art, recording.
 //
 // THREADS - the same rules as on Android:
 //   - main thread = the "engine thread": every control call (open, tune, program, stop), the
-//     2 s alignment call, the status line, the typed commands. One thread, so the engine never
+//     2 s alignment call, the 1 s gain watchdog (it sets the gain), the status line, the typed
+//     commands. One thread, so the engine never
 //     gets two control calls at once.
 //   - pull thread: AudioPlayer's loop. It is the only caller of hidef_read_audio(), and it waits
 //     while the ring is full - the job AudioTrack's blocking write() does on Android.
@@ -286,6 +289,23 @@ void printStatus(int freqHz) {
     std::fflush(stdout);
 }
 
+// RadioService's gainWatcher, once a second (step 2a-2): the engine's gain watchdog - the AUTO
+// gain only; it leaves a gain set with -g alone. It sets a new gain itself; here we only print
+// the change, like the app's "Gain watchdog: ..." log line (plus where it came from). What it
+// says may be remembered is left alone: the Mac has no GainMemory yet (later, with step 2b).
+void watchGain() {
+    const int64_t nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();   // one steady clock, every call
+    hidef_gain_watch w;
+    if (!hidef_watch_gain(nowMs, &w)) return;       // true = the gain was changed
+    const char *why = w.why == HIDEF_WHY_WALKING ? " (no HD sync: walking down)"
+                    : w.why == HIDEF_WHY_BER ? " (high BER: trying lower)"
+                    : w.why == HIDEF_WHY_TRYING ? " (trying)" : "";
+    std::printf("gain watchdog: peak %.1f dBFS, MER %.1f / %.1f, BER %.2f %% -> %.1f dB (was %.1f)%s\n",
+                (double)w.peakDbfs, (double)w.merLower, (double)w.merUpper, w.ber * 100.0,
+                w.toTenths / 10.0, w.fromTenths / 10.0, why);
+}
+
 // Ctrl-C / kill: only a flag here (a signal handler may do almost nothing); the control loop
 // sees it within 50 ms and shuts down properly - the dongle must be closed, or it stays busy.
 volatile std::sig_atomic_t g_quit = 0;
@@ -448,9 +468,10 @@ int main(int argc, char **argv) {
             nextAlign = now + std::chrono::seconds(2);
             if (hidef_is_streaming()) hidef_measure_alignment();
         }
-        if (now >= nextStatus) {
+        if (now >= nextStatus) {                  // once a second
             nextStatus = now + std::chrono::seconds(1);
-            printStatus(freqHz);
+            watchGain();                          // RadioService's gainWatcher (step 2a-2)
+            printStatus(freqHz);                  // (after it: the line shows the gain now set)
         }
     }
 
