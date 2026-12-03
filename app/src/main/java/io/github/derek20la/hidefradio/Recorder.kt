@@ -271,7 +271,7 @@ class Recorder(private val context: Context, private val player: AudioPlayer) {
     companion object {
         private const val TAG = "HiDefRadio"
         private const val WATCH_MS = 1_000L
-        const val IQ_RATE = 1_488_375                 // samples a second (native-lib.cpp SAMPLE_RATE)
+        const val IQ_RATE = 1_488_375                 // samples a second (engine.cpp SAMPLE_RATE)
         const val IQ_BYTES_PER_S = IQ_RATE * 2        // 2,976,750: I and Q, one byte each
         private const val MIME_AUDIO = "audio/aac"
         // Raw samples have no MIME type of their own. With this one, Android keeps the name

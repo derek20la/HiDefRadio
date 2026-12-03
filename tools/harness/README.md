@@ -1,6 +1,6 @@
 # The desktop harness
 
-Runs the app's **whole native engine** (`core/src/native-lib.cpp` with the FM
+Runs the app's **whole native engine** (`core/src/engine.cpp` with the FM
 demodulator, the aligner, the blend, RDS and libnrsc5) on a PC against an IQ recording -
 no phone, no dongle. It is how every DSP step of HiDef Radio was tested, and it is a small
 example of driving the engine outside Android.
@@ -98,7 +98,7 @@ the same station, a strong one, the same FM stereo setting. With `SPEEDTEST` the
 line's "whole harness" figure includes the test's own work.
 
 How it works: `rtl_stub.c` is a fake librtlsdr that "receives" the file, `fftw3.h` is a tiny
-stand-in for FFTW, `apptest.cpp` includes `native-lib.cpp` and calls its JNI functions with a
+stand-in for FFTW, `apptest.cpp` includes `engine.cpp` and calls its JNI functions with a
 fake `JNIEnv`. nrsc5, FAAD2 and the librtlsdr headers are copied into `build/` from the app's
 vendored copies (`core/external`), so the harness runs exactly the decoder the app
 ships, HiDef Radio's nrsc5 patches included (until build 26 it downloaded them from GitHub).
@@ -392,7 +392,7 @@ the HD, none back.
 ## "Comments only": objcheck.sh
 
 A change that is meant to touch only comments (the documentation pass of 2026-10-15, for one)
-must leave the program exactly as it was. `objcheck.sh` proves it: it compiles `native-lib.cpp`
+must leave the program exactly as it was. `objcheck.sh` proves it: it compiles `engine.cpp`
 with every header, and the stand-alone tests, three ways - clang++ and g++ on the PC, and clang
 for 64-bit ARM (the phone's code path with NEON; needs `pip install ziglang`) - without debug
 information, and prints a SHA-256 for each object file.
@@ -404,7 +404,7 @@ information, and prints a SHA-256 for each object file.
 
 Comments that move code to other lines don't show up (no line numbers in the objects); a
 change of one digit in a constant does (tried: `PILOT_OFF` 0.012 -> 0.013 changes all three
-`native-lib.o`).
+`engine.o`).
 
 ## The faster HD search (build 27): nrsc5's sync.c, before / after with NRSC5_SRC
 
@@ -571,7 +571,7 @@ identical (KBRT 740 and KMZT 1260, with and without `GAINHINT`).
 ### Build 41, final: the LA set, KGGI at night, and the analog's quieting
 
 After the LA gain-step set and live Auto in Long Beach (11-23), build 41 got four more changes
-(GainKeeper.kt's top and doAutoGainFm() in native-lib.cpp say why, with the numbers):
+(GainKeeper.kt's top and doAutoGainFm() in engine.cpp say why, with the numbers):
 a remembered FM gain between -4 and -1.5 dBFS competes with the search instead of being thrown
 away; rule 1's 6 dB only for a converter full two seconds running; on FM, a peak that is loud but
 not clipping (-1.5 ... -0.5 dBFS) steps down only if it keeps happening; and rule 4, the "no
@@ -607,7 +607,7 @@ input compresses and the peak hardly moves, so on 950 the search climbed to 49.6
 no audio); on 740 the V4's own 28.8 MHz oscillator leaks in at -740 kHz, is the loudest thing in the
 window, and stopped the search at 25.4 (3 dB below KBRT's best). Build 42 measures the AM HD itself:
 `gainscore::measureAm()` (primary sidebands 10.5-14.5 kHz over the noise at 16.5-19 kHz, median of 3
-pieces of a 55 ms burst) and `doAutoGainAm()` in native-lib.cpp (a sweep 25.4 / 29.7 / 33.8 / 38.6 /
+pieces of a 55 ms burst) and `doAutoGainAm()` in engine.cpp (a sweep 25.4 / 29.7 / 33.8 / 38.6 /
 43.4 / 49.6, the lowest gain within 0.5 dB of the best; no HD = the gain nearest 33.8; the peak only
 as a clip guard at -0.5 dBFS). GainKeeper's `am` flag: rule 1 only for a real clip, rule 2 never above
 the tune's gain.

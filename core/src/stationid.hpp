@@ -60,7 +60,7 @@
 // known, or the analog has no RDS - nothing here fires and the app behaves as it always did.
 //
 // Plain C++17. Needs rds.hpp (the call-letter formula). No locks of its own: the caller
-// (native-lib.cpp, under g_rdsMutex) serialises the calls. Time is passed in as seconds
+// (engine.cpp, under g_rdsMutex) serialises the calls. Time is passed in as seconds
 // since the tune, counted in samples - so a recording gives the same answers every run.
 // tools/harness/identtest.cpp runs the cases above against the app's real FCC list.
 #pragma once

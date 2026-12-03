@@ -38,7 +38,7 @@
 #include <memory>
 #include <string>
 
-#define IQ_USB_TAG "HiDefRadio-native"          // the same Logcat tag as native-lib.cpp
+#define IQ_USB_TAG "HiDefRadio-native"          // the same Logcat tag as engine.cpp
 #define IQ_USB_LOGI(...) __android_log_print(ANDROID_LOG_INFO,  IQ_USB_TAG, __VA_ARGS__)
 #define IQ_USB_LOGE(...) __android_log_print(ANDROID_LOG_ERROR, IQ_USB_TAG, __VA_ARGS__)
 

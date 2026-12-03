@@ -1,4 +1,4 @@
-// Harness only (macOS port, step 0a): the two Linux-only things native-lib.cpp uses, so the
+// Harness only (macOS port, step 0a): the two Linux-only things engine.cpp uses, so the
 // harness builds on macOS. build.sh passes it to the apptest compile with -include; on Linux it
 // does nothing. The real fix for the Mac app (SO_NOSIGPIPE on the rtl_tcp socket) comes in 0b.
 #pragma once

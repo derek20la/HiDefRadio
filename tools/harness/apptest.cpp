@@ -1,4 +1,4 @@
-// Harness only: runs the app's whole native engine (native-lib.cpp) on a PC against a .cu8
+// Harness only: runs the app's whole native engine (engine.cpp) on a PC against a .cu8
 // recording. Usage:  IQFILE=x.cu8 IQPACE=1 ./apptest <freqHz> <source 0 hd/1 analog/2 auto> <seconds> [events...]
 //   WAVOUT=out.wav also saves the audio the app would play.
 //   CALLS="KGGI KJNY" = the calls the FCC list has on this frequency (for the RDS call rules).
@@ -28,7 +28,7 @@
 // Prints one line per 0.25 s with the keys of interest from getSignalNative(), and at the end
 // what the run cost: the two loads the app shows in its signal details (demod, HD decode),
 // averaged over the run, and the processor time of the whole harness per second of radio.
-#include "native-lib.cpp"
+#include "engine.cpp"
 extern "C" { extern void (*rtl_stub_after_block)(double seconds); extern volatile int rtl_stub_eof; }
 #include <map>
 #include <sstream>

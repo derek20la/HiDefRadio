@@ -6,7 +6,7 @@ import android.content.Context
  * Milestone 10c: the auto gain that worked for each frequency, remembered
  * (SharedPreferences "gain_memory", key = frequency in Hz, value = tenths
  * of a dB). The next time you tune there, auto-gain checks that gain first
- * and skips its search if it still fits (see doAutoGain in native-lib.cpp).
+ * and skips its search if it still fits (see doAutoGain in engine.cpp).
  *
  * RadioService saves it once the station has been synced and the gain
  * has stayed the same for a while (the watchdog is happy with it).
@@ -15,7 +15,7 @@ import android.content.Context
  * It is where the quality sweep STARTS (doAutoGainFm): it has to show HD
  * and is compared with its neighbours. And only a tested gain gets in here
  * (GainKeeper.gainTrusted). AM is as it was - and since build 42 the AM auto-gain measures on
- * every tune (doAutoGainAm in native-lib.cpp) and only logs a remembered AM gain.
+ * every tune (doAutoGainAm in engine.cpp) and only logs a remembered AM gain.
  *
  * Build 39a: for such a tested FM gain a second note is kept (SharedPreferences
  * "gain_quality"): how far the HD sideband stood out of the noise when the gain

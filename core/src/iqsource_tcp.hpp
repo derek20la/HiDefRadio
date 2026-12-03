@@ -30,7 +30,7 @@
 //     AM by itself (its librtlsdr does that), but we can't ask - directSampling() says false,
 //     and the gain calls then simply do nothing there. Harmless - and since build 32 the
 //     radio's auto-gain notices it on AM (the peaks don't move with the gain) and shows it
-//     like direct sampling (native-lib.cpp, g_gainNoEffect).
+//     like direct sampling (engine.cpp, g_gainNoEffect).
 //   - the dongle's USB names. describe() says "rtl_tcp at host:port" and the tuner type.
 //
 // HOW THE BYTES FLOW
@@ -81,7 +81,7 @@
 #include <unistd.h>
 #include <vector>
 
-#define IQ_TCP_TAG "HiDefRadio-native"          // the same Logcat tag as native-lib.cpp
+#define IQ_TCP_TAG "HiDefRadio-native"          // the same Logcat tag as engine.cpp
 #define IQ_TCP_LOGI(...) __android_log_print(ANDROID_LOG_INFO,  IQ_TCP_TAG, __VA_ARGS__)
 #define IQ_TCP_LOGE(...) __android_log_print(ANDROID_LOG_ERROR, IQ_TCP_TAG, __VA_ARGS__)
 

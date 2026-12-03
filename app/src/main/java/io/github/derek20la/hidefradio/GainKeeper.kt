@@ -15,7 +15,7 @@ package io.github.derek20la.hidefradio
  *     don't climb straight back into the overload (no ping-pong).
  *  2. Too quiet: if for [QUIET_TICKS] seconds even the loudest peak was so low
  *     that one step up would STILL stay below [TARGET_DBFS] -> one step UP.
- *     (Same target as the auto-gain search in native-lib.cpp.)
+ *     (Same target as the auto-gain search in engine.cpp.)
  *  3. (Step 2) MER tries: now and then, while synced, TRY one step up or down
  *     for a few seconds. Is the MER at least [KEEP_MARGIN_DB] better there?
  *     Keep it (and soon try one more step the same way). Otherwise go back,
@@ -29,7 +29,7 @@ package io.github.derek20la.hidefradio
  *
  * Build 39 - FM stations with HD. The tune's auto-gain now looks at the HD
  * sidebands themselves and picks the gain where they stand out of the noise
- * best (the "quality sweep", doAutoGainFm in native-lib.cpp; [tick]'s
+ * best (the "quality sweep", doAutoGainFm in engine.cpp; [tick]'s
  * sweepChose says it did). That gain may be well below what the peak allows:
  * on 103.5 KOST in Long Beach the HD is best at a peak of -9 dBFS and gone
  * at -3. Rule 2 knows nothing of that - "quiet, so up" is exactly what put
@@ -111,7 +111,7 @@ package io.github.derek20la.hidefradio
  *     back at once, no more steps. (Digital only: no analog, no check - and nothing to lose.)
  *
  * Build 42 - AM ([tick]'s am; left out = AM exactly as in build 41). The tune's auto-gain on
- * AM now looks at the HD too (doAutoGainAm in native-lib.cpp), because on the V4's AM input the
+ * AM now looks at the HD too (doAutoGainAm in engine.cpp), because on the V4's AM input the
  * peak says little about the gain: past ~30 dB it hardly moves (the tuner chain compresses - on
  * XEKAM 950 the peak never reached -4 dBFS, so the old search went to the top step, 49.6 dB,
  * where the HD doesn't decode), and the V4's own oscillator, leaking through at the bottom of the

@@ -122,7 +122,7 @@ clean() {
 
 echo "# run: regress.sh, $(date '+%Y-%m-%d')"
 echo "# run: commit $(git -C "$HERE" rev-parse --short HEAD)$(git -C "$HERE" diff --quiet HEAD -- . "$SRC" || echo ' (+ uncommitted changes)')"
-echo "# run: engine sources $(cat "$SRC"/native-lib.cpp "$SRC"/*.hpp | shasum -a 256 | cut -c1-16) (native-lib.cpp + *.hpp)"
+echo "# run: engine sources $(cat "$SRC"/engine.cpp "$SRC"/*.hpp | shasum -a 256 | cut -c1-16) (engine.cpp + *.hpp)"
 echo "# run: recordings $R"
 clang --version | head -1 | sed 's/^/# build: /'
 sed 's/^/# build: /' "$B/flags.txt"

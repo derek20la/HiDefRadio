@@ -219,7 +219,7 @@ target_link_libraries(nrsc5 PUBLIC faad_hdc fftw3f rtlsdr m)
 # used in the AndroidManifest.xml file.
 add_library(${CMAKE_PROJECT_NAME} SHARED
         # List C/C++ source files with relative paths to this CMakeLists.txt.
-        ${HIDEF_CORE}/src/native-lib.cpp)
+        ${HIDEF_CORE}/src/engine.cpp)
 
 # Specifies libraries CMake should link to your target library. You
 # can link libraries from various origins, such as libraries defined in this
