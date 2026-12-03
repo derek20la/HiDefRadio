@@ -5,12 +5,14 @@
 - Done: 0a (harness on the Mac, baseline), 0 (the move into `core/`, phone test passed), the
   regress baseline for build 43, and all three "before 0b" pieces: the Dec 2 recordings in
   `regress.sh`, the blend counter fix, the Android build tools on the MacBook (below).
-- Now: step 0b (the C API), one sub-step at a time (PLAN.md, "How 0b is done"): all five
-  sub-steps done (below). Next: 0b's phone test, build 44, built and installed from the MacBook. Its phone test gets the next build number (44, unless the 1.4.2 release
-  takes it first). (Build 42 went to the AM auto-gain and build 43 to the AM
+- Step 0b (the C API) is done: its five sub-steps (below) and its phone test, build 44, built
+  and installed from the MacBook (2026-12-03, passed). (Build 42 went to the AM auto-gain and build 43 to the AM
   blend hold + AM gain BER try + the short-delay FM fix - both 1.4.2, committed on this branch from
   the Lenovo, 2026-11-28 / 12-01; see `claude/Build_42_AM_autogain.md` and `claude/Build_43_*.md`
   in the claude.ai project.)
+- **Next: step 1, the Mac command-line radio** (PLAN.md). It brings the macOS libusb backend into
+  `core/CMakeLists.txt`, and the first real test of `hidef_open_usb_index` / `hidef_list_dongles`
+  with the V4.
 - **Regress baseline for build 43 (done on the Mac, 2026-12-02).** Harness rebuilt at 890d994.
   `sh regress.sh check` against the old (build 41) baseline said NOT IDENTICAL, exactly where
   expected: all 17 apptest `.out` hashes (the new `dips N` column) and `xeka-auto.wav` (the AM
@@ -91,7 +93,7 @@
   4. Then 0b, proven identical against step 2's baseline; its phone build carries the
      counter fix too (one phone test for both).
 
-## Step 0b: the C API (in progress)
+## Step 0b: the C API (done, 2026-12-03; phone test passed, build 44)
 
 **0b-1, the split (done 2026-12-02):**
 - First `git mv core/src/native-lib.cpp core/src/engine.cpp` alone (19958c7), with every path
@@ -203,6 +205,17 @@ rtl_tcp connection yet.
 3. `regress.sh check` (the harness's copies of FAAD2 and rtl-sdr-blog deleted first, so they
    came from the re-vendored files): IDENTICAL.
 
+**Phone test, build 44 (MacBook, 2026-12-03): passed.**
+- `versionCode` 44 (version 1.4.2, the debug build shows 1.4.2-dev), built on the MacBook:
+  `assembleDebug`, 0 warnings. Engine-wise build 44 = build 43 + the blend counter fix; the rest
+  of 0b only rearranged the code.
+- Installed with `adb install -r` from the MacBook (moto g stylus 5G 2024) over the Lenovo's
+  build 43 debug install, without uninstalling: so the MacBook signs with the same debug key, and
+  the app kept its data.
+- Derek's checks, all passed: the version; the dongle report (from the shared `opened()`); FM HD
+  syncs and blends; a program switch; AM HD, with quick dips counted as dips and "to analog"
+  staying at 0; the licences screen's new fork and FFTW lines.
+
 ## Step 0: the move into core/ (done, 2026-11-24; phone test passed)
 
 **What changed:**
@@ -244,7 +257,7 @@ ngsoftfm from GitHub). Their paths were updated but not tested.
 **Build number:** from now on, every step tested on the phone gets the next build number
 (`versionCode` in `app/build.gradle.kts`), so test installs can be told apart. 42 = the AM auto-gain,
 43 = the AM blend hold / BER try, both 1.4.2. Since 2026-12-02 (PLAN "Version numbers") numbers are
-taken in the order builds go onto a device, not reserved per step: 0b gets 44 unless a release goes first.
+taken in the order builds go onto a device, not reserved per step: 0b got 44 (2026-12-03).
 A release from `main` in the meantime must skip past the branch's numbers.
 
 ## Step 0a: the harness on the Mac (done, 2026-11-24)
