@@ -26,5 +26,13 @@ set(CMAKE_CXX_FLAGS_DEBUG "${CMAKE_CXX_FLAGS_DEBUG} -O2")
 # "hidefcore": the engine, with its plain-C API (hidef/engine.h).
 add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../core ${CMAKE_CURRENT_BINARY_DIR}/core)
 
-# Step 1b adds the command-line radio here (cli/hidefradio.cpp, linked with hidefcore and Core
-# Audio's AudioToolbox).
+# Step 1b: the command-line radio (cli/hidefradio.cpp). Our own code, so the compiler is strict
+# with it (-Wall -Wextra: step 1 asks for no warnings from our code). Core Audio's AudioToolbox
+# plays the sound.
+add_executable(hidefradio cli/hidefradio.cpp)
+target_compile_features(hidefradio PRIVATE cxx_std_17)
+target_compile_options(hidefradio PRIVATE -Wall -Wextra)
+target_link_libraries(hidefradio PRIVATE
+        hidefcore
+        "-framework AudioToolbox"
+        "-framework CoreFoundation")

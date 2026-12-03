@@ -11,8 +11,8 @@
   the Lenovo, 2026-11-28 / 12-01; see `claude/Build_42_AM_autogain.md` and `claude/Build_43_*.md`
   in the claude.ai project.)
 - The version step is done too (below, 2026-12-03): `version.properties` + `tools/bump.sh`.
-- **Now: step 1, the Mac command-line radio** (PLAN.md, "How step 1 is done"): 1a done (below),
-  next 1b, the program itself. It brings the macOS libusb backend into
+- **Now: step 1, the Mac command-line radio** (PLAN.md, "How step 1 is done"): 1a and 1b done
+  (below), next 1c: Derek's test with the V4 on the MacBook (its build gets number 45). It brings the macOS libusb backend into
   `core/CMakeLists.txt`, and the first real test of `hidef_open_usb_index` / `hidef_list_dongles`
   with the V4.
 - **Regress baseline for build 43 (done on the Mac, 2026-12-02).** Harness rebuilt at 890d994.
@@ -116,6 +116,36 @@
    "deprecated" note on FFTW's `cmake_minimum_required` (it no longer stops the build).
 2. Android: `configureCMakeDebug` re-ran (compile_commands.json newer than the edit), and the
    845 compile commands are identical to before 1a. assembleDebug OK, 0 warnings.
+
+**1b, the command-line radio (done 2026-12-03):** `macos/cli/hidefradio.cpp`, built by
+`macos/CMakeLists.txt` (with `-Wall -Wextra`).
+- `--list`, `--version`, `-d -p -s -g --tcp -v`, a station as `95.5` (MHz) or `1260k` (kHz);
+  while playing: `1`-`8` (program), `f <station>` (retune), `d` (details), `q` / Ctrl-C.
+- Before every tune, RadioService.startStream()'s settings with the app's defaults (Settings.kt,
+  the Americas region): auto source, unmatched HD plays the HD, stereo auto, 75 us, AM 5000 Hz,
+  AM de-emphasis on, no FCC list / no saved logo ("" / false, "" / -1), gain auto with no hint.
+- Threads as on Android: the main thread is the control thread (tune, commands, the 2 s
+  `hidef_measure_alignment`, a status line a second); a pull thread runs AudioPlayer.kt's loop
+  (0.25 s pre-buffer, 4,096 values / 200 ms) into a lock-free ring (~0.74 s), waiting while it
+  is full; the AudioQueue callback only copies from the ring (silence + a gap count when short).
+- Without `-v` the engine's log lines (stderr) go to /dev/null; our own messages keep the real
+  stderr. SIGPIPE ignored; Ctrl-C only sets a flag, then the dongle is closed properly.
+
+**Proof:**
+1. Build (Apple clang 21, Release, `-Wall -Wextra` on our file): 0 warnings. The program
+   (1.9 MB) needs only macOS's own libraries at run time (otool: AudioToolbox, CoreFoundation,
+   IOKit, Security, objc, libSystem, libc++) - nothing from Homebrew.
+2. `--version`: "hidefradio 1.4.2 (build 44)". Wrong inputs (`1260`, `-p 9`, `-s loud`): a clear
+   message each, exit 2. `--list` without a dongle: "no RTL-SDR dongle found" (libusb's macOS
+   backend walked the USB bus fine).
+3. End to end over rtl_tcp (the harness's `rtltcp_replay.py --live`, KOST 103.5, 15.5 s), with
+   commands on a timer: connected, auto-gain by HD quality (12.5 dB), HD sync on KOST (MER about
+   9/10 dB, BER about 0.001), HD1 -> HD2 -> HD1, alignment 2,485 ms -> blend analog -> HD, `d`
+   printed the details, `q` -> "stopping ... bye", exit 0. Played on the Mac's speakers with 0
+   gaps for the whole recording; after it ended (the server: "sent 15.6 s, closing") the
+   callback played silence (gaps counted) and the program stayed responsive.
+4. Not tested yet (1c, with the V4): open by number, a live antenna, an analog-only station, AM,
+   a retune with `f`, Ctrl-C and an immediate reopen.
 
 ## The version step (done, 2026-12-03; the numbers stay 1.4.2 / build 44)
 
