@@ -9,8 +9,8 @@
 # plain-C API on the include path (#include "hidef/engine.h") and nrsc5, librtlsdr, libusb, FFTW
 # and FAAD2 linked in. The apps:
 #   - Android: app/src/main/cpp/CMakeLists.txt, which adds jni.cpp (Kotlin's JNI functions).
-#   - macOS: the command-line radio (step 1). The macOS libusb backend comes with it; until
-#     then only Android is set up here (anything else stops with a message, below).
+#   - macOS: macos/CMakeLists.txt (the command-line radio, step 1); the macOS libusb backend
+#     is below (step 1a). Anything that is neither stops with a message.
 #   - (The desktop harness, tools/harness, compiles the same files with its own build.sh.)
 #
 # The including project sets what applies to every file, its own included: Android's top level
@@ -78,11 +78,39 @@ if (ANDROID)
 
     # libusb writes its log messages to Logcat, which needs Android's log library.
     target_link_libraries(usb-1.0 PUBLIC log)
+elseif (APPLE)
+    # macOS port, step 1a: the same core files with libusb's macOS backend (darwin_usb.c, on
+    # IOKit) and the same POSIX events / threads files Android uses.
+    add_library(usb-1.0 STATIC
+            # Core (works on every operating system)
+            ${LIBUSB_DIR}/libusb/core.c
+            ${LIBUSB_DIR}/libusb/descriptor.c
+            ${LIBUSB_DIR}/libusb/hotplug.c
+            ${LIBUSB_DIR}/libusb/io.c
+            ${LIBUSB_DIR}/libusb/strerror.c
+            ${LIBUSB_DIR}/libusb/sync.c
+            # macOS backend
+            ${LIBUSB_DIR}/libusb/os/darwin_usb.c
+            ${LIBUSB_DIR}/libusb/os/events_posix.c
+            ${LIBUSB_DIR}/libusb/os/threads_posix.c)
+
+    # PRIVATE = only needed while compiling libusb itself.
+    #   Xcode/    -> libusb's own config.h for macOS (what its Xcode project uses)
+    #   libusb/os -> backend headers
+    target_include_directories(usb-1.0 PRIVATE
+            ${LIBUSB_DIR}/Xcode
+            ${LIBUSB_DIR}/libusb/os)
+
+    # What libusb's own build links on macOS (its configure.ac): the Objective-C runtime and
+    # the IOKit, CoreFoundation and Security frameworks.
+    target_link_libraries(usb-1.0 PUBLIC
+            objc
+            "-framework IOKit"
+            "-framework CoreFoundation"
+            "-framework Security")
 else ()
-    # macOS port: the macOS backend (os/darwin_usb.c, Xcode/config.h, the IOKit frameworks) is
-    # added in step 1, where the Mac build first uses this file and can test it.
-    message(FATAL_ERROR "core/CMakeLists.txt: only Android is set up so far - the macOS libusb "
-                        "backend comes with step 1 of the macOS port (macos/PLAN.md)")
+    message(FATAL_ERROR "core/CMakeLists.txt: only Android and macOS are set up (macOS port, "
+                        "macos/PLAN.md) - another system needs its libusb backend added here")
 endif ()
 
 # PUBLIC = also given to anything that links libusb, so our code
@@ -127,6 +155,14 @@ target_link_libraries(rtlsdr PUBLIC usb-1.0)
 set(ENABLE_FLOAT      ON  CACHE BOOL "FFTW: single precision (fftw3f)" FORCE)
 set(BUILD_TESTS       OFF CACHE BOOL "FFTW: don't build test programs" FORCE)
 set(BUILD_SHARED_LIBS OFF CACHE BOOL "Build static libraries"          FORCE)
+
+# macOS port, step 1a: CMake 4 refuses projects whose cmake_minimum_required is below 3.5 -
+# FFTW asks for 3.0 - unless told which policies to assume. Android's CMake (3.22) doesn't
+# know this setting and never gets here; on CMake 4 (Homebrew's, on the Mac) it applies to
+# FFTW and FAAD2 below.
+if (CMAKE_VERSION VERSION_GREATER_EQUAL 4.0)
+    set(CMAKE_POLICY_VERSION_MINIMUM 3.5)
+endif ()
 
 # EXCLUDE_FROM_ALL = only build the parts something actually links to.
 add_subdirectory(${HIDEF_CORE}/external/fftw ${CMAKE_CURRENT_BINARY_DIR}/external/fftw EXCLUDE_FROM_ALL)
