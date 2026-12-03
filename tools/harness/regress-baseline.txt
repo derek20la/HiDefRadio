@@ -1,6 +1,6 @@
 # run: regress.sh, 2026-12-02
-# run: commit 3f508e0 (+ uncommitted changes)
-# run: engine sources 27a8e2276e10d3c3 (native-lib.cpp + *.hpp)
+# run: commit e1647fa (+ uncommitted changes)
+# run: engine sources 792d67ea9c922521 (native-lib.cpp + *.hpp)
 # run: recordings /Users/derek/Downloads/1260 AM/IQ
 # build: Apple clang version 21.0.0 (clang-2100.4.1.1)
 # build: nrsc5: gcc -O2 -w -std=gnu11 -D_GNU_SOURCE -DHAVE_FAAD2 -DUSE_FAAD2; apptest: clang++ -std=c++17 -O2 -w -DHIDEF_HARNESS -include maccompat.h -I stub -I nrsc5/include -I rtl-sdr-blog/include; tests: clang++ -std=c++17 -O2 (mkhdgap, mkcochannel -O3) -w
@@ -27,7 +27,7 @@ aec07d4a1c6ffe42d01c94e8e5688b6a5fdc51cc68edef8cc866856d5545bd1b  pstest.out
 76f571d7187a0b7248fb6a991a06b5b549ef507f125a44d63040260263a35da9  searchtest.out
 44eac5e382680e78931c42d71e880372524937168700f4c6c25bf7d4719b3677  xeka-auto.out
 f52a5872c2d5a0b1a558d2b81b0bc5a2193164860d6ed52f3207ba6b261eeb88  xeka-hd.out
-146910f35f9a43213ffc02758480e638b15276361cdde73db19862bf565d99b3  xeka1410-auto.out
+3fdd257ee78568cee8ca37e184363360cbe34519791c90f8ae9f97b3efb3c035  xeka1410-auto.out
 7cf08c23282ced96bb7361fad6fc09f8a64196ae8b32ae43f6a80f18207181db  z90-auto.out
 1aac5c201951511b0bfa27ce32c3f06cb4cd33031e1b7d6730390668fb1520e0  z90-hd.out
 7cf08c23282ced96bb7361fad6fc09f8a64196ae8b32ae43f6a80f18207181db  z90-mono.out

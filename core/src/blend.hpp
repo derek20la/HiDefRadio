@@ -620,6 +620,24 @@ private:
                 break;
             }
         }
+        // After the build 43 field test (2026-12-02): a quick dip on its way back up (TO_HD with
+        // dip_ still set) meets another short gap - the same dip goes back down. Before this it took
+        // the ordinary path just below, startFade(TO_ANALOG, ..., "dropout ahead"), which counted it
+        // as "to analog" and gave it the dropout reason, although it still ran as a dip: rampStep_
+        // is still DIP_STEP (50 ms), and at the bottom dip_ sends it to the dip rule at the top of
+        // decide() (no wait; back up once the HD ahead is clean). Only the counter and the reason
+        // text were wrong (950 12-02 14:10: "to analog 3" that were really 0).
+        // - reversible_ stays false, as it was set when the dip began: the ordinary path would set
+        //   it true, which lets a fade turn back halfway (the `else if` below). A dip doesn't turn
+        //   back; its own rule brings it up from the bottom.
+        // - Not counted again in st_.dips: it is the same dip.
+        // - DIP_GIVE_UP still counts from the dip's start (dipStart_), so a cluster of gaps longer
+        //   than 1.3 s still becomes an ordinary fallback, counted as "to analog" there.
+        if (bad && !realign && dip_ && state_ == TO_HD) {
+            state_ = TO_ANALOG; reversible_ = false;
+            st_.reason = "short gap - quick dip";
+            return;
+        }
         if (bad || realign) {
             if (state_ != TO_ANALOG) {
                 startFade(TO_ANALOG, aligned_, offset_, bad ? "dropout ahead" : "re-aligning");

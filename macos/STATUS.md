@@ -39,11 +39,19 @@
      they run. Releases stay on the Lenovo.
      **Decided 2026-12-02: yes, before 0b** (0b rewrites the JNI glue and the Android CMake; the
      `#ifdef __ANDROID__` code only compiles with the NDK, so the Mac should build the APK to catch
-     mistakes before a Lenovo trip). Plan: the versions come from `app/build.gradle.kts` (same
-     Gradle / plugin / SDK / NDK as the Lenovo); copy the Lenovo's `debug.keystore` to the MacBook
-     first, so a Mac debug build installs over the Lenovo's without losing the app's data; prove
-     it with a Mac `assembleDebug` of 890d994-or-later. `adb` comes with the SDK, so the phone can
-     also be tested from the MacBook. About 3-4 GB.
+     mistakes before a Lenovo trip). Plan (updated 2026-12-02: Android Studio is now installed on the MacBook, not yet started):
+     - JDK: Android Studio's own (its bundled JetBrains Runtime), so no Homebrew JDK.
+     - Gradle 9.7.1 comes from the repo's wrapper (`gradle/wrapper/gradle-wrapper.properties`),
+       the Android Gradle plugin 9.5.2 from `gradle/libs.versions.toml`; both download themselves.
+       Android Studio's Gradle setting stays on "Wrapper" (its default).
+     - With Android Studio's SDK Manager: SDK platform 37, NDK 30.0.16248370, CMake 3.22.1 (the
+       versions `app/build.gradle.kts` asks for).
+     - The Lenovo's `debug.keystore` is on the MacBook (outside the repo). It goes into
+       `~/.android/` only with Derek's explicit OK, and before the first debug build: if there is
+       no key there, the first debug build makes a new one, and a Mac build signed with that
+       wouldn't install over the Lenovo's.
+     - Proof: a Mac `assembleDebug`. `adb` comes with the SDK, so the phone can also be tested
+       from the MacBook. About 3-4 GB.
   2. The version-number proposal in `PLAN.md` ("Version numbers").
      **Decided 2026-12-02: accepted as written, done as its own small step right after 0b**
      (`hidef_version()` goes into the `engine.h` that 0b creates). Until then the numbers stay
@@ -62,6 +70,11 @@
      play 50 s and 37 s (the files are 52.1 s and 38.6 s).
   2. The counter fix in `blend.hpp` `decide()`. Proof: every WAV identical (new recordings
      too); only AM Auto `.out` lines may change (counter and reason text). New baseline.
+     **Done 2026-12-02:** only `xeka1410-auto.out` changed: 64 status lines, identical once the
+     `toAnalog` counter and the reason text are blanked; it now ends `toAnalog 0 dips 5` (was 3,
+     dips unchanged). Every WAV and every other log identical. The fix also sets
+     `reversible_ = false` explicitly (it already was false from the dip's start; the old path
+     set it true, which would have let the dip turn back halfway).
   3. The Android build tools on the MacBook (item 1; needs the Lenovo's `debug.keystore`).
   4. Then 0b, proven identical against step 2's baseline; its phone build carries the
      counter fix too (one phone test for both).
