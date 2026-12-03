@@ -31,3 +31,6 @@ keystore.properties
 
 # IQ recordings are big and stay outside the repo (regress.sh reads them from RECORDINGS=...)
 *.cu8
+
+# macOS port: the Mac build's output (cmake -B macos/build)
+/macos/build/

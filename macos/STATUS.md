@@ -11,7 +11,8 @@
   the Lenovo, 2026-11-28 / 12-01; see `claude/Build_42_AM_autogain.md` and `claude/Build_43_*.md`
   in the claude.ai project.)
 - The version step is done too (below, 2026-12-03): `version.properties` + `tools/bump.sh`.
-- **Next: step 1, the Mac command-line radio** (PLAN.md, "How step 1 is done"). It brings the macOS libusb backend into
+- **Now: step 1, the Mac command-line radio** (PLAN.md, "How step 1 is done"): 1a done (below),
+  next 1b, the program itself. It brings the macOS libusb backend into
   `core/CMakeLists.txt`, and the first real test of `hidef_open_usb_index` / `hidef_list_dongles`
   with the V4.
 - **Regress baseline for build 43 (done on the Mac, 2026-12-02).** Harness rebuilt at 890d994.
@@ -93,6 +94,28 @@
      phone test.
   4. Then 0b, proven identical against step 2's baseline; its phone build carries the
      counter fix too (one phone test for both).
+
+## Step 1: the Mac command-line radio (in progress)
+
+**1a, the macOS libusb backend (done 2026-12-03):**
+- `core/CMakeLists.txt`: an `elseif (APPLE)` branch for libusb - the same core files plus
+  `os/darwin_usb.c`, `events_posix.c` and `threads_posix.c`, libusb's own `Xcode/config.h`, and
+  what libusb's configure.ac links on macOS (`-lobjc`, IOKit, CoreFoundation, Security). Neither
+  Android nor macOS = a stop with a message. Before FFTW: `CMAKE_POLICY_VERSION_MINIMUM 3.5`,
+  only on CMake 4 or newer (Homebrew's 4.5.1 refuses FFTW's `cmake_minimum_required(3.0)`).
+- `macos/CMakeLists.txt` (new): the Mac build's top level - arm64, `-O2` in Debug (as
+  Android's top level), `add_subdirectory(core)`. 1b adds the program. `/macos/build/` is in
+  `.gitignore`.
+- nrsc5's `strndup.c` is no problem on the Mac: it is inside `#ifndef HAVE_STRNDUP`, which our
+  `nrsc5-config/config.h` defines.
+
+**Proof:**
+1. On the Mac (Apple clang 21, Homebrew CMake 4.5.1, Release): configure OK ("NEON ON",
+   "version 1.4.2, build 44"); the six libraries (usb-1.0, rtlsdr, fftw3f, faad_hdc, nrsc5,
+   hidefcore) build with 0 warnings, ours or third-party. The only notice: CMake's
+   "deprecated" note on FFTW's `cmake_minimum_required` (it no longer stops the build).
+2. Android: `configureCMakeDebug` re-ran (compile_commands.json newer than the edit), and the
+   845 compile commands are identical to before 1a. assembleDebug OK, 0 warnings.
 
 ## The version step (done, 2026-12-03; the numbers stay 1.4.2 / build 44)
 
