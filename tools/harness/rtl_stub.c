@@ -81,6 +81,9 @@ int rtlsdr_close(rtlsdr_dev_t *dev) { (void)dev; tr("close"); return 0; }
 static int v3(void) { const char *d = getenv("DONGLE"); return d && strcmp(d, "V3") == 0; }
 static int g_gainCalls;   // how often the app touched the tuner gain while in direct sampling (must stay 0)
 int rtlsdr_get_usb_strings(rtlsdr_dev_t *dev, char *m, char *p, char *s) { (void)dev; tr("get_usb_strings"); if (m) strcpy(m, "RTLSDRBlog"); if (p) strcpy(p, v3() ? "Blog V3" : "Blog V4"); if (s) strcpy(s, "00000001"); return 0; }
+// 0b-3 (macOS port): the Mac's open-by-number and its dongle list - one fake dongle, number 0.
+uint32_t rtlsdr_get_device_count(void) { tr("get_device_count"); return 1; }
+int rtlsdr_get_device_usb_strings(uint32_t index, char *m, char *p, char *s) { tr("get_device_usb_strings %u", index); if (index != 0) return -1; if (m) strcpy(m, "RTLSDRBlog"); if (p) strcpy(p, v3() ? "Blog V3" : "Blog V4"); if (s) strcpy(s, "00000001"); return 0; }
 static int ds(void) { return (v3() && g_freq < 24000000) ? 2 : 0; }
 int rtlsdr_get_direct_sampling(rtlsdr_dev_t *dev) { (void)dev; tr("get_direct_sampling -> %d", ds()); return ds(); }
 int rtlsdr_set_center_freq(rtlsdr_dev_t *dev, uint32_t f) { (void)dev; tr("set_center_freq %u", f); g_freq = f; return 0; }

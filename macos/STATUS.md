@@ -5,8 +5,8 @@
 - Done: 0a (harness on the Mac, baseline), 0 (the move into `core/`, phone test passed), the
   regress baseline for build 43, and all three "before 0b" pieces: the Dec 2 recordings in
   `regress.sh`, the blend counter fix, the Android build tools on the MacBook (below).
-- Now: step 0b (the C API), one sub-step at a time (PLAN.md, "How 0b is done"): 0b-1 and
-  0b-2 done (below), next 0b-3. Its phone test gets the next build number (44, unless the 1.4.2 release
+- Now: step 0b (the C API), one sub-step at a time (PLAN.md, "How 0b is done"): 0b-1 to
+  0b-3 done (below), next 0b-4. Its phone test gets the next build number (44, unless the 1.4.2 release
   takes it first). (Build 42 went to the AM auto-gain and build 43 to the AM
   blend hold + AM gain BER try + the short-delay FM fix - both 1.4.2, committed on this branch from
   the Lenovo, 2026-11-28 / 12-01; see `claude/Build_42_AM_autogain.md` and `claude/Build_43_*.md`
@@ -125,6 +125,33 @@
 - Proof: with the old `build/stub/jni.h` and `build/jni.cpp` deleted first (so nothing could
   still use them), `regress.sh check`: IDENTICAL. (Also shows that no test station's text had
   characters the old fake `NewString` turned into "?".) No Android file changed, so no APK build.
+
+**0b-3, the platform bits (done 2026-12-02):**
+- `core/src/log.hpp`: Logcat on Android (the same `__android_log_print` calls), stderr elsewhere
+  (message + newline, no tag: word for word what the harness's stand-in printed). Used by
+  `engine.cpp`, `iqsource_tcp.hpp` and `iqsource_usb.hpp` under their old macro names.
+- `sched_getcpu` only on Linux / Android (macOS: core -1 = "unknown"). `send()` uses
+  `MSG_NOSIGNAL` where it exists; on macOS the rtl_tcp socket gets `SO_NOSIGPIPE` instead.
+- `UsbSource::openIndex()` and `listDongles()`, with `hidef_open_usb_index()` and
+  `hidef_list_dongles()` in engine.h - all behind `#ifndef __ANDROID__`. The after-open part of
+  `open(fd)` moved word for word into a shared `opened()`, so both ways give the same report.
+- The harness: `maccompat.h` deleted (no more `-include`), no stand-in `android/log.h`; the fake
+  dongle (`rtl_stub.c`) got `rtlsdr_get_device_count` / `_usb_strings` (one dongle, number 0).
+
+**Proof:**
+1. `regress.sh check` (stale `build/maccompat.h` and `build/stub/android/log.h` deleted first):
+   every checksum identical; the only difference was the recorded apptest flags (no
+   `-include maccompat.h`). New baseline for that line.
+2. Mac `assembleDebug`: successful, 0 warnings.
+3. What Android compiles, compared after the preprocessor (the NDK's clang with Gradle's exact
+   arm64 flags, `-E -P`, before and after): `jni.cpp` identical; `engine.cpp` differs by exactly
+   5 added lines, the shell of the `opened()` split (`return opened(dev, report);`, `private:`,
+   its header, `public:`) - the logging, `MSG_NOSIGNAL` and `sched_getcpu` expand as before, and
+   nothing of open-by-index or `SO_NOSIGPIPE` reaches Android.
+
+**Not tested yet:** `hidef_open_usb_index` / `hidef_list_dongles` only compiled and linked (against
+the fake dongle) - their real test is step 1 with the V4. `SO_NOSIGPIPE`: no test drops an
+rtl_tcp connection yet.
 
 ## Step 0: the move into core/ (done, 2026-11-24; phone test passed)
 

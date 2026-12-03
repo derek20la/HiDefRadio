@@ -1,9 +1,9 @@
 # run: regress.sh, 2026-12-02
-# run: commit e1647fa (+ uncommitted changes)
-# run: engine sources 792d67ea9c922521 (native-lib.cpp + *.hpp)
+# run: commit a17a9b6 (+ uncommitted changes)
+# run: engine sources 21fbed57fcf9f71f (engine.cpp + *.hpp + engine.h + jni.cpp)
 # run: recordings /Users/derek/Downloads/1260 AM/IQ
 # build: Apple clang version 21.0.0 (clang-2100.4.1.1)
-# build: nrsc5: gcc -O2 -w -std=gnu11 -D_GNU_SOURCE -DHAVE_FAAD2 -DUSE_FAAD2; apptest: clang++ -std=c++17 -O2 -w -DHIDEF_HARNESS -include maccompat.h -I stub -I nrsc5/include -I rtl-sdr-blog/include; tests: clang++ -std=c++17 -O2 (mkhdgap, mkcochannel -O3) -w
+# build: nrsc5: gcc -O2 -w -std=gnu11 -D_GNU_SOURCE -DHAVE_FAAD2 -DUSE_FAAD2; apptest: clang++ -std=c++17 -O2 -w -DHIDEF_HARNESS -I stub -I nrsc5/include -I rtl-sdr-blog/include; tests: clang++ -std=c++17 -O2 (mkhdgap, mkcochannel -O3) -w
 fa06e5b4ee7da6d36aabd5383ab4c97ee16e4062960b9f584b338e9f17a7bfa0  amgaintest.out
 ca4d2bd608b6d26cacf19a315529720141978f31006694361f060f57da7f153b  amtest.out
 07a0b4374650b4906a5f4d019bbecd70200cdf5f4bdf5db4eeb6e9f93f988449  blendtest.out
