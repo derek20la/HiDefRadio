@@ -30,19 +30,19 @@ rm -rf nrsc5 && cp -r "$NRSC5_SRC" nrsc5
 [ -d rtl-sdr-blog ] || cp -r "$CORE/external/rtl-sdr-blog" rtl-sdr-blog
 [ -d faad2 ] || cp -r "$CORE/external/faad2" faad2
 (mkdir -p faad2/build && cd faad2/build && cmake -DBUILD_SHARED_LIBS=OFF -DFAAD_BUILD_CLI=OFF -DCMAKE_BUILD_TYPE=Release .. >/dev/null && make faad_hdc)
-mkdir -p shim obj stub/android && cp fftw3.h shim/
-printf '#pragma once\n#include <stdio.h>\n#define ANDROID_LOG_DEBUG 3\n#define ANDROID_LOG_INFO 4\n#define ANDROID_LOG_WARN 5\n#define ANDROID_LOG_ERROR 6\n#define __android_log_print(prio, tag, ...) (fprintf(stderr, __VA_ARGS__), fprintf(stderr, "\\n"))\n' > stub/android/log.h
+mkdir -p shim obj stub && cp fftw3.h shim/
+# (Until 0b-3 a stand-in android/log.h was written here; core/src/log.hpp now prints to stderr
+# itself everywhere but on Android, word for word as the stand-in did.)
 printf '#pragma once\n#include_next <rtl-sdr.h>\n#ifdef __cplusplus\nextern "C" {\n#endif\nint rtlsdr_open_fd(rtlsdr_dev_t **dev, int fd);\n#ifdef __cplusplus\n}\n#endif\n' > stub/rtl-sdr.h
 for f in nrsc5/src/*.c; do b=$(basename $f .c); [ $b = main ] && continue; [ $b = strndup ] && continue
   gcc -O2 -w -std=gnu11 -D_GNU_SOURCE -DHAVE_FAAD2 -DUSE_FAAD2 -I cfg -I shim -I nrsc5/src -I nrsc5/include -I rtl-sdr-blog/include -I faad2/include -c $f -o obj/$b.o; done
 ar rcs libnrsc5.a obj/*.o
 gcc -O2 -w -I rtl-sdr-blog/include -c rtl_stub.c -o rtl_stub.o
-# macOS port, step 0a: maccompat.h fills in the two Linux-only calls on macOS (it does nothing on
-# Linux). (0a also brought the harness's own jni.h, so that no JDK was needed; since 0b-2
-# nothing in the harness uses JNI.) The flags are saved in flags.txt so regress.sh can record
-# exactly how the baseline was built.
-cp "$HERE/maccompat.h" .
-APPFLAGS="-std=c++17 -O2 -w -DHIDEF_HARNESS -include maccompat.h -I stub -I nrsc5/include -I rtl-sdr-blog/include"
+# The flags are saved in flags.txt so regress.sh can record exactly how the baseline was built.
+# (macOS port: 0a brought maccompat.h, passed with -include, for the two Linux-only calls, and
+# the harness's own jni.h. Since 0b-2 nothing in the harness uses JNI, and since 0b-3 the engine
+# handles both calls itself: sched_getcpu and MSG_NOSIGNAL only on Linux / Android.)
+APPFLAGS="-std=c++17 -O2 -w -DHIDEF_HARNESS -I stub -I nrsc5/include -I rtl-sdr-blog/include"
 echo "nrsc5: gcc -O2 -w -std=gnu11 -D_GNU_SOURCE -DHAVE_FAAD2 -DUSE_FAAD2; apptest: clang++ $APPFLAGS; tests: clang++ -std=c++17 -O2 (mkhdgap, mkcochannel -O3) -w" > flags.txt
 clang++ $APPFLAGS apptest.cpp rtl_stub.o libnrsc5.a faad2/build/libfaad_hdc.a -lpthread -lm -o apptest
 clang++ -std=c++17 -O2 -w blendtest.cpp -o blendtest

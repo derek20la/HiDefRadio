@@ -33,14 +33,14 @@
 
 #include "iqsource.hpp"
 #include "rtl-sdr.h"          // librtlsdr (with our rtlsdr_open_fd patch)
-#include <android/log.h>
+#include "log.hpp"            // 0b-3: Logcat on Android, stderr elsewhere
 #include <cstring>
 #include <memory>
 #include <string>
 
 #define IQ_USB_TAG "HiDefRadio-native"          // the same Logcat tag as engine.cpp
-#define IQ_USB_LOGI(...) __android_log_print(ANDROID_LOG_INFO,  IQ_USB_TAG, __VA_ARGS__)
-#define IQ_USB_LOGE(...) __android_log_print(ANDROID_LOG_ERROR, IQ_USB_TAG, __VA_ARGS__)
+#define IQ_USB_LOGI(...) HIDEF_LOGI(IQ_USB_TAG, __VA_ARGS__)    // log.hpp (0b-3)
+#define IQ_USB_LOGE(...) HIDEF_LOGE(IQ_USB_TAG, __VA_ARGS__)
 
 namespace iq {
 
@@ -57,6 +57,46 @@ public:
             *report = "librtlsdr: open FAILED (error " + std::to_string(r) + ")";
             return nullptr;
         }
+        return opened(dev, report);                       // 0b-3: shared with openIndex
+    }
+
+#ifndef __ANDROID__
+    // 0b-3, the Mac (and Linux): opens dongle number `index` (0 = the first, numbered as
+    // listDongles() lists them) the usual way, through libusb. Android can't: the system hands
+    // it the dongle as a file descriptor (open(fd) above). The same report as open(fd).
+    static std::unique_ptr<UsbSource> openIndex(uint32_t index, std::string *report) {
+        IQ_USB_LOGI("rtlsdr_open(index=%u)...", index);
+        rtlsdr_dev_t *dev = nullptr;
+        int r = rtlsdr_open(&dev, index);
+        if (r < 0) {
+            IQ_USB_LOGE("rtlsdr_open failed: %d", r);
+            *report = "librtlsdr: open FAILED (error " + std::to_string(r) + ")";
+            return nullptr;
+        }
+        return opened(dev, report);
+    }
+
+    // The dongles librtlsdr can see, one line each: "index<TAB>manufacturer<TAB>product<TAB>
+    // serial" ("" = none). Nothing is opened.
+    static std::string listDongles() {
+        std::string out;
+        const uint32_t n = rtlsdr_get_device_count();
+        for (uint32_t i = 0; i < n; i++) {
+            char manufact[256] = {0};
+            char product[256] = {0};
+            char serial[256] = {0};
+            rtlsdr_get_device_usb_strings(i, manufact, product, serial);   // left "" if it can't
+            out += std::to_string(i) + "\t" + manufact + "\t" + product + "\t" + serial + "\n";
+        }
+        return out;
+    }
+#endif
+
+private:
+    // Everything after a successful open - by fd, or (0b-3) by number: ask the dongle about
+    // itself and build the report. Moved here word for word from open(fd) in 0b-3, so both
+    // ways of opening share it.
+    static std::unique_ptr<UsbSource> opened(rtlsdr_dev_t *dev, std::string *report) {
         std::unique_ptr<UsbSource> src(new UsbSource(dev));
 
         // Ask the dongle about itself - proves we can really talk to it.
@@ -80,6 +120,8 @@ public:
         *report = src->describe_;
         return src;
     }
+
+public:
 
     ~UsbSource() override {
         IQ_USB_LOGI("rtlsdr_close()");

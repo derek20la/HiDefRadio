@@ -48,6 +48,16 @@ char *hidef_open_usb_fd(int fd);
 // answer, so not on a UI thread. Returns the report, or why it failed. (Kotlin: openTcpNative.)
 char *hidef_open_tcp(const char *host, int port);
 
+#ifndef __ANDROID__
+// Not on Android, which gets the dongle from the system as a file descriptor (above).
+// Opens dongle number `index` (0 = the first, numbered as hidef_list_dongles() lists them) the
+// usual way, through libusb. The same report as hidef_open_usb_fd. (macOS port, 0b-3.)
+char *hidef_open_usb_index(int index);
+// The dongles librtlsdr can see, one line each: "index<TAB>manufacturer<TAB>product<TAB>serial"
+// ("" = none). For the Mac app's dongle list ("hidefradio --list").
+char *hidef_list_dongles(void);
+#endif
+
 // Closes the source (stops the stream first if it is running). On Android it must run before
 // the UsbDeviceConnection (the fd) is closed. (Kotlin: closeDongleNative.)
 void hidef_close_dongle(void);

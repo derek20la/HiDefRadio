@@ -60,7 +60,7 @@
 #pragma once
 
 #include "iqsource.hpp"
-#include <android/log.h>
+#include "log.hpp"          // 0b-3: Logcat on Android, stderr elsewhere
 #include <arpa/inet.h>
 #include <atomic>
 #include <cerrno>
@@ -82,8 +82,17 @@
 #include <vector>
 
 #define IQ_TCP_TAG "HiDefRadio-native"          // the same Logcat tag as engine.cpp
-#define IQ_TCP_LOGI(...) __android_log_print(ANDROID_LOG_INFO,  IQ_TCP_TAG, __VA_ARGS__)
-#define IQ_TCP_LOGE(...) __android_log_print(ANDROID_LOG_ERROR, IQ_TCP_TAG, __VA_ARGS__)
+#define IQ_TCP_LOGI(...) HIDEF_LOGI(IQ_TCP_TAG, __VA_ARGS__)    // log.hpp (0b-3)
+#define IQ_TCP_LOGE(...) HIDEF_LOGE(IQ_TCP_TAG, __VA_ARGS__)
+
+// 0b-3: a write to a connection the server has dropped must fail (EPIPE), not raise SIGPIPE -
+// that would kill the app. Linux / Android: MSG_NOSIGNAL on every send(). macOS has no
+// MSG_NOSIGNAL; there the socket gets SO_NOSIGPIPE as soon as it is connected (open()).
+#ifdef MSG_NOSIGNAL
+#define IQ_TCP_SEND_FLAGS MSG_NOSIGNAL
+#else
+#define IQ_TCP_SEND_FLAGS 0
+#endif
 
 #ifdef HIDEF_HARNESS
 // The desktop harness (tools/harness): its "virtual time" mode is called after every block,
@@ -140,6 +149,11 @@ public:
         setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));    // commands go out at once
         int rcv = 1 << 20;                                              // 1 MB: ~0.35 s of samples in the kernel
         setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &rcv, sizeof(rcv));
+#ifdef SO_NOSIGPIPE
+        // 0b-3, macOS: no MSG_NOSIGNAL there (IQ_TCP_SEND_FLAGS, at the top), so the socket itself
+        // is told not to raise SIGPIPE. (Linux and Android have no SO_NOSIGPIPE, and need none.)
+        setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
+#endif
 
         uint8_t head[12];
         if (!readExact(fd, head, sizeof(head), HEADER_TIMEOUT_MS) || memcmp(head, "RTL0", 4) != 0) {
@@ -314,7 +328,7 @@ private:
         std::lock_guard<std::mutex> lock(sendMutex_);      // the engine and the watchdog never interleave bytes
         size_t done = 0;
         while (done < sizeof(msg)) {
-            ssize_t n = ::send(fd_, msg + done, sizeof(msg) - done, MSG_NOSIGNAL);
+            ssize_t n = ::send(fd_, msg + done, sizeof(msg) - done, IQ_TCP_SEND_FLAGS);
             if (n < 0 && errno == EINTR) continue;
             if (n <= 0) { IQ_TCP_LOGE("rtl_tcp: command 0x%02x failed: %s", cmd, strerror(errno)); return -1; }
             done += (size_t)n;

@@ -16,7 +16,7 @@
 #include <cstdio>          // fopen / fscanf (build 12: reading the core's clock speed)
 #include <time.h>          // clock_gettime (build 12: the thread's own processor time)
 #include <sched.h>         // sched_getcpu (build 12: which core is this thread on?)
-#include <android/log.h>   // __android_log_print -> Logcat
+#include "log.hpp"          // 0b-3: Logcat on Android, stderr elsewhere (was <android/log.h>)
 
 #include "iqsource.hpp"        // build 17: where the samples come from (the "source split")
 #include "iqsource_usb.hpp"    // build 17: ... the dongle on the USB port (the only file that calls librtlsdr)
@@ -39,8 +39,8 @@ extern "C" {
 
 // Log to Logcat with the tag "HiDefRadio-native"
 #define TAG "HiDefRadio-native"
-#define LOGI(...) __android_log_print(ANDROID_LOG_INFO,  TAG, __VA_ARGS__)
-#define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, TAG, __VA_ARGS__)
+#define LOGI(...) HIDEF_LOGI(TAG, __VA_ARGS__)    // log.hpp (0b-3)
+#define LOGE(...) HIDEF_LOGE(TAG, __VA_ARGS__)
 
 // The open sample source, or nullptr if none is open. Only one at a time.
 // Build 17: until build 16 this was librtlsdr's own handle (rtlsdr_dev_t *) and the driver
@@ -446,7 +446,11 @@ static long readCpuNumber(int core, const char *file) {
 
 // The core the calling thread is on right now and that core's clock speed (MHz; -1 = unknown).
 static void whereAmI(int &core, int &mhz) {
+#if defined(__linux__)                                // Linux and Android
     core = sched_getcpu();
+#else                                                 // 0b-3: macOS has no sched_getcpu -
+    core = -1;                                        // "core unknown", which the speed test handles
+#endif
     long khz = core >= 0 ? readCpuNumber(core, "cpufreq/scaling_cur_freq") : -1;
     mhz = khz > 0 ? (int)(khz / 1000) : -1;
 }
@@ -856,6 +860,23 @@ char *hidef_open_usb_fd(int fd) {
     g_src = std::move(opened);
     return dupText(report);
 }
+
+#ifndef __ANDROID__
+// 0b-3 (macOS port): the Mac opens the dongle by its number, the usual librtlsdr way. (Android
+// can't: it gets the dongle from the system as a file descriptor - hidef_open_usb_fd above.)
+// The same report, from the same code (iq::UsbSource::opened).
+char *hidef_open_usb_index(int index) {
+    if (g_src != nullptr) return dupText("librtlsdr: already open");
+    std::string report;
+    std::unique_ptr<iq::Source> opened = iq::UsbSource::openIndex((uint32_t)index, &report);   // nullptr if it failed
+    std::lock_guard<std::mutex> lock(g_srcMutex);
+    g_src = std::move(opened);
+    return dupText(report);
+}
+
+// The dongles librtlsdr can see, one line each (for "hidefradio --list").
+char *hidef_list_dongles(void) { return dupText(iq::UsbSource::listDongles()); }
+#endif
 
 // Kotlin (RadioEngine): external fun openTcpNative(host: String, port: Int): String
 // 1.2: instead of a dongle on the USB port, connect to an rtl_tcp server on the network
