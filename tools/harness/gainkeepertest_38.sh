@@ -8,11 +8,11 @@
 #   cd tools/harness && sh gainkeepertest_38.sh
 set -e
 HERE=$(cd "$(dirname "$0")" && pwd)
-K=app/src/main/java/io/github/derek20la/hidefradio/GainKeeper.kt
+K=app/src/main/java/io/github/derek20la/hidefradio/GainKeeper.kt   # where the app kept it: the old builds, from git history (now: ./GainKeeper.kt)
 mkdir -p "$HERE/build" && cd "$HERE/build"
 git -C "$HERE" show "${OLD:-3149837}:$K" | sed 's/GainKeeper/GainKeeper38/g' > GainKeeper38.kt
 git -C "$HERE" show "${OLD40:-d2656b5}:$K" | sed 's/GainKeeper/GainKeeper40/g' > GainKeeper40.kt
 git -C "$HERE" show "${OLD41:-f3c7914}:$K" | sed 's/GainKeeper/GainKeeper41/g' > GainKeeper41.kt   # build 42: test 26
 git -C "$HERE" show "${OLD42:-4e42c75}:$K" | sed 's/GainKeeper/GainKeeper42/g' > GainKeeper42.kt   # build 43: test 33
-kotlinc "$HERE/../../$K" GainKeeper38.kt GainKeeper40.kt GainKeeper41.kt GainKeeper42.kt "$HERE/gainkeepertest.kt" -include-runtime -d gk.jar 2>&1 | grep -v "^warning" || true
+kotlinc "$HERE/GainKeeper.kt" GainKeeper38.kt GainKeeper40.kt GainKeeper41.kt GainKeeper42.kt "$HERE/gainkeepertest.kt" -include-runtime -d gk.jar 2>&1 | grep -v "^warning" || true
 java -jar gk.jar

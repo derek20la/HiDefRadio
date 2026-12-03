@@ -14,7 +14,8 @@
 - Step 1, the Mac command-line radio, is done (below): build 45, tested with the V4 on the
   MacBook in downtown Los Angeles (2026-12-03, passed; AM HD can't be received there).
 - **Now: step 2** (Derek, 2026-12-03: the gain watchdog into the core first, then SwiftUI;
-  PLAN.md, "How step 2 is done"): 2a-1 done (below), next 2a-2 - the engine runs the watchdog.
+  PLAN.md, "How step 2 is done"): 2a-1 done (below); 2a-2 - the engine runs the watchdog - coded
+  and proven on the Mac (below), its phone test is build 46. Then 2b, the SwiftUI window.
   Still open from the field test: the 1.4.2 release (builds 42 + 43, by merging macos-port into
   main), KIOZ alignment, the AM aligner's slow start, `app/build.gradle.kts` CRLF. It brings the macOS libusb backend into
   `core/CMakeLists.txt`, and the first real test of `hidef_open_usb_index` / `hidef_list_dongles`
@@ -121,6 +122,54 @@
    averages in float instead of Double (caught only once readings were rounded - the reason for
    the rounding), each differed within the first runs.
 3. Not run: regress.sh and the Android build - nothing includes gainkeeper.hpp yet (2a-2).
+
+**2a-2, the engine runs the watchdog (coded 2026-12-03; phone test = build 46):**
+- `engine.h`: `hidef_watch_gain(nowMs, &out)`, once a second, a control call (it sets the gain).
+  The answer, `hidef_gain_watch`: what it did (OFF / RESTARTED / STEADY / CHANGED), from -> to
+  and why (rules / a MER try / the no-sync walk / the AM BER try), the readings it used (for the
+  log line), what the app may remember (freqHz, gain, quality - the storage stays in each app),
+  and the counters MainActivity's "Watchdog" row shows.
+- `engine.cpp`: RadioService.watchGain() moved in, in its order: take the peak (always); the
+  checks (a source, streaming, auto gain, gain >= 0 - else restart); a new tune -> a new keeper
+  from the tuner's gain steps, restarted, reading from the next call (`g_tuneGen`, bumped by
+  `hidef_start_stream`); tick; a new gain with `hidef_set_auto_gain()`; the 20 s "remember" rule
+  (REMEMBER_GAIN_AFTER_MS moved in too). `hidef_restart_gain_watch()` (PLAN.md) wasn't needed:
+  the engine sees every tune itself.
+- The readings are exactly what Kotlin parsed from `hidef_get_signal()` (checked key by key; each
+  is commented in `hidef_watch_gain`):
+  - gain: Kotlin `Math.round(gainDb * 10)` of the text's `g_gainTenths / 10` as "%.1f" - the engine
+    uses `g_gainTenths`; the round trip was run for every gain 0.0-100.0 dB: 0 differ.
+  - merLower / merUpper / fmQuietDb / amSnrDb ("%.1f") and ber ("%.6f"): printed with the same
+    snprintf and read back with `strtof` (= Kotlin's `toFloatOrNull`: the nearest float to the same
+    short decimal). Not finite -> Signal.parse's default, as Kotlin can't parse "nan" / "inf".
+    amSnrDb: -99 while the analog AM is off, as the text prints it.
+  - locked, merCount, berCount: the same decoder-status snapshot (`g_statusMutex`) the text uses.
+  - am, gainSwept, gainNoEffect, demodOn, audioSource == auto, gainQuality (the text's own "while
+    the swept gain is set" rule): the same globals and rules. The peak never went through text.
+- Android: jni.cpp `watchGainNative(nowMs): DoubleArray` (22 values in a fixed order; a double
+  carries every int, float and ms time exactly), named by the new `GainWatch.kt`.
+  RadioService.watchGain() posts the call to the engine thread once a second - not while
+  retuning, one at a time (gainBusy), with the retuneSeq check; `gainWatched()` logs the same
+  "Gain watchdog: ..." line, calls GainMemory.set, and keeps the answer (`gainWatch`) for
+  MainActivity's Watchdog row. `GainKeeper.kt` moved to `tools/harness/` (git mv): the three
+  harness scripts compile it there and still take the old builds' copies from git history.
+- Mac: hidefradio calls it every second, before the status line, and prints a change
+  ("gain watchdog: peak ... -> 33.8 dB (was 29.7) (trying)"). Nothing is remembered on the Mac yet.
+- Small expected differences on Android: after a tune, the first reading comes one second after
+  the call that first sees the stream (before: one second after the last tick during the retune,
+  so it depended on where the one-second tick fell); a retune shorter than a second can no longer
+  slip past the restart; GainMemory is written on the engine thread (it was already read there,
+  in startStream).
+
+**2a-2 proof (on the Mac, 2026-12-03):**
+1. `sh regress.sh check`: IDENTICAL to the baseline. (The harness never calls the watchdog, so
+   this shows nothing else moved.)
+2. `sh gainkeeperdiff.sh 50`, the Kotlin keeper compiled from its new place: IDENTICAL, 50 runs,
+   61,274 ticks.
+3. The Mac build (`cmake --build macos/build`): 0 warnings. `assembleDebug`: BUILD SUCCESSFUL,
+   0 warnings; the APK has `watchGainNative` (native) and `GainWatch` (dex), no `GainKeeper`.
+4. Still to do: the phone test, build 46 (the log's "Gain watchdog: ..." lines and the details'
+   Watchdog row as before), and hidefradio's live watchdog with the V4.
 
 ## Step 1: the Mac command-line radio (done, 2026-12-03; build 45 tested on the MacBook)
 

@@ -31,6 +31,7 @@
 #include "stationid.hpp"        // build 10: whose station is this? (RDS codes, call letters, the audio)
 #include "iqrecord.hpp"         // 1.3 (build 34): IQ recording - the samples, as they come, into a file
 #include "gainscore.hpp"        // build 39: how far the HD sidebands stand out of the noise (the FM auto-gain)
+#include "gainkeeper.hpp"       // macOS port 2a-2: the gain watchdog's rules (was the app's GainKeeper.kt)
 
 // nrsc5.h is a C header without C++ guards, so tell the C++ compiler
 // "these are C functions" (otherwise the linker can't find them).
@@ -209,6 +210,9 @@ static std::atomic<bool> g_gainSwept{false};
 // gain is still good. g_gainSweptTenths = the gain it belongs to (the watchdog may move on).
 static std::atomic<int> g_gainQuality{-1};
 static std::atomic<int> g_gainSweptTenths{-1};
+// macOS port 2a-2: counts the tunes (hidef_start_stream), so the gain watchdog (hidef_watch_gain)
+// sees every new station - even one tuned entirely between two of its once-a-second calls.
+static std::atomic<int> g_tuneGen{0};
 
 // M10b: milliseconds since the current tune started.
 static long long msSinceTune() {
@@ -2329,6 +2333,7 @@ char *hidef_start_stream(int freqHz, int gainTenthsDb, int hintTenthsDb, int hin
     // 9d: the stopwatch for "time to sync" / "time to audio" starts here,
     // so it includes auto-gain (the listener waits for that too).
     g_tuneTicks = (long long)Clock::now().time_since_epoch().count();
+    g_tuneGen++;                            // 2a-2: a new tune - the gain watchdog starts over
 
     int r = g_src->setSampleRate(SAMPLE_RATE);
     if (r < 0) {
@@ -3029,8 +3034,9 @@ int hidef_set_gain(int gainTenthsDb) {
 }
 
 // ======================= Milestone 10c: gain watchdog =======================
-// The watchdog itself is Kotlin (GainKeeper.kt, driven by RadioService once
-// a second). These are its hands and eyes.
+// Its hands and eyes (the next three), and since step 2a-2 of the macOS port the
+// watchdog itself: hidef_watch_gain(), after them, with the rules in gainkeeper.hpp.
+// (Until then the watchdog was Kotlin: GainKeeper.kt, driven by RadioService once a second.)
 
 // Kotlin (RadioEngine): external fun takePeakMaxNative(): Float
 // The loudest block's peak (dBFS) since the last call, then starts over.
@@ -3068,6 +3074,178 @@ int hidef_set_auto_gain(int gainTenthsDb) {
     g_peakMax = -99.0f;                                 // measure the new gain from scratch
     LOGI("Gain watchdog: %.1f -> %.1f dB", before / 10.0f, actual / 10.0f);
     return actual;
+}
+
+// ---- macOS port, step 2a-2: the watchdog runs in the engine ----
+//
+// Until build 46 this was RadioService.watchGain() in Kotlin, once a second on the app's main
+// thread: take the peak; the checks (auto gain, streaming); read the signal details (this file's
+// hidef_get_signal() text, parsed by Signal.parse); GainKeeper.tick(); a new gain set on the
+// engine thread with hidef_set_auto_gain(); and "remember this gain" once it had held a while.
+// hidef_watch_gain() does the same, in the same order, with the readings taken straight from the
+// engine - each one EXACTLY the value Kotlin parsed from the text (key by key below) - so the
+// port's proof (tools/harness/gainkeeperdiff.sh: the same readings in -> the same answers out)
+// carries over to the running app. The remembering itself stays in each app (Android's
+// GainMemory): the answer only says what may be remembered.
+// Control thread only: it sets the gain, and nobody else touches the keeper.
+
+// The watchdog: a new one for each tune, from the tuner's gain steps, restarted at the first call
+// that sees the tune. (The app built one per session and called restart() on each tune - the
+// same thing: restart() resets everything a fresh one has; see gainkeeper.hpp.) nullptr until
+// the first tune is watched.
+static std::unique_ptr<gainkeeper::GainKeeper> g_keeper;
+static int g_keeperTune = -1;                // the tune (g_tuneGen) g_keeper was made for
+
+// RadioService's REMEMBER_GAIN_AFTER_MS: the gain unchanged this long on a station that
+// decodes -> the app may remember it for the next tune.
+static constexpr int64_t REMEMBER_GAIN_AFTER_MS = 20000;
+
+// A number as the app's Signal.parse() got it. hidef_get_signal() prints it with "%.1f" (MER,
+// FM quieting, the AM S-meter) or "%.6f" (BER), and Kotlin reads that text with toFloatOrNull().
+// The same snprintf of the same value writes the same text here, and strtof() reads it into the
+// same float Kotlin does: both give the float nearest to the decimal (and these decimals are far
+// too short to land on a halfway point, where reading via a double could differ). Not finite:
+// printf writes "nan" / "inf", which Kotlin doesn't take for a number -> Signal.parse's default
+// for that key (orElse).
+static float shownAs1(double v, float orElse) {
+    if (!std::isfinite(v)) return orElse;
+    char b[64];
+    snprintf(b, sizeof b, "%.1f", v);
+    return std::strtof(b, nullptr);
+}
+static float shownAs6(double v, float orElse) {
+    if (!std::isfinite(v)) return orElse;
+    char b[64];
+    snprintf(b, sizeof b, "%.6f", v);
+    return std::strtof(b, nullptr);
+}
+
+// The watchdog's state for the details screen (MainActivity's "Watchdog" row read these from
+// the Kotlin keeper). Nothing yet = the defaults hidef_watch_gain() set.
+static void keeperState(hidef_gain_watch *w) {
+    if (!g_keeper) return;
+    w->downs = g_keeper->downs();
+    w->ups = g_keeper->ups();
+    w->lastFromTenths = g_keeper->lastFrom();
+    w->lastToTenths = g_keeper->lastTo();
+    w->lastAtMs = g_keeper->lastAtMs();
+    w->tries = g_keeper->tries();
+    w->kept = g_keeper->kept();
+    w->tryingToTenths = g_keeper->tryingTo();
+    w->walking = g_keeper->walking();
+    w->berTrying = g_keeper->berTrying();
+}
+
+bool hidef_watch_gain(int64_t nowMs, hidef_gain_watch *out) {
+    hidef_gain_watch w{};                    // all 0 / false, then the "none"s:
+    w.action = HIDEF_WATCH_OFF;
+    w.fromTenths = w.toTenths = -1;
+    w.why = HIDEF_WHY_RULES;
+    w.ber = -1.0f;
+    w.freqHz = w.rememberTenths = w.rememberQuality = -1;
+    w.lastFromTenths = w.lastToTenths = w.tryingToTenths = -1;
+
+    // Always take the peak, so each reading = 1 second (RadioService did it first thing too).
+    w.peakDbfs = hidef_take_peak_max();
+
+    // The checks. Kotlin: retuning || !s.gainAuto || s.gainDb < 0 || !isStreaming -> restart.
+    // "retuning" needs no check of its own here: a tune runs on this same control thread, so it
+    // is never under way during this call - and the next check sees that one happened.
+    // gain = Kotlin's Math.round(s.gainDb * 10): the text prints g_gainTenths / 10 as "%.1f", and
+    // that comes back as the same tenths for every gain from 0.0 to 100.0 dB (checked, 2a-2).
+    const int gain = g_gainTenths.load();
+    if (g_src == nullptr || !g_streaming.load() || !g_gainAuto.load() || gain < 0) {
+        if (g_keeper) g_keeper->restart(nowMs);   // a gain set by hand, stopping...: start over
+        keeperState(&w);
+        *out = w;
+        return false;
+    }
+    // A new tune since the last call: a new watchdog, started now. It reads from the next call on
+    // (as in the app, where the restart came from a call during the retune, the reading after it).
+    if (!g_keeper || g_keeperTune != g_tuneGen.load()) {
+        g_keeper.reset(new gainkeeper::GainKeeper(g_src->gainSteps()));
+        g_keeperTune = g_tuneGen.load();
+        g_keeper->restart(nowMs);
+        w.action = HIDEF_WATCH_RESTARTED;
+        keeperState(&w);
+        *out = w;
+        return false;
+    }
+
+    // ---- the readings: Signal.parse(hidef_get_signal()) as RadioService handed it to tick() ----
+    // The same snapshot of the decoder status hidef_get_signal() takes.
+    DecoderStatus st;
+    {
+        std::lock_guard<std::mutex> lock(g_statusMutex);
+        st = g_status;
+    }
+    const bool am = g_mode == NRSC5_MODE_AM;                    // "am=%d"            -> s.am
+    const bool noEffect = g_gainNoEffect.load();                // "gainNoEffect=%d"  -> s.gainNoEffect
+    // "gainQuality=%d" -> s.gainQuality (the text's own rule: the tune's HD figure while its gain is set)
+    const int quality = gain == g_gainSweptTenths.load() ? g_gainQuality.load() : -1;
+    const bool demodOn = demodWanted();                         // "demodOn=%d"       -> s.demodOn
+    const bool sourceAuto = g_audioSource.load() == SOURCE_AUTO;   // "audioSource=auto" -> s.auto
+    const float merLower = shownAs1(st.merLower, 0.0f);         // "merLower=%.1f"    -> s.merLower (default 0)
+    const float merUpper = shownAs1(st.merUpper, 0.0f);         // "merUpper=%.1f"    -> s.merUpper
+    const float ber = shownAs6(st.berCount > 0 ? st.ber : -1.0f, -1.0f);   // "ber=%.6f" -> s.ber
+    const float quietDb = shownAs1(g_fmQuietDb.load(), -99.0f); // "fmQuietDb=%.1f"   -> s.fmQuietDb (default -99)
+    // "amSnrDb=%.1f" -> s.amSnrDb: the text prints -99.0 while the analog AM is off (its amOn)
+    const float amSnrDb = am && demodOn ? shownAs1(g_amSnrDb.load(), -99.0f) : -99.0f;
+    w.merLower = merLower;
+    w.merUpper = merUpper;
+    w.ber = ber;
+
+    // RadioService's tick(), argument by argument (and its comments, in short):
+    const int newGain = g_keeper->tick(nowMs, gain, w.peakDbfs,
+        st.synced,                          // "locked=%d" -> s.locked (the raw sync state)
+        st.merCount,                        // "merCount=%d" -> s.merCount
+        merLower, merUpper,
+        g_gainSwept.load(),                 // "gainSwept=%d" -> s.gainSwept
+        !am,                                // fm: build 41, the FM-only rules ...
+        !(demodOn && !sourceAuto),          // hdDecoding: ... and rule 4 ("no sync -> lower") only
+                                            //   while the HD decoder runs (not "Analog only") ...
+        quietDb,                            // ... checked against the analog's quieting
+        am,                                 // build 42: the AM rules
+        // build 43, AM: the BER try (counter + latest reading), and rule 4's walk for a tune whose
+        // gain the search chose by its HD figure, checked against the AM carrier-to-noise. None of
+        // it where the gain does nothing (rtl_tcp on AM, build 32: "gainNoEffect").
+        am && !noEffect ? st.berCount : -1, // "berCount=%d" -> s.berCount
+        ber,
+        am && !noEffect && quality >= 0,    // amByHd
+        am ? amSnrDb : -99.0f);
+
+    if (newGain != gainkeeper::NO_CHANGE) {
+        // Why, in the app's old order: the walk, the BER try, a MER try ("trying": the keeper
+        // decides after ~5 s), else the rules.
+        w.why = g_keeper->walking() ? HIDEF_WHY_WALKING
+              : g_keeper->berTrying() ? HIDEF_WHY_BER
+              : g_keeper->tryingTo() >= 0 ? HIDEF_WHY_TRYING : HIDEF_WHY_RULES;
+        w.action = HIDEF_WATCH_CHANGED;
+        w.fromTenths = gain;
+        w.toTenths = newGain;
+        hidef_set_auto_gain(newGain);        // live, no gap (it also starts the next peak afresh)
+        keeperState(&w);
+        *out = w;
+        return true;
+    }
+    w.action = HIDEF_WATCH_STEADY;
+    // Happy for a while on a station that decodes -> the app may remember this gain for next time.
+    // Build 39, FM: only a gain that was TESTED - chosen by the tune's quality sweep or by a MER
+    // try that was kept (gainTrusted) - not one the peak rules moved to. (A gain the watchdog
+    // climbed to "because it was quiet" is how 103.5 KOST got a remembered gain that killed its
+    // HD, tune after tune.) AM: as before (build 42: the AM search doesn't use it - it measures on
+    // every tune - but it does no harm either).
+    if (st.synced && (am || g_keeper->gainTrusted()) && g_keeper->stableForMs(nowMs) >= REMEMBER_GAIN_AFTER_MS) {
+        w.remember = true;
+        w.freqHz = g_tunedHz.load();
+        w.rememberTenths = gain;
+        // Build 39a, FM: with the sweep's HD figure for this gain, or 0 = "tested" if a MER try
+        // moved it since - a tested gain needs no search next time (doAutoGainFm).
+        w.rememberQuality = am ? -1 : std::max(quality, 0);
+    }
+    keeperState(&w);
+    *out = w;
+    return false;
 }
 
 // ======================= Milestone 9d step 3: pictures =======================

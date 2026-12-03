@@ -111,7 +111,16 @@ object RadioEngine {
      */
     external fun setGainNative(gainTenthsDb: Int): Int
 
-    // ---- Milestone 10c: gain watchdog (see GainKeeper) ----
+    // ---- Milestone 10c: gain watchdog (in the engine since build 46: watchGainNative) ----
+
+    /**
+     * macOS port 2a-2: the gain watchdog itself - hidef_watch_gain() (core/include/hidef/engine.h;
+     * the rules: core/src/gainkeeper.hpp, the C++ port of the old GainKeeper.kt). Once a second
+     * while the radio is on: takes the peak, checks, reads the signal and sets a new AUTO gain
+     * itself (live, no gap). Engine thread only. nowMs = SystemClock.elapsedRealtime().
+     * The answer as GainWatch reads it (jni.cpp: the order).
+     */
+    external fun watchGainNative(nowMs: Long): DoubleArray
 
     /** The loudest peak (dBFS) since the last call, then starts over. -99 = no samples. */
     external fun takePeakMaxNative(): Float

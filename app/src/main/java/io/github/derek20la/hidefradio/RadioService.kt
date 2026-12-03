@@ -83,6 +83,9 @@ import java.util.concurrent.atomic.AtomicInteger
  * Build 39: on FM the tune's auto-gain picks the gain by the HD sidebands themselves (the
  * "quality sweep", engine.cpp); the watchdog doesn't climb above that gain on the peak
  * alone, and only a tested gain is remembered (GainKeeper.gainTrusted).
+ * Build 46 (macOS port 2a-2): the watchdog runs in the engine (hidef_watch_gain; its rules are
+ * core/src/gainkeeper.hpp, the C++ port of GainKeeper.kt), so the Mac app shares it; this
+ * service still calls it once a second, logs its changes and keeps GainMemory.
  */
 class RadioService : Service() {
 
@@ -180,10 +183,13 @@ class RadioService : Service() {
     private var pendingIndex = -1          // index in the preset list, -1 = not a preset
 
     // ---- Milestone 10c: gain watchdog ----
-    /** Watches the AUTO gain (null while the radio is off). Main thread only. */
-    var gainKeeper: GainKeeper? = null
+    /**
+     * Build 46: the engine's watchdog's last answer - its state for MainActivity's "Watchdog" row
+     * (null while the radio is off, and until the first answer). Written on the engine thread.
+     */
+    @Volatile var gainWatch: GainWatch? = null
         private set
-    // True while a watchdog gain change waits for / runs on the engine thread.
+    // True while the watchdog's once-a-second call waits for / runs on the engine thread.
     @Volatile private var gainBusy = false
 
     // ------------------------------------------------------------------ lifecycle
@@ -364,7 +370,7 @@ class RadioService : Service() {
 
     /** What startRadio() and startRadioTcp() do once the source is open. */
     private fun startPlaying() {
-        gainKeeper = GainKeeper(RadioEngine.getGainStepsNative())   // M10c
+        gainWatch = null                // M10c (build 46: the engine makes its watchdog per tune)
 
         freqHz = loadFrequency(this)    // the station from last time
         val program = loadProgram(this) // 9e: ...and the program from last time (e.g. HD2)
@@ -668,61 +674,55 @@ class RadioService : Service() {
     }
 
     /**
-     * M10c: hands the last second's loudest peak to the GainKeeper; if it
-     * wants another gain, sets it on the engine thread (live, no gap).
-     * Only for the AUTO gain - a gain you set by hand is left alone.
+     * M10c: the gain watchdog keeps adjusting the AUTO gain while you listen (a gain you set by
+     * hand is left alone). Build 46 (macOS port 2a-2): the watchdog itself is in the engine -
+     * hidef_watch_gain() in engine.cpp, which does what this function did until then, in the same
+     * order: take the last second's peak, the checks (auto gain, streaming; a new tune = start
+     * over), the tick with the signal readings - exactly the values Signal.parse() gave this
+     * function - and a new gain set live, no gap. The rules: core/src/gainkeeper.hpp, the C++ port
+     * of GainKeeper.kt (proven decision for decision: tools/harness/gainkeeperdiff.sh).
+     *
+     * It sets the gain, so it is a control call: it runs on the engine thread, and this
+     * once-a-second tick (main thread) only posts it there -
+     *  - not while retuning: the engine thread is busy with the tune, and the engine notices
+     *    the new tune itself (before: GainKeeper.restart() on every tick of the retune);
+     *  - not while the last one still waits or runs (gainBusy - before: while a gain change
+     *    waited), so they never pile up behind a slow moment.
+     * The answer: gainWatched().
      */
     private fun watchGain() {
-        val peak = RadioEngine.takePeakMaxNative()    // always take it, so each reading = 1 second
-        val keeper = gainKeeper ?: return
-        if (gainBusy) return                           // the last change hasn't happened yet
-        val now = SystemClock.elapsedRealtime()
-        val s = signal()                               // (Signal.NONE while retuning)
-        if (retuning || !s.gainAuto || s.gainDb < 0 || !RadioEngine.isStreamingNative()) {
-            keeper.restart(now)                        // new station / manual gain: start over
-            return
+        if (retuning || gainBusy) return
+        gainBusy = true
+        val seq = retuneSeq.get()
+        engine.execute {
+            // Skip it if a retune (or Stop) came in meanwhile - the next call watches the new station.
+            if (seq == retuneSeq.get()) gainWatched(GainWatch(RadioEngine.watchGainNative(SystemClock.elapsedRealtime())))
+            gainBusy = false
         }
-        val gain = Math.round(s.gainDb * 10)
-        val newGain = keeper.tick(now, gain, peak, s.locked, s.merCount, s.merLower, s.merUpper, s.gainSwept,
-                                  fm = !s.am,          // build 41: the FM-only rules (GainKeeper's top) ...
-                                  // ... and rule 4 ("no sync -> lower"): only while the HD decoder runs
-                                  // (Auto or Digital only; Analog only = the analog demodulator alone),
-                                  // checked against the analog's quieting (-99 = not measured)
-                                  hdDecoding = !(s.demodOn && !s.auto), quietDb = s.fmQuietDb,
-                                  am = s.am,           // build 42: the AM rules (a real clip only; never above the tune's gain)
-                                  // build 43, AM: the BER try (BER readings: counter + latest), and rule 4's
-                                  // walk for a tune whose gain the search chose by its HD figure, checked
-                                  // against the analog AM's carrier-to-noise. FM: none of it - nor where the
-                                  // gain does nothing (an rtl_tcp server on AM, build 32): nothing to try there.
-                                  berCount = if (s.am && !s.gainNoEffect) s.berCount else -1, ber = s.ber,
-                                  amByHd = s.am && !s.gainNoEffect && s.gainQuality >= 0,
-                                  amSnrDb = if (s.am) s.amSnrDb else -99f)
-        if (newGain != GainKeeper.NO_CHANGE) {
-            // (M10c step 2: "trying" = a MER try starts; the keeper decides after ~5 s.)
+    }
+
+    /**
+     * Build 46, on the engine thread: what the watchdog did this second (GainWatch). Logs a change
+     * (the same "Gain watchdog: ..." line as before; the readings are the engine's own), remembers a
+     * gain that has worked a while, and keeps the answer for the details' "Watchdog" row.
+     */
+    private fun gainWatched(w: GainWatch) {
+        gainWatch = w
+        if (w.action == GainWatch.CHANGED) {
+            // (M10c step 2: "trying" = a MER try starts; the watchdog decides after ~5 s.)
             Log.i(TAG, "Gain watchdog: peak %.1f dBFS, MER %.1f / %.1f, BER %.2f %% -> %.1f dB%s".format(Locale.US,
-                peak, s.merLower, s.merUpper, s.ber * 100, newGain / 10.0,
-                if (keeper.walking) " (no HD sync: walking down)" else if (keeper.berTrying) " (high BER: trying lower)"   // build 43
-                else if (keeper.tryingTo >= 0) " (trying)" else ""))
-            gainBusy = true
-            val seq = retuneSeq.get()
-            engine.execute {
-                // Skip it if a retune (or Stop) came in meanwhile - that's a new station.
-                if (seq == retuneSeq.get()) RadioEngine.setAutoGainNative(newGain)
-                gainBusy = false
-            }
-            return
+                w.peakDbfs, w.merLower, w.merUpper, w.ber * 100, w.toTenths / 10.0,
+                when (w.why) {
+                    GainWatch.WHY_WALKING -> " (no HD sync: walking down)"
+                    GainWatch.WHY_BER -> " (high BER: trying lower)"                   // build 43
+                    GainWatch.WHY_TRYING -> " (trying)"
+                    else -> ""
+                }))
         }
-        // Happy for a while on a station that decodes -> remember this gain for next time.
-        // Build 39, FM: only a gain that was TESTED - chosen by the tune's quality sweep or by a
-        // MER try that was kept (keeper.gainTrusted) - not one the peak rules moved to. (A gain
-        // the watchdog climbed to "because it was quiet" is how 103.5 KOST got a remembered gain
-        // that killed its HD, tune after tune.) AM: as before (build 42: the AM search doesn't use it -
-        // it measures on every tune - but it does no harm either).
-        if (s.locked && (s.am || keeper.gainTrusted) && keeper.stableForMs(now) >= REMEMBER_GAIN_AFTER_MS) {
-            // Build 39a, FM: with the sweep's HD figure for this gain, or 0 = "tested" if a MER try
-            // moved it since - a tested gain needs no search next time (doAutoGainFm in engine.cpp).
-            GainMemory.set(this, freqHz, gain, if (s.am) -1 else maxOf(s.gainQuality, 0))   // only writes if it's different
-        }
+        // Happy for a while on a station that decodes -> remember this gain for next time. The
+        // engine decides when (build 39, FM: only a TESTED gain - see hidef_watch_gain); this app
+        // keeps it. Build 39a, FM: with the sweep's HD figure for this gain, or 0 = "tested".
+        if (w.remember) GainMemory.set(this, w.freqHz, w.rememberTenths, w.rememberQuality)   // only writes if it's different
     }
 
     // ------------------------------------------------------------------ alignment (11c)
@@ -840,7 +840,7 @@ class RadioService : Service() {
         handler.removeCallbacks(notificationUpdater)
         handler.removeCallbacks(gainWatcher)    // M10c
         handler.removeCallbacks(alignWatcher)   // 11c
-        gainKeeper = null
+        gainWatch = null                        // (build 46: the engine's watchdog stops with the stream)
         handler.removeCallbacks(wantedChecker)  // 9e
         wantedProgram = -1
         clearPendingSkip()                      // M10a
@@ -1583,7 +1583,7 @@ class RadioService : Service() {
         private const val PICTURE_NONE = "none"           // M12 step 2: nowPlaying() wants no picture
         private const val GAIN_TICK_MS = 1_000L           // M10c: gain watchdog, once a second
         private const val ALIGN_TICK_MS = 2_000L          // 11c: ask the aligner every 2 s
-        private const val REMEMBER_GAIN_AFTER_MS = 20_000L   // M10c: gain unchanged this long -> remember it
+        // (M10c's REMEMBER_GAIN_AFTER_MS, 20 s: in engine.cpp since build 46, with the watchdog)
         private const val USB_WAIT_MS = 30_000L           // build 35: wait this long for "allow the dongle"
         private const val USB_WAIT_STEP_MS = 1_000L
 

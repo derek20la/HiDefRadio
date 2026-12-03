@@ -10,8 +10,9 @@
 //
 // The rules every shell follows (they are the ones the Android app has always followed):
 //   - One radio per process: plain functions, no handle - the engine's state is global.
-//   - The control calls (open, start, stop, the set_* calls) and hidef_measure_alignment()
-//     (every 2 s while streaming) come from ONE thread, Android's "engine thread". Audio is
+//   - The control calls (open, start, stop, the set_* calls), hidef_measure_alignment()
+//     (every 2 s while streaming) and hidef_watch_gain() (every second while the radio is on;
+//     it may set the gain) come from ONE thread, Android's "engine thread". Audio is
 //     pulled with hidef_read_audio() on a thread of its own. The readings (get_*, is_*) are
 //     polled about once a second and may come from any thread.
 //   - Text comes back as a UTF-8 C string the engine allocated (malloc); the caller frees it
@@ -141,6 +142,69 @@ float hidef_take_peak_max(void);
 // The tuner's gain steps (tenths of a dB, low to high), allocated: *count = how many. NULL
 // (and 0) if no source is open. Free with hidef_free().
 int *hidef_get_gain_steps(int *count);
+
+// ---- the gain watchdog (macOS port, step 2a-2) ----------------------------------------------
+//
+// While you listen, the watchdog keeps adjusting the AUTO gain: down when the dongle overloads,
+// up when it is quiet, and by trying the neighbouring gains' MER (FM) or BER (AM) - the rules
+// are in core/src/gainkeeper.hpp, a line-by-line port of the app's old GainKeeper.kt (proven
+// decision for decision: tools/harness/gainkeeperdiff.sh). A gain you set by hand is left alone.
+// Until step 2a-2 the app ran it (RadioService.watchGain()); now the engine does, so the Mac app
+// gets the same watchdog without writing it twice.
+//
+// Call hidef_watch_gain() once a second while the radio is on, from the control thread (it sets
+// the gain itself). nowMs = any steady millisecond clock (Android: SystemClock.elapsedRealtime());
+// the same clock every time - the answer's lastAtMs is on it too.
+
+// What one call did (hidef_gain_watch.action).
+enum {
+    HIDEF_WATCH_OFF = 0,        // not watching: a gain set by hand, the tuner's AGC, not streaming
+                                // (the watchdog starts over - as on a new station)
+    HIDEF_WATCH_RESTARTED = 1,  // a new tune since the last call: started over, watching from the
+                                // next call on (the first reading would be part old station)
+    HIDEF_WATCH_STEADY = 2,     // watched: the gain stays
+    HIDEF_WATCH_CHANGED = 3     // the gain was changed: fromTenths -> toTenths (it is already set)
+};
+// Why it changed (hidef_gain_watch.why) - the same order of checks as the app's old log line.
+enum {
+    HIDEF_WHY_RULES = 0,        // the peak rules (overload / quiet), or a try that ended
+    HIDEF_WHY_TRYING = 1,       // a MER try starts: a neighbouring gain for ~5 s, kept if better
+    HIDEF_WHY_WALKING = 2,      // no HD sync since the tune: walking down a step at a time (rule 4)
+    HIDEF_WHY_BER = 3           // AM, high BER: trying lower (rule 3 on AM)
+};
+
+// The answer. Gains in tenths of a dB; -1 = none.
+typedef struct hidef_gain_watch {
+    int action;                 // HIDEF_WATCH_...
+    // ---- action CHANGED: what changed and why (the app's log line) ----
+    int fromTenths, toTenths;
+    int why;                    // HIDEF_WHY_...
+    // ---- the readings this call used (STEADY / CHANGED; peakDbfs always) ----
+    // Exactly the values the app used to parse from hidef_get_signal()'s text: MER and BER
+    // rounded as that text prints them.
+    float peakDbfs;             // the loudest peak of the last second (-99 = no samples)
+    float merLower, merUpper;   // dB (FM; 0 = none yet)
+    float ber;                  // 0..1 (-1 = none yet)
+    // ---- what the app may remember (its own storage: Android's GainMemory) ----
+    // remember = this gain has worked a while on freqHz (HD in sync, and on FM a TESTED gain):
+    // remember rememberTenths for freqHz, with rememberQuality (FM: the tune's HD figure for that
+    // gain, 0 = "tested"; AM: -1). Comes again every second while it holds: store only changes.
+    bool remember;
+    int freqHz;
+    int rememberTenths;
+    int rememberQuality;
+    // ---- the watchdog's state, for the details' "Watchdog" row (on this station) ----
+    int downs, ups;             // changes that stayed, down / up
+    int lastFromTenths, lastToTenths;   // the last change that stayed (-1 = none) ...
+    int64_t lastAtMs;           // ... and when (on nowMs's clock)
+    int tries, kept;            // MER tries (FM) / BER tries (AM), and how many were kept
+    int tryingToTenths;         // a try runs now: the gain being tried (-1 = no try)
+    bool walking;               // that try is rule 4's walk down (no HD sync)
+    bool berTrying;             // that try is the AM BER try
+} hidef_gain_watch;
+
+// The watchdog, once a second (see above). Fills *out; returns true if the gain was changed.
+bool hidef_watch_gain(int64_t nowMs, hidef_gain_watch *out);
 
 // ---- pictures -------------------------------------------------------------------------------
 

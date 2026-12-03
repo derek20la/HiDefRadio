@@ -1484,23 +1484,26 @@ class MainActivity : AppCompatActivity() {
      * the sync a tune's HD gain didn't get (GainKeeper.kt, rule 4).
      * Build 43, AM: "high BER - trying 28.0 dB…" while the BER try runs, and "BER tries 1, kept 1"
      * (AM sends no MER; the BER try uses the same counters - GainKeeper.kt, rule 3 on AM).
+     * Build 46: the watchdog is in the engine (macOS port 2a-2); its state comes with its last
+     * answer (RadioService.gainWatch, GainWatch.kt) instead of from the Kotlin keeper - the same
+     * numbers, the same row.
      */
     private fun watchdogRow(s: Signal): List<Pair<String, String>> {
-        val keeper = RadioService.instance?.gainKeeper ?: return emptyList()
+        val w = RadioService.instance?.gainWatch ?: return emptyList()
         if (!s.gainAuto || s.gainDb < 0) return emptyList()
-        val changes = if (keeper.lastTo < 0) "no changes" else {
-            val arrow = if (keeper.lastTo < keeper.lastFrom) "↓" else "↑"
-            val ago = (SystemClock.elapsedRealtime() - keeper.lastAtMs) / 1000
+        val changes = if (w.lastToTenths < 0) "no changes" else {
+            val arrow = if (w.lastToTenths < w.lastFromTenths) "↓" else "↑"
+            val ago = (SystemClock.elapsedRealtime() - w.lastAtMs) / 1000
             val agoText = if (ago < 120) "$ago s ago" else "${ago / 60} min ago"
             String.format(Locale.US, "↓%d ↑%d · last %s %.1f → %.1f dB, %s",
-                keeper.downs, keeper.ups, arrow, keeper.lastFrom / 10.0, keeper.lastTo / 10.0, agoText)
+                w.downs, w.ups, arrow, w.lastFromTenths / 10.0, w.lastToTenths / 10.0, agoText)
         }
         val tries = when {
-            keeper.walking -> String.format(Locale.US, "no HD sync - trying %.1f dB…", keeper.tryingTo / 10.0)   // build 41
-            keeper.berTrying -> String.format(Locale.US, "high BER - trying %.1f dB…", keeper.tryingTo / 10.0)   // build 43
-            keeper.tryingTo >= 0 -> String.format(Locale.US, "trying %.1f dB…", keeper.tryingTo / 10.0)
-            s.am -> "BER tries ${keeper.tries}, kept ${keeper.kept}"                                               // build 43
-            else -> "MER tries ${keeper.tries}, kept ${keeper.kept}"
+            w.walking -> String.format(Locale.US, "no HD sync - trying %.1f dB…", w.tryingToTenths / 10.0)   // build 41
+            w.berTrying -> String.format(Locale.US, "high BER - trying %.1f dB…", w.tryingToTenths / 10.0)   // build 43
+            w.tryingToTenths >= 0 -> String.format(Locale.US, "trying %.1f dB…", w.tryingToTenths / 10.0)
+            s.am -> "BER tries ${w.tries}, kept ${w.kept}"                                                     // build 43
+            else -> "MER tries ${w.tries}, kept ${w.kept}"
         }
         return listOf("Watchdog" to "$changes\n$tries")
     }

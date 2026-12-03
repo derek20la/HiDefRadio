@@ -16,12 +16,12 @@
 #         from the search's 33.8 dB, chosen by the HD figure, 5 minutes, only the recorded gains;
 #         build 42's GainKeeper beside it
 HERE=$(cd "$(dirname "$0")" && pwd)
-K=app/src/main/java/io/github/derek20la/hidefradio/GainKeeper.kt
+K=app/src/main/java/io/github/derek20la/hidefradio/GainKeeper.kt   # where the app kept it: the old builds, from git history (now: ./GainKeeper.kt)
 W=$(mktemp -d)
 git -C "$HERE" show "${OLD40:-d2656b5}:$K" | sed 's/GainKeeper/GainKeeper40/g' > "$W/GainKeeper40.kt"
 [ -n "$OLD41A" ] && sed 's/GainKeeper/GainKeeper41a/g' "$OLD41A" > "$W/GainKeeper41a.kt"
 # build 43: build 42's GainKeeper too (4e42c75), for AM before / after ("am" - see gainkeeperreplay.kt)
 [ -n "$AM42" ] && git -C "$HERE" show "${OLD42:-4e42c75}:$K" | sed 's/GainKeeper/GainKeeper42/g' > "$W/GainKeeper42.kt"
-kotlinc "$HERE/../../$K" "$W"/GainKeeper4*.kt "$HERE/gainkeeperreplay.kt" -include-runtime -d "$W/replay.jar" 2>/dev/null
+kotlinc "$HERE/GainKeeper.kt" "$W"/GainKeeper4*.kt "$HERE/gainkeeperreplay.kt" -include-runtime -d "$W/replay.jar" 2>/dev/null
 java -cp "$W/replay.jar" io.github.derek20la.hidefradio.GainkeeperreplayKt "$@"
 rm -rf "$W"
