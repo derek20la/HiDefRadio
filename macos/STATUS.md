@@ -10,7 +10,8 @@
   blend hold + AM gain BER try + the short-delay FM fix - both 1.4.2, committed on this branch from
   the Lenovo, 2026-11-28 / 12-01; see `claude/Build_42_AM_autogain.md` and `claude/Build_43_*.md`
   in the claude.ai project.)
-- **Next: step 1, the Mac command-line radio** (PLAN.md). It brings the macOS libusb backend into
+- The version step is done too (below, 2026-12-03): `version.properties` + `tools/bump.sh`.
+- **Next: step 1, the Mac command-line radio** (PLAN.md, "How step 1 is done"). It brings the macOS libusb backend into
   `core/CMakeLists.txt`, and the first real test of `hidef_open_usb_index` / `hidef_list_dongles`
   with the V4.
 - **Regress baseline for build 43 (done on the Mac, 2026-12-02).** Harness rebuilt at 890d994.
@@ -92,6 +93,30 @@
      phone test.
   4. Then 0b, proven identical against step 2's baseline; its phone build carries the
      counter fix too (one phone test for both).
+
+## The version step (done, 2026-12-03; the numbers stay 1.4.2 / build 44)
+
+**What changed:**
+- `version.properties` at the top of the repo: `VERSION=1.4.2`, `BUILD=44`, what the numbers
+  mean, and the per-build history notes (until now the comment on versionName).
+- `app/build.gradle.kts` reads it through Gradle's `providers.fileContents` (so a change is
+  never missed by the configuration cache); edited byte-exactly, its CRLF kept.
+- `hidef_version()` in engine.h: "1.4.2 (build 44)", a constant. The numbers reach the engine
+  through a generated `hidef_version.h`: `core/CMakeLists.txt` makes it (and re-runs when
+  version.properties changes); the harness's `build.sh` and `objcheck.sh` make their own next to
+  the engine copy - a header, not -D flags, so a bump changes no compile command.
+- `tools/bump.sh [-n]`: `git fetch`, then the highest build number of this checkout, `main`,
+  `macos-port` and their `origin/` copies (Gradle's real `versionCode = N` line where a branch
+  has no version.properties yet), + 1, into version.properties. `-n` only says it.
+
+**Proof:**
+1. The APK (aapt2): versionCode 44, 1.4.2-dev - as before. Installed over build 44 on the phone
+   (`adb install -r`); Derek: Settings > About still shows 1.4.2-dev (build 44).
+2. The library contains "1.4.2 (build 44)" (`hidef_version()`).
+3. Android compile commands: the same 845; only `engine.cpp` gained `-I .../core/generated`.
+4. `regress.sh check`: IDENTICAL (the recorded flags included).
+5. `bump.sh -n`: this checkout 44, main / origin/main 41, macos-port / origin/macos-port 44 ->
+   next 45; nothing written.
 
 ## Step 0b: the C API (done, 2026-12-03; phone test passed, build 44)
 
@@ -255,7 +280,8 @@ ngsoftfm from GitHub). Their paths were updated but not tested.
   deleted. rtl-sdr's own CMakeLists needs `Version.cmake`, so 0b must restore both.
 
 **Build number:** from now on, every step tested on the phone gets the next build number
-(`versionCode` in `app/build.gradle.kts`), so test installs can be told apart. 42 = the AM auto-gain,
+(since the version step: `BUILD` in `version.properties`, raised with `tools/bump.sh`), so test
+installs can be told apart. 42 = the AM auto-gain,
 43 = the AM blend hold / BER try, both 1.4.2. Since 2026-12-02 (PLAN "Version numbers") numbers are
 taken in the order builds go onto a device, not reserved per step: 0b got 44 (2026-12-03).
 A release from `main` in the meantime must skip past the branch's numbers.

@@ -254,6 +254,55 @@ hidefradio 1260k                  # AM (the V4's upconverter is handled by the d
   4. An analog-only station and an AM station play.
   5. Ctrl-C exits cleanly and the dongle opens again straight away.
 
+### How step 1 is done (planned 2026-12-03)
+
+**Found first:**
+- libusb 1.0.30 has the macOS backend: `os/darwin_usb.c`, plus the same `events_posix.c` and
+  `threads_posix.c` Android uses, and its own macOS config, `Xcode/config.h`.
+- Homebrew's CMake 4.5 refuses FFTW's old `cmake_minimum_required(3.0)` without
+  `CMAKE_POLICY_VERSION_MINIMUM=3.5` (found in step 0). Set inside `core/` only when CMake is 4
+  or newer, so Android's CMake 3.22 sees no change.
+- What the Android app does around the engine, which the CLI copies:
+  - before every tune (RadioService.startStream): audio source, unmatched-HD rule, stereo mode,
+    de-emphasis (75 us in the Americas), AM bandwidth, AM de-emphasis, the FCC call letters,
+    the saved logo's owner - then `startStream` with the gain (and the remembered gain as hint);
+  - the alignment watcher: `measureAlignment` every 2 s, on the control thread, only while
+    streaming;
+  - the audio loop (AudioPlayer.kt): wait for 0.25 s of audio, then `readAudio` of 4,096 values
+    with a 200 ms timeout, each chunk written to an output that blocks while it is full;
+  - AM is picked by the engine from the frequency (below `AM_BELOW_HZ`).
+
+**The sub-steps** (each its own commit; `regress.sh check` and the Android build stay as they are,
+since the engine itself doesn't change):
+1. **1a, the macOS libusb backend in `core/CMakeLists.txt`** (and the CMake 4 policy line).
+   Proof: the Android compile commands are unchanged (the 0b-4 comparison); `core/` alone
+   configures and builds on the Mac with Apple clang, with no warnings from our code.
+2. **1b, the command-line radio:** `macos/CMakeLists.txt` and `macos/cli/hidefradio.cpp`, built
+   on `hidefcore` (static: nothing from Homebrew at run time).
+   - `--list` = `hidef_list_dongles()`; then `hidef_open_usb_index(-d)` or `hidef_open_tcp`.
+   - Settings: the app's defaults (read from Settings.kt when it is written), the Americas
+     region; `-s`, `-p`, `-g` change source, program and gain. The FCC list and the saved
+     logos are left out (none on the Mac yet), as PLAN says.
+   - Threads, as on Android:
+     - the main thread is the control thread: the tune sequence, typed commands (a number =
+       program, `f 101.1` = retune in RadioService's order, `q` = quit), the 2 s alignment
+       call, and the status line once a second (from `hidef_get_signal`: station, program,
+       HD sync, blend state, MER / BER, gain);
+     - a pull thread does AudioPlayer's loop into a ring buffer (about 0.5 s) and waits while
+       the ring is full - the blocking write's job;
+     - the AudioQueue callback (Core Audio's thread) only copies from the ring and plays
+       silence when it is empty (counted as a gap): it never waits and never calls the engine.
+       44.1 kHz 16-bit stereo; Core Audio converts to the Mac's own rate.
+   - Ctrl-C and `q`: stop the stream, close the dongle, exit. SIGPIPE ignored (second guard).
+     The engine's log lines (stderr) are shown with `-v` only.
+3. **1c, the tests with the V4 on the MacBook** (Derek), as listed under "Testing" above:
+   no warnings from our code; `--list` shows the V4; a local FM HD station syncs and blends
+   analog -> HD with clean audio; an analog-only station; an AM station; a program switch and a
+   retune; Ctrl-C, then the dongle opens again at once.
+
+**Build numbers:** a Mac test build counts like a phone test (PLAN, "Version numbers"): the step 1
+build that Derek tests takes the next number.
+
 ## Step 2: SwiftUI (later)
 
 - A SwiftUI window based on the Android tablet two-pane layout, calling `engine.h` directly.
@@ -288,6 +337,26 @@ Two numbers, as on Android today: the **version** people see (1.4.1) and the **b
   - A fix in only one app bumps only the third number of that app (Mac 1.5.1 while Android stays 1.5).
   - The next engine change brings both to the same new version again.
 - Debug builds keep the `-dev` ending (Android already does this), so test installs are easy to spot.
+
+### How the version step is done (planned 2026-12-03)
+
+- `version.properties` at the top of the repo: `VERSION=1.4.2`, `BUILD=44`, and the per-build
+  history notes that were in the Gradle comment.
+- `app/build.gradle.kts` reads it (java.util.Properties) instead of having the numbers written in.
+- `hidef_version()` in engine.h: a constant text, e.g. "1.4.2 (build 44)" (not freed). The numbers
+  reach the engine through a generated header, `hidef_version.h`: `core/CMakeLists.txt` makes it
+  from version.properties (and re-runs when the file changes); the harness's `build.sh` makes its
+  own next to its engine copy. So a later bump changes no compile flag (the harness's recorded
+  flags stay put).
+- `tools/bump.sh`: `git fetch`, then the build number on this checkout, `main`, `macos-port` and
+  their `origin/` copies (version.properties, or Gradle's `versionCode = N` line where the file
+  doesn't exist yet - not its comment, which also says "versionCode"); writes the highest + 1 and
+  prints what it saw. `-n` = only say it. Never commits.
+- This step doesn't raise the number (still 44): the proof is that everything shows the same
+  numbers as before - the APK (aapt2: versionCode 44, 1.4.2-dev), the library ("1.4.2 (build
+  44)"), Settings > About on the phone; the Android compile commands differ only by the
+  generated header's folder for engine.cpp; regress.sh IDENTICAL; `bump.sh -n` says main 41,
+  macos-port 44, next 45. Its first real use: step 1's Mac test build (45).
 
 ## Decisions (were open questions)
 
