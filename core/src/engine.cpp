@@ -1,4 +1,5 @@
 #include "hidef/engine.h"   // 0b: the plain-C API this file implements (app/src/main/cpp/jni.cpp wraps it for Kotlin)
+#include "hidef_version.h"  // generated from version.properties: HIDEF_VERSION, HIDEF_BUILD (the version step)
 #include <cstdlib>          // malloc / free: the text and arrays handed out through engine.h
 #include <cstring>          // memcpy
 #include <string>
@@ -269,6 +270,10 @@ static char *dupText(const std::string &s) {
 }
 
 void hidef_free(void *p) { std::free(p); }
+
+// The version step: "1.4.2 (build 44)" - put together by the compiler from the generated header,
+// so it is a constant (nothing to free).
+const char *hidef_version(void) { return HIDEF_VERSION " (build " HIDEF_BUILD_TEXT ")"; }
 
 // "HD1" .. "HD8"
 static std::string hdName(int program) {

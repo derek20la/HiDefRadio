@@ -4,6 +4,13 @@ plugins {
     alias(libs.plugins.android.application)
 }
 
+// macOS port, the version step: the version and the build number come from version.properties
+// at the top of the repo - the one place they are written, read by both apps and the engine.
+// (providers.fileContents: Gradle notices when the file changes, so a bump is never missed.)
+val hidefVersion = Properties().apply {
+    load(providers.fileContents(rootProject.layout.projectDirectory.file("version.properties")).asText.get().reader())
+}
+
 // 14b: the UPLOAD KEY (the key every build sent to Google Play is signed with).
 // The key file and its passwords are NOT in this repository. They are described by a small
 // file "keystore.properties" in the project's root folder, which git ignores:
@@ -35,8 +42,9 @@ android {
         // versionCode = the BUILD NUMBER: goes up by one with every step that changes the app,
         // and must go up with every upload to Google Play. versionName is what people see.
         // Settings > About shows both: "Version 1.0-beta1 (build 1)".
-        versionCode = 44
-        versionName = "1.4.2"       // build 44: macOS port step 0b, the engine's C API (Android unchanged); build 43: AM blend holds onto the HD, AM gain BER try, short-delay FM stations (42: AM auto-gain by HD quality; 1.4.1 = build 41: FM auto-gain fixes); build 44+: macOS port steps (branch macos-port), one per phone test
+        // macOS port: both come from version.properties (above); tools/bump.sh raises BUILD.
+        versionCode = hidefVersion.getProperty("BUILD").trim().toInt()
+        versionName = hidefVersion.getProperty("VERSION").trim()
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 

@@ -37,6 +37,10 @@ void hidef_free(void *p);
 // in. (Kotlin: stringFromJNI.)
 char *hidef_hello(void);
 
+// The engine's version and build number, e.g. "1.4.2 (build 44)" - from version.properties at
+// the top of the repo, the same numbers the apps show. A constant text: NOT freed.
+const char *hidef_version(void);
+
 // ---- the sample source: one at a time -------------------------------------------------------
 
 // Opens the RTL-SDR dongle from a USB file descriptor (Android: UsbDeviceConnection's fd) and
