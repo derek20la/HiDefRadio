@@ -2,8 +2,9 @@
 
 ## Where we stopped (2026-12-02)
 
-- Done: 0a (harness on the Mac, baseline), 0 (the move into `core/`, phone test passed), and the
-  regress baseline for build 43 (below).
+- Done: 0a (harness on the Mac, baseline), 0 (the move into `core/`, phone test passed), the
+  regress baseline for build 43, and all three "before 0b" pieces: the Dec 2 recordings in
+  `regress.sh`, the blend counter fix, the Android build tools on the MacBook (below).
 - Next: step 0b (the C API), the next build number (44, unless the 1.4.2 release takes it
   first). (Build 42 went to the AM auto-gain and build 43 to the AM
   blend hold + AM gain BER try + the short-delay FM fix - both 1.4.2, committed on this branch from
@@ -76,6 +77,16 @@
      `reversible_ = false` explicitly (it already was false from the dip's start; the old path
      set it true, which would have let the dip turn back halfway).
   3. The Android build tools on the MacBook (item 1; needs the Lenovo's `debug.keystore`).
+     **Done 2026-12-02:** with Android Studio's SDK Manager: SDK platform 37, NDK 30.0.16248370,
+     CMake 3.22.1, Build-Tools 36.0.0 (no `buildToolsVersion` is set, so the plugin's default)
+     and `adb`. Java = Android Studio's own (25). The Lenovo's debug key is in `~/.android/`
+     (copied with Derek's OK); `local.properties` (git-ignored) points at the SDK. Build on the
+     Mac, from the repo folder:
+     `JAVA_HOME="/Applications/Android Studio.app/Contents/jbr/Contents/Home" sh gradlew assembleDebug`
+     At fade1c1: BUILD SUCCESSFUL in 2 min 32 s (first run, downloads included), 0 warnings,
+     8.9 MB `app-debug.apk`, signed `CN=Android Debug`, certificate SHA-256 `eca2e9fc...ed89f9`.
+     Not installed on the phone: installing over the Lenovo's debug build is checked at 0b's
+     phone test.
   4. Then 0b, proven identical against step 2's baseline; its phone build carries the
      counter fix too (one phone test for both).
 
