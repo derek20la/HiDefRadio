@@ -15,7 +15,9 @@
   MacBook in downtown Los Angeles (2026-12-03, passed; AM HD can't be received there).
 - **Now: step 2** (Derek, 2026-12-03: the gain watchdog into the core first, then SwiftUI;
   PLAN.md, "How step 2 is done"): 2a-1 and 2a-2 done (below) - the engine runs the watchdog;
-  build 46, phone test passed (2026-12-03). Next: 2b, the SwiftUI window.
+  build 46, phone test passed (2026-12-03). 2b, the SwiftUI window: 2b-0, 2b-1 and 2b-2 done
+  (below; the app plays with the V4). **Stopped here 2026-12-03; next: 2b-3**, the tablet's two
+  panes (the signal details table ported from MainActivity, the Watchdog row) and the settings.
   Still open from the field test: the 1.4.2 release (builds 42 + 43, by merging macos-port into
   main), KIOZ alignment, the AM aligner's slow start, `app/build.gradle.kts` CRLF. It brings the macOS libusb backend into
   `core/CMakeLists.txt`, and the first real test of `hidef_open_usb_index` / `hidef_list_dongles`
@@ -202,6 +204,20 @@
   "q": tuned at 1.4 dB (by HD quality), HD sync after 0.69 s, the blend on HD all along, MER ~11,
   **gaps 0** on every status line; the live gain watchdog as on the phone (2a-2, item 5); "q" ->
   "stopping ... bye", exit 0. Unnumbered (a development run; the numbered Mac test is build 47).
+- **2b-2, the app shell (done 2026-12-03):** `macos/app/` - HiDefRadioApp.swift (one Window;
+  quitting or closing the window waits until the dongle is closed), Radio.swift (RadioService's
+  job: ONE serial engine queue for every control call, the 1 s readings + gain watchdog, the 2 s
+  alignment, `seq` so a queued job for an old tune skips itself; the last station kept in
+  UserDefaults), Signal.swift (Signal.kt's parsing + the program list), RadioView.swift (the
+  first window: ❮ frequency "HD" ❯, Start / Stop, a station field, the HD buttons, station / song,
+  the signal line). `app/CHidef/module.modulemap` = engine.h + macaudio.h as the Swift module
+  CHidef; `app/Info.plist.in` (version and build from version.properties, read from core's own
+  CMake variables). CMake: Swift in `project()`, macOS 14 minimum, Swift 6 language mode, ad-hoc
+  `codesign -s -` after every build. Two fixes on the way: Swift 6 flagged a main-thread constant
+  read off the main thread (now `nonisolated`); CMake's old Swift rule put Ninja's dependency file
+  inside the bundle and codesign refused it - policy CMP0157 NEW (CMake 3.29+), which needed one
+  fresh `macos/build`. Build: 0 warnings; `HiDefRadio.app` signed adhoc, 1.4.2 / 46. Derek, with
+  the V4: it played, tuned, switched programs, and quit cleanly while playing.
 
 ## Step 1: the Mac command-line radio (done, 2026-12-03; build 45 tested on the MacBook)
 

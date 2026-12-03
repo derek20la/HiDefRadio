@@ -1,0 +1,384 @@
+// Radio.swift - the radio: what RadioService does on Android (macOS port, step 2b-2).
+//
+// It opens the dongle, tunes, switches programs, stops - and once a second, while the radio is
+// on, reads the signal details and the programs for the window and runs the engine's gain
+// watchdog; every 2 s it lets the engine measure the analog-vs-HD alignment (the blend needs it).
+//
+// THREADS - engine.h's rules, the ones the Android app follows:
+//   - the main thread (@MainActor): this class's state, the window, and the readings once a
+//     second (hidef_get_signal / hidef_get_programs - any thread may read them);
+//   - ONE serial queue, `engine` - Android's "engine thread": every control call (open, tune,
+//     program, stop), the 2 s alignment and the 1 s gain watchdog (it sets the gain). The engine
+//     never gets two control calls at once, and a slow tune (the gain search) never stops the
+//     window. Each job reports back to the main thread with Task { @MainActor in ... };
+//   - macaudio's pull thread and Core Audio's thread: the audio (macos/audio/macaudio.h).
+// A job waiting on the queue for a tune that has since been replaced (or for a radio that has
+// since been stopped) skips itself: `seq` counts the tunes and stops (Android's retuneSeq).
+
+import Foundation
+import Observation
+import os
+import CHidef
+
+@MainActor @Observable
+final class Radio {
+    /// The one radio (one dongle, one engine per process - engine.h).
+    static let shared = Radio()
+
+    // ---- what the window shows (main thread) ----
+    /// On: a source is open (or opening) and a station plays (or is being tuned).
+    private(set) var isOn = false
+    /// A tune waits for or runs on the engine queue (Android: RadioService.retuning).
+    private(set) var retuning = false
+    /// The station, in Hz (kept for the next start, like Android's "the station from last time").
+    private(set) var freqHz: Int
+    /// The program playing: 0 = HD1 (the engine's numbering); back to HD1 on every tune.
+    private(set) var program = 0
+    /// The signal details, read once a second (Signal.none while off or tuning).
+    private(set) var signal = Signal.none
+    /// The programs on the air (the HD1 / HD2 ... buttons).
+    private(set) var programs: [ProgramInfo] = []
+    /// What opening the dongle reported, and the last tune's one-line report.
+    private(set) var sourceReport = ""
+    private(set) var tuneReport = ""
+    /// Why the radio isn't playing (nil = nothing wrong).
+    private(set) var problem: String?
+    /// The gain watchdog's last answer (for the details' Watchdog row, 2b-3). nil until the first.
+    private(set) var gainWatch: GainWatch?
+    /// Times Core Audio found no audio ready while playing (macaudio's gap count).
+    private(set) var gaps: UInt64 = 0
+
+    // ---- the engine queue and its bookkeeping ----
+    @ObservationIgnored private let engine = DispatchQueue(label: "io.github.derek20la.hidefradio.engine",
+                                                           qos: .userInitiated)
+    /// Goes up with every tune and with Stop: a queued job for an older one skips itself.
+    @ObservationIgnored private let seq = OSAllocatedUnfairLock(initialState: 0)
+    /// The watchdog's call waits for or runs on the engine queue: no second one meanwhile.
+    @ObservationIgnored private var gainBusy = false
+    @ObservationIgnored private var timer: Timer?
+    @ObservationIgnored private var ticks = 0
+    @ObservationIgnored private let log = Logger(subsystem: "io.github.derek20la.hidefradio.mac", category: "radio")
+
+    private static let freqKey = "freqHz"                  // UserDefaults: the last station
+    static let defaultFreqHz = 101_100_000                 // the Android app's first station
+    // = engine.cpp: below this the engine plays AM. nonisolated: a constant, read from any thread
+    // (frequencyText / parseFrequency).
+    nonisolated static let amBelowHz = 30_000_000
+
+    private init() {
+        let saved = UserDefaults.standard.integer(forKey: Radio.freqKey)
+        freqHz = saved > 0 ? saved : Radio.defaultFreqHz
+    }
+
+    // ====================================== on / off ======================================
+
+    /// Opens the dongle and Core Audio and tunes to `freqHz` (RadioService.startRadio()).
+    func turnOn() {
+        guard !isOn else { return }
+        isOn = true
+        retuning = true
+        problem = nil
+        signal = .none
+        let hz = freqHz
+        let settings = TuneSettings()
+        let my = seq.withLock { $0 += 1; return $0 }
+        engine.async { [seq, self] in
+            // 2b-3: the dongle chosen in Settings, or an rtl_tcp server. For now the first dongle.
+            let report = takeText(hidef_open_usb_index(0))
+            guard hidef_is_dongle_open() else {
+                Task { @MainActor in self.failed("No dongle open. \(report)") }
+                return
+            }
+            let err = hidef_mac_audio_open()
+            guard err == 0 else {
+                hidef_close_dongle()
+                Task { @MainActor in self.failed("Core Audio output failed (\(err)).") }
+                return
+            }
+            // Not stopped or retuned meanwhile? (A newer tune queued after this job tunes itself.)
+            let tuned = seq.withLock({ $0 }) == my ? Radio.startStream(hz, settings) : ""
+            if !tuned.isEmpty { hidef_mac_audio_start() }
+            Task { @MainActor in self.opened(report, tuned: tuned, seq: my) }
+        }
+        startTimer()
+    }
+
+    private func opened(_ report: String, tuned: String, seq my: Int) {
+        sourceReport = report
+        log.info("\(report, privacy: .public)")
+        tunedDone(tuned, seq: my)
+    }
+
+    private func failed(_ text: String) {
+        isOn = false
+        retuning = false
+        problem = text
+        stopTimer()
+        log.error("\(text, privacy: .public)")
+    }
+
+    /// Stops the stream and the audio and closes the dongle (RadioService.stopRadio()).
+    func turnOff() {
+        guard isOn else { return }
+        isOn = false
+        retuning = false
+        stopTimer()
+        seq.withLock { $0 += 1 }                 // jobs still waiting for the old station skip themselves
+        signal = .none
+        programs = []
+        gainWatch = nil
+        engine.async { Radio.closeAll() }
+    }
+
+    /// Quitting: as turnOff(), but it waits until the engine has let go of the dongle - or the
+    /// dongle stays busy for the next program that wants it.
+    func shutDown() {
+        stopTimer()
+        seq.withLock { $0 += 1 }
+        engine.sync { Radio.closeAll() }
+    }
+
+    /// The engine queue: everything closed, in the safe order (the audio first, the dongle last).
+    nonisolated private static func closeAll() {
+        hidef_mac_audio_stop()
+        hidef_stop_stream()
+        hidef_close_dongle()
+        hidef_mac_audio_close()
+    }
+
+    // ====================================== tuning ======================================
+
+    /// Another station (RadioService.retune()): only the stream restarts, the dongle stays open.
+    /// While off it only changes the station for the next start.
+    func tune(_ hz: Int) {
+        freqHz = hz
+        UserDefaults.standard.set(hz, forKey: Radio.freqKey)
+        guard isOn else { return }
+        retuning = true
+        signal = .none
+        programs = []
+        program = 0
+        gainWatch = nil
+        let settings = TuneSettings()
+        let my = seq.withLock { $0 += 1; return $0 }
+        engine.async { [seq, self] in
+            guard seq.withLock({ $0 }) == my else { return }    // a newer tune is waiting: skip this one
+            hidef_mac_audio_stop()                              // stop playing the old station ...
+            hidef_stop_stream()                                 // ... and its stream
+            let tuned = Radio.startStream(hz, settings)
+            hidef_mac_audio_start()
+            Task { @MainActor in self.tunedDone(tuned, seq: my) }
+        }
+    }
+
+    private func tunedDone(_ report: String, seq my: Int) {
+        guard seq.withLock({ $0 }) == my else { return }       // another tune came meanwhile: still tuning
+        retuning = false
+        tuneReport = report
+        if !report.isEmpty { log.info("\(report, privacy: .public)") }
+    }
+
+    /// One channel down / up: 200 kHz on FM (the Americas' odd tenths, 87.9 ... 107.9 MHz),
+    /// 10 kHz on AM (530 ... 1700 kHz); round the dial at the ends.
+    func step(_ direction: Int) {
+        if freqHz < Radio.amBelowHz {
+            var hz = freqHz + direction * 10_000
+            if hz > 1_700_000 { hz = 530_000 } else if hz < 530_000 { hz = 1_700_000 }
+            tune(hz)
+        } else {
+            var hz = freqHz + direction * 200_000
+            if hz > 107_900_000 { hz = 87_900_000 } else if hz < 87_900_000 { hz = 107_900_000 }
+            tune(hz)
+        }
+    }
+
+    /// HD1 ... HD8 (0 ... 7). The engine fades over.
+    func setProgram(_ p: Int) {
+        guard isOn, !retuning else { return }
+        program = p
+        engine.async { hidef_set_program(Int32(p)) }
+    }
+
+    /// The engine queue: the settings and the stream, in RadioService.startStream()'s order.
+    /// Returns the tune's one-line report.
+    nonisolated private static func startStream(_ hz: Int, _ s: TuneSettings) -> String {
+        hidef_set_audio_source(s.source)
+        hidef_set_blend_unmatched(s.unmatchedPlaysHd)
+        hidef_set_stereo_mode(s.stereoMode)
+        hidef_set_deemphasis(s.deemphasisUs)
+        hidef_set_am_bandwidth(s.amBandwidthHz)
+        hidef_set_am_deemphasis(s.amDeemphasis)
+        hidef_set_channel_calls("", false)                     // no FCC list on the Mac yet
+        hidef_set_hd_owner("", -1)                             // no saved logos yet
+        // -1 / -1: no remembered gain yet (later) - the full gain search runs.
+        return takeText(hidef_start_stream(Int32(hz), s.gainTenthsDb, -1, -1))
+    }
+
+    // ====================================== once a second ======================================
+
+    private func startTimer() {
+        timer?.invalidate()
+        ticks = 0
+        // On the main run loop, so its block runs on the main thread.
+        timer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { _ in
+            MainActor.assumeIsolated { Radio.shared.everySecond() }
+        }
+    }
+
+    private func stopTimer() {
+        timer?.invalidate()
+        timer = nil
+    }
+
+    private func everySecond() {
+        guard isOn else { return }
+        ticks += 1
+        gaps = hidef_mac_audio_gaps()
+        if retuning { return }                                  // (Signal.none until it's tuned)
+        signal = Signal.parse(takeText(hidef_get_signal()))
+        programs = ProgramInfo.parse(takeText(hidef_get_programs()))
+        watchGain()
+        if ticks % 2 == 0 { measureAlignment() }               // RadioService's alignWatcher: every 2 s
+    }
+
+    /// The gain watchdog (engine.h, hidef_watch_gain; RadioService.watchGain()): a control call,
+    /// so it runs on the engine queue - one at a time, and not for a station that's gone.
+    private func watchGain() {
+        guard !gainBusy else { return }
+        gainBusy = true
+        let my = seq.withLock { $0 }
+        engine.async { [seq, self] in
+            let answer: GainWatch? = seq.withLock({ $0 }) == my ? Radio.watchOnce() : nil
+            Task { @MainActor in self.gainWatched(answer) }
+        }
+    }
+
+    nonisolated private static func watchOnce() -> GainWatch {
+        var w = hidef_gain_watch()
+        hidef_watch_gain(Radio.nowMs(), &w)
+        return GainWatch(w)
+    }
+
+    /// What the watchdog did: a change is logged (the Android app's "Gain watchdog: ..." line).
+    /// What it says may be remembered isn't stored on the Mac yet (later: remembered gains).
+    private func gainWatched(_ answer: GainWatch?) {
+        gainBusy = false
+        guard let w = answer, isOn else { return }
+        gainWatch = w
+        if w.action == Int(HIDEF_WATCH_CHANGED) {
+            log.info("Gain watchdog: \(w.changeLine, privacy: .public)")
+        }
+    }
+
+    /// One alignment measurement (engine.h): the blend needs it. On the engine queue, in line
+    /// with the tunes.
+    private func measureAlignment() {
+        let my = seq.withLock { $0 }
+        engine.async { [seq] in
+            guard seq.withLock({ $0 }) == my, hidef_is_streaming() else { return }
+            _ = hidef_measure_alignment()
+        }
+    }
+
+    /// The watchdog's clock (and the Watchdog row's "42 s ago"): milliseconds since the Mac
+    /// started, not counting sleep - one steady clock (Android: SystemClock.elapsedRealtime()).
+    nonisolated static func nowMs() -> Int64 {
+        Int64(clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1_000_000)
+    }
+
+    // ====================================== for the window ======================================
+
+    /// The signal line under the song: sync, the blend, MER, BER, gain.
+    var signalLine: String {
+        if !isOn { return problem == nil ? "Off" : "" }
+        if retuning { return "Tuning \(Radio.frequencyText(freqHz)) …" }
+        let s = signal
+        var parts = [s.synced ? "HD sync" : "no HD"]
+        if s.audioSource == "auto" && !s.blendState.isEmpty { parts.append("blend \(s.blendState)") }
+        if !s.am { parts.append(String(format: "MER %.1f / %.1f dB", s.merLower, s.merUpper)) }
+        parts.append(s.ber < 0 ? "BER -" : String(format: "BER %.2f %%", s.ber * 100))
+        parts.append(s.gainDb < 0 ? "gain AGC" : String(format: "gain %.1f dB", s.gainDb) + (s.gainAuto ? " auto" : ""))
+        return parts.joined(separator: "  ·  ")
+    }
+
+    /// 95500000 -> "95.5 MHz", 1260000 -> "1260 kHz".
+    nonisolated static func frequencyText(_ hz: Int) -> String {
+        hz < amBelowHz ? "\(hz / 1000) kHz" : String(format: "%.1f MHz", Double(hz) / 1e6)
+    }
+
+    /// What you type: "95.5" = MHz (FM), "1260" or "1260k" = kHz (AM). nil = not a station.
+    nonisolated static func parseFrequency(_ text: String) -> Int? {
+        var t = text.trimmingCharacters(in: .whitespaces).lowercased()
+        let saysKhz = t.hasSuffix("k") || t.hasSuffix("khz")
+        if t.hasSuffix("khz") { t.removeLast(3) } else if t.hasSuffix("mhz") { t.removeLast(3) } else if t.hasSuffix("k") { t.removeLast() }
+        guard let v = Double(t.trimmingCharacters(in: .whitespaces)), v > 0 else { return nil }
+        if !saysKhz && v >= 87.5 && v <= 108 { return Int((v * 1e6).rounded()) }        // FM
+        if v >= 520 && v <= 1710 { return Int((v * 1e3).rounded()) }                    // AM
+        return nil
+    }
+}
+
+/// What a tune sends to the engine (RadioService.startStream()). For now the app's defaults for
+/// the Americas, as hidefradio uses them; 2b-3 makes the gain and "HD Radio" settable.
+struct TuneSettings: Sendable {
+    var source: Int32 = 2               // "HD Radio": 2 = Auto (the blend), 0 = digital only, 1 = analog only
+    var gainTenthsDb: Int32 = -1        // -1 = auto (the engine's gain search and watchdog)
+    var unmatchedPlaysHd = true         // Settings.unmatchedPlaysHd: default "play the HD"
+    var stereoMode: Int32 = 0           // FM stereo: auto (blend to mono when noisy)
+    var deemphasisUs: Int32 = 75        // FmBand.AMERICAS
+    var amBandwidthHz: Int32 = 5000     // Settings.amBandwidthHz: default
+    var amDeemphasis = true             // Settings.amDeemphasis: default on
+}
+
+/// The engine's gain watchdog's answer (hidef_gain_watch in engine.h, which explains each value),
+/// copied into a Swift value - the Android app's GainWatch.kt. Gains in tenths of a dB; -1 = none.
+struct GainWatch: Sendable {
+    let action: Int                     // HIDEF_WATCH_OFF / RESTARTED / STEADY / CHANGED
+    let fromTenths: Int, toTenths: Int
+    let why: Int                        // HIDEF_WHY_RULES / TRYING / WALKING / BER
+    let peakDbfs: Float, merLower: Float, merUpper: Float, ber: Float
+    let downs: Int, ups: Int
+    let lastFromTenths: Int, lastToTenths: Int
+    let lastAtMs: Int64                 // on Radio.nowMs()'s clock
+    let tries: Int, kept: Int
+    let tryingToTenths: Int
+    let walking: Bool, berTrying: Bool
+
+    init(_ w: hidef_gain_watch) {
+        action = Int(w.action)
+        fromTenths = Int(w.fromTenths)
+        toTenths = Int(w.toTenths)
+        why = Int(w.why)
+        peakDbfs = w.peakDbfs
+        merLower = w.merLower
+        merUpper = w.merUpper
+        ber = w.ber
+        downs = Int(w.downs)
+        ups = Int(w.ups)
+        lastFromTenths = Int(w.lastFromTenths)
+        lastToTenths = Int(w.lastToTenths)
+        lastAtMs = w.lastAtMs
+        tries = Int(w.tries)
+        kept = Int(w.kept)
+        tryingToTenths = Int(w.tryingToTenths)
+        walking = w.walking
+        berTrying = w.berTrying
+    }
+
+    /// The Android app's log line for a change: "peak -7.6 dBFS, MER 8.5 / 11.2, BER 0.33 % ->
+    /// 2.7 dB (trying)".
+    var changeLine: String {
+        let reason = why == Int(HIDEF_WHY_WALKING) ? " (no HD sync: walking down)"
+                   : why == Int(HIDEF_WHY_BER) ? " (high BER: trying lower)"
+                   : why == Int(HIDEF_WHY_TRYING) ? " (trying)" : ""
+        return String(format: "peak %.1f dBFS, MER %.1f / %.1f, BER %.2f %% -> %.1f dB", peakDbfs, merLower,
+                      merUpper, ber * 100, Double(toTenths) / 10) + reason
+    }
+}
+
+/// The engine hands out text it allocated (engine.h): take it as a String and free the engine's copy.
+func takeText(_ p: UnsafeMutablePointer<CChar>?) -> String {
+    guard let p else { return "" }
+    defer { hidef_free(p) }
+    return String(cString: p)
+}
