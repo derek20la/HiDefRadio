@@ -912,9 +912,6 @@ class MainActivity : AppCompatActivity() {
 
         val (dotColor, text) = when {
             !running -> R.color.signal_off to getString(R.string.signal_off)
-            // Build 50: a tune is under way - no reading yet (Signal.isNone), so say so instead of
-            // what its defaults would read like ("Searching for HD… 0.0 s").
-            s.isNone -> R.color.signal_off to getString(R.string.signal_tuning)
             // 11d: Auto, in the middle of a crossfade (0.5 s). Towards analog = something
             // is wrong ahead in the HD (amber, like "weak").
             s.auto && s.blendState == "toHd" -> R.color.signal_good to getString(R.string.signal_blending_hd)
@@ -1149,9 +1146,6 @@ class MainActivity : AppCompatActivity() {
     /** All the numbers, nrsc5-dui style: (name, value) pairs for the table. */
     private fun signalDetails(running: Boolean, s: Signal, weak: String?): List<Pair<String, String>> {
         if (!running) return listOf("Radio" to "off")
-        // Build 50: no reading yet - a tune is under way. (Its defaults would show the analog and the
-        // alignment as "off (Digital only)" for that moment.)
-        if (s.isNone) return listOf("Radio" to "tuning…")
         fun f(format: String, vararg args: Any) = String.format(Locale.US, format, *args)
         // M10c: auto also says how it found its start: the gain remembered for
         // this station (no search), or a search (and how long that took).

@@ -226,15 +226,6 @@ data class Signal(
     val holding: Boolean
         get() = synced && !locked
 
-    /**
-     * Build 50: no reading at all - RadioService.signal() hands out NONE while a tune is under way
-     * (and while the radio is off). Its defaults then read like a real state ("searching", the
-     * demodulator off = "Digital only"), so the screen says "tuning" instead (seen on the Mac,
-     * whose details pane is always open: a blink of "off (Digital only)" right after Start).
-     */
-    val isNone: Boolean
-        get() = this === NONE
-
     companion object {
         /** Before anything is known (radio off). */
         val NONE = parse("")
