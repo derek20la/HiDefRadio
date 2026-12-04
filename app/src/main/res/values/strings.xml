@@ -31,7 +31,6 @@
     <string name="details_heading">Signal details</string>          <!-- build 15: title of the tablet details pane -->
     <string name="speed_test_no_radio">Start the radio first</string>
     <string name="signal_off">Radio off</string>
-    <string name="signal_tuning">Tuning…</string>   <!-- build 50: a tune is under way, no reading yet (Signal.isNone) -->
     <string name="signal_searching">Searching for HD… %1$s</string>
     <string name="signal_lost">HD signal lost</string>
     <string name="signal_weak">weak</string>   <!-- M10c step 3: synced, but the audio breaks up -->

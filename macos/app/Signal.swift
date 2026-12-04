@@ -163,7 +163,9 @@ struct Signal: Sendable {
     var holding: Bool { synced && !locked }
     /// Build 50: no reading at all (Signal.none - a tune is under way, or the radio is off). Its
     /// defaults read like a real state ("searching", "off (Digital only)"), so the window says
-    /// "tuning" instead - Signal.kt's isNone.
+    /// "tuning" instead. The Mac's own: build 50 did the same in the Android app, and build 51 took
+    /// it out again there (Derek: on Android the moment was never visible - details closed on a
+    /// phone, a fraction of a second on a tablet). Here the details pane is always open.
     var isNone: Bool { values.isEmpty }
 
     static let PS_SCROLLING_CHANGES = 3               // a PS changed this often = scrolling text (build 36)

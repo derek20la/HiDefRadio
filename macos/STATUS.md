@@ -294,6 +294,12 @@
   new string `signal_tuning`) and the details one row "Radio: tuning…". Mac also: the first reading
   right when a tune finishes (`readSignal()` in tunedDone), not at the next tick. Builds: Mac 0
   warnings; assembleDebug 0 warnings.
+- **Build 51, Android back as it was (2026-12-03; test = build 51, phone):** Derek, after build
+  50's phone test: "it fixed a problem that really didn't exist" on Android. Signal.kt,
+  MainActivity.kt and strings.xml restored exactly as before the fix (`git checkout 6dc113e~1 --`
+  the three files: 16 lines out, nothing else had touched them). The Mac keeps "Tuning…" (its
+  details pane is always open - there the blink was real); Signal.swift says it is the Mac's own.
+  A new number because the phone has 50 (Android won't install a lower versionCode over it).
 
 ## Step 1: the Mac command-line radio (done, 2026-12-03; build 45 tested on the MacBook)
 
