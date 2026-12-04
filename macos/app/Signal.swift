@@ -161,6 +161,10 @@ struct Signal: Sendable {
     var blendAlone: Bool { blendState == "alone" }
     /// Synced a moment ago, lost it, and still inside the grace period.
     var holding: Bool { synced && !locked }
+    /// Build 50: no reading at all (Signal.none - a tune is under way, or the radio is off). Its
+    /// defaults read like a real state ("searching", "off (Digital only)"), so the window says
+    /// "tuning" instead - Signal.kt's isNone.
+    var isNone: Bool { values.isEmpty }
 
     static let PS_SCROLLING_CHANGES = 3               // a PS changed this often = scrolling text (build 36)
     static let HD_SAME_UNKNOWN = 0, HD_SAME_YES = 1, HD_SAME_NO = 2              // = blend::SameStation
