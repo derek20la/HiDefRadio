@@ -15,9 +15,10 @@
   MacBook in downtown Los Angeles (2026-12-03, passed; AM HD can't be received there).
 - **Now: step 2** (Derek, 2026-12-03: the gain watchdog into the core first, then SwiftUI;
   PLAN.md, "How step 2 is done"): 2a-1 and 2a-2 done (below) - the engine runs the watchdog;
-  build 46, phone test passed (2026-12-03). 2b, the SwiftUI window: 2b-0, 2b-1 and 2b-2 done
-  (below; the app plays with the V4). **Stopped here 2026-12-03; next: 2b-3**, the tablet's two
-  panes (the signal details table ported from MainActivity, the Watchdog row) and the settings.
+  build 46, phone test passed (2026-12-03). 2b, the SwiftUI window: 2b-0 to 2b-3 done (below);
+  build 47, its Mac test, passed (2026-12-03). Next for the Mac app: the gain control (Derek
+  dislikes the slider, below), then PLAN.md's "later" list (remembered gain, the FCC station
+  list, logos and art, presets, recording...).
   Still open from the field test: the 1.4.2 release (builds 42 + 43, by merging macos-port into
   main), KIOZ alignment, the AM aligner's slow start, `app/build.gradle.kts` CRLF. It brings the macOS libusb backend into
   `core/CMakeLists.txt`, and the first real test of `hidef_open_usb_index` / `hidef_list_dongles`
@@ -218,7 +219,7 @@
   inside the bundle and codesign refused it - policy CMP0157 NEW (CMake 3.29+), which needed one
   fresh `macos/build`. Build: 0 warnings; `HiDefRadio.app` signed adhoc, 1.4.2 / 46. Derek, with
   the V4: it played, tuned, switched programs, and quit cleanly while playing.
-- **2b-3, the tablet's two panes and the settings (coded 2026-12-04; test = build 47):**
+- **2b-3, the tablet's two panes and the settings (done 2026-12-03; build 47, Mac test passed):**
   - Signal.swift: a full port of Signal.kt's parse() - every key with its default and trimming,
     its derived values (holding, hdResting, otherHd, ownAnalogBack, blendAlone), constants and
     percent() / seconds().
@@ -239,6 +240,20 @@
     host:port - at the next Start), the gain (Automatic, or a manual slider - live when let go;
     back to Automatic = a new tune), "HD Radio" Auto / Digital only / Analog only (live).
   - Build: 0 warnings.
+- **Build 47 (1.4.2), the Mac test of step 2b (2026-12-03, passed):** built from 729e0d1 +
+  version.properties; `hidefradio --version` and the app's CFBundleVersion say 47, the app signed
+  adhoc. Derek, with the V4 in downtown Los Angeles: every test as expected - the V4 listed in
+  Settings; 104.3 played; the VFD's "HD" light and stereo dot, station / program line / song, the
+  green signal line; every details row filling in and updating ("sound after" included); HD
+  Radio -> Analog only -> Auto live; a manual gain live (the Watchdog row gone) and back to
+  Automatic (a retune); program switching; quitting while playing. hidefradio, then (60 s on
+  104.3, "q"): the V4 opened at once (first try failed "usb_claim_interface error -3": the app,
+  reopened, was still playing - correct, it holds the dongle while on; after ⌘Q it was free),
+  8.7 dB by HD quality, HD sync after 0.83 s and on every status line, a MER try 8.7 -> 12.5 dB
+  that went back, gaps 0, "bye", exit 0.
+  - **For the next Mac build (Derek, 2026-12-03):** he doesn't like the look of the manual-gain
+    slider. Proposed instead: a pop-up menu of the dongle's real gain steps
+    (`hidef_get_gain_steps`) with − / + for one step at a time.
 
 ## Step 1: the Mac command-line radio (done, 2026-12-03; build 45 tested on the MacBook)
 
