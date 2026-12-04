@@ -224,6 +224,14 @@ final class Radio {
         retuning = false
         tuneReport = report
         if !report.isEmpty { log.info("\(report, privacy: .public)") }
+        // Build 50: the first reading at once - not up to a second later, with "Tuning…" meanwhile.
+        if isOn { readSignal() }
+    }
+
+    /// The readings (any thread may take them - engine.h): the signal details and the programs.
+    private func readSignal() {
+        signal = Signal.parse(takeText(hidef_get_signal()))
+        programs = ProgramInfo.parse(takeText(hidef_get_programs()))
     }
 
     /// One channel down / up: 200 kHz on FM (the Americas' odd tenths, 87.9 ... 107.9 MHz),
@@ -298,8 +306,7 @@ final class Radio {
         ticks += 1
         gaps = hidef_mac_audio_gaps()
         if !retuning {                                          // (Signal.none until it's tuned)
-            signal = Signal.parse(takeText(hidef_get_signal()))
-            programs = ProgramInfo.parse(takeText(hidef_get_programs()))
+            readSignal()
             watchGain()
             if ticks % 2 == 0 { measureAlignment() }           // RadioService's alignWatcher: every 2 s
         }

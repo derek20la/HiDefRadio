@@ -53,6 +53,8 @@ enum Details {
     static func rows(running: Bool, s: Signal, weak: String?, soundMs: Int, watch: GainWatch?,
                      nowMs: Int64, rbds: Bool) -> [Row] {
         if !running { return [Row(name: "Radio", value: "off")] }
+        // Build 50: no reading yet - a tune is under way (its defaults would say "off (Digital only)").
+        if s.isNone { return [Row(name: "Radio", value: "tuning…")] }
         // M10c: auto also says how it found its start - remembered, or searched (and how long).
         let gain: String
         if s.direct { gain = gainDirect }                                   // 14c
@@ -317,6 +319,7 @@ enum SignalLine {
 
     private static func line(running: Bool, s: Signal, weak: String?) -> (Tone, String) {
         if !running { return (.off, "Radio off") }
+        if s.isNone { return (.off, "Tuning…") }                // build 50: no reading yet
         // 11d: Auto, in the middle of a crossfade. Towards analog = something wrong ahead in the HD.
         if s.auto && s.blendState == "toHd" { return (.good, "blending → HD") }
         if s.auto && s.blendState == "toAnalog" { return (.holding, "blending → analog  (\(s.blendReason))") }

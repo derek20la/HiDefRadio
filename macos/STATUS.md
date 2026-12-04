@@ -270,7 +270,7 @@
   shows `Signal.none`'s defaults with running = on (demodOn = false reads as Digital only) - the
   Android app does the same (MainActivity: running = the service exists, Signal.NONE while
   retuning); the Mac also waits up to 1 s after a tune for its first reading.
-  Build 49's code: `GainMemory.swift`, the
+  -> fixed in build 50 (below). Build 49's code: `GainMemory.swift`, the
   Android app's GainMemory.kt line for line (UserDefaults dictionaries "gainMemory": frequency ->
   tenths, "gainQuality": frequency -> gain * 1000 + quality; get / quality / set - writing only
   what changed / count / clear). Radio: each tune on Automatic hands the engine the remembered
@@ -279,6 +279,19 @@
   (GainWatch now carries remember / freqHz / rememberTenths / rememberQuality). Settings:
   "Remembered gains" - the count and "Forget remembered gains…" (asks first). hidefradio still
   passes no hint (a test tool: the full search every tune). Build: 0 warnings.
+- **Build 50, "Tuning…" while a tune is under way - BOTH apps (coded 2026-12-03; test = build 50,
+  Mac and phone):** the blink Derek saw on the Mac (build 49, above). Checked on Android first, as
+  Derek never saw it there: the same moment is in its code (RadioService.signal() = Signal.NONE
+  while `retuning` - the gain search + start, ~0.5 s; MainActivity refreshes every second and on
+  taps with running = the service exists), but there it is all but invisible - the signal line's
+  "Searching for HD… 0.0 s" is also what every real tune says before sync, and "off (Digital
+  only)" is only in the details (closed by default on a phone; a small row for < 0.5 s on a
+  tablet). The Mac showed it more: its details pane is always open, Start's "tune" includes
+  opening the dongle and Core Audio, then up to 1 s to the next reading. The fix, the same in both:
+  `Signal.isNone` (Kotlin: `this === NONE`; Swift: no values) -> the signal line "Tuning…" (grey ●,
+  new string `signal_tuning`) and the details one row "Radio: tuning…". Mac also: the first reading
+  right when a tune finishes (`readSignal()` in tunedDone), not at the next tick. Builds: Mac 0
+  warnings; assembleDebug 0 warnings.
 
 ## Step 1: the Mac command-line radio (done, 2026-12-03; build 45 tested on the MacBook)
 
