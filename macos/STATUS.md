@@ -253,7 +253,14 @@
   that went back, gaps 0, "bye", exit 0.
   - **For the next Mac build (Derek, 2026-12-03):** he doesn't like the look of the manual-gain
     slider. Proposed instead: a pop-up menu of the dongle's real gain steps
-    (`hidef_get_gain_steps`) with − / + for one step at a time.
+    (`hidef_get_gain_steps`) with − / + for one step at a time. -> build 48.
+- **Build 48, the gain control (coded 2026-12-03; Mac test = build 48):** Settings' manual gain
+  is a pop-up menu of the tuner's own steps plus − / + (a ControlGroup, each button greyed at its
+  end), every pick one live gain change (hidef_set_gain). The steps: Radio.gainSteps, asked from
+  the engine each time a dongle opens and remembered (UserDefaults "gainSteps"); before the first
+  open, librtlsdr's R820T / R828D table (29 steps, 0.0-49.6 dB - the V4's tuner). The manual gain
+  is now stored in tenths ("gainTenths", default 297 = 29.7 dB) and snapped to the dongle's
+  nearest step; build 47's slider value ("gainDb") isn't carried over. Build: 0 warnings.
 
 ## Step 1: the Mac command-line radio (done, 2026-12-03; build 45 tested on the MacBook)
 

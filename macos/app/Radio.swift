@@ -52,6 +52,10 @@ final class Radio {
     private(set) var weak: String?
     /// 2b-3: the VFD's stereo dot: what you HEAR is stereo (MainActivity.stereoHeard()).
     private(set) var stereoLit = false
+    /// Build 48: the tuner's gain steps (tenths of a dB, low to high) for the Settings' gain menu -
+    /// asked from the engine each time a dongle opens (hidef_get_gain_steps) and remembered for
+    /// when the radio is off. Before the first open: the R820T / R828D list (the V4's tuner).
+    private(set) var gainSteps: [Int]
 
     // ---- the engine queue and its bookkeeping ----
     @ObservationIgnored private let engine = DispatchQueue(label: "io.github.derek20la.hidefradio.engine",
@@ -81,9 +85,16 @@ final class Radio {
     // (frequencyText / parseFrequency).
     nonisolated static let amBelowHz = 30_000_000
 
+    /// librtlsdr's gain table for the Rafael Micro R820T / R828D tuners (r82xx_gains): the RTL-SDR
+    /// Blog V3 / V4 and most dongles - 29 steps, 0.0 to 49.6 dB. Only until a dongle has said its own.
+    static let r82xxGainSteps = [0, 9, 14, 27, 37, 77, 87, 125, 144, 157, 166, 197, 207, 229, 254,
+                                 280, 297, 328, 338, 364, 372, 386, 402, 421, 434, 439, 445, 480, 496]
+
     private init() {
         let saved = UserDefaults.standard.integer(forKey: Radio.freqKey)
         freqHz = saved > 0 ? saved : Radio.defaultFreqHz
+        let steps = UserDefaults.standard.array(forKey: Prefs.gainSteps) as? [Int] ?? []
+        gainSteps = steps.isEmpty ? Radio.r82xxGainSteps : steps
     }
 
     // ====================================== on / off ======================================
@@ -112,18 +123,31 @@ final class Radio {
                 Task { @MainActor in self.failed("Core Audio output failed (\(err)).") }
                 return
             }
+            let steps = Radio.tunerGainSteps()                  // build 48: for the Settings' gain menu
             // Not stopped or retuned meanwhile? (A newer tune queued after this job tunes itself.)
             let tuned = seq.withLock({ $0 }) == my ? Radio.startStream(hz, settings) : ""
             if !tuned.isEmpty { hidef_mac_audio_start() }
-            Task { @MainActor in self.opened(report, tuned: tuned, seq: my) }
+            Task { @MainActor in self.opened(report, steps: steps, tuned: tuned, seq: my) }
         }
         startTimer()
     }
 
-    private func opened(_ report: String, tuned: String, seq my: Int) {
+    private func opened(_ report: String, steps: [Int], tuned: String, seq my: Int) {
         sourceReport = report
         log.info("\(report, privacy: .public)")
+        if !steps.isEmpty && steps != gainSteps {               // (an rtl_tcp server may have none)
+            gainSteps = steps
+            UserDefaults.standard.set(steps, forKey: Prefs.gainSteps)
+        }
         tunedDone(tuned, seq: my)
+    }
+
+    /// The engine queue: the open dongle's gain steps, tenths of a dB, low to high ([] = none).
+    nonisolated private static func tunerGainSteps() -> [Int] {
+        var count: Int32 = 0
+        guard let p = hidef_get_gain_steps(&count) else { return [] }
+        defer { hidef_free(p) }
+        return (0..<Int(count)).map { Int(p[$0]) }
     }
 
     private func failed(_ text: String) {
@@ -401,8 +425,7 @@ struct TuneSettings: Sendable {
         var t = TuneSettings()
         t.source = Int32(d.object(forKey: Prefs.hdRadio) as? Int ?? Prefs.defaultHdRadio)
         if !(d.object(forKey: Prefs.gainAuto) as? Bool ?? true) {
-            let db = d.object(forKey: Prefs.gainDb) as? Double ?? Prefs.defaultGainDb
-            t.gainTenthsDb = Int32((db * 10).rounded())
+            t.gainTenthsDb = Int32(d.object(forKey: Prefs.gainTenths) as? Int ?? Prefs.defaultGainTenths)
         }
         return t
     }
