@@ -47,6 +47,11 @@ final class Radio {
     private(set) var gainWatch: GainWatch?
     /// Times Core Audio found no audio ready while playing (macaudio's gap count).
     private(set) var gaps: UInt64 = 0
+    /// 2b-3: why a synced station is "weak" - "audio errors" / "no audio yet" - or nil
+    /// (MainActivity.weakReason()). For the signal line and the Sync row.
+    private(set) var weak: String?
+    /// 2b-3: the VFD's stereo dot: what you HEAR is stereo (MainActivity.stereoHeard()).
+    private(set) var stereoLit = false
 
     // ---- the engine queue and its bookkeeping ----
     @ObservationIgnored private let engine = DispatchQueue(label: "io.github.derek20la.hidefradio.engine",
@@ -58,9 +63,20 @@ final class Radio {
     @ObservationIgnored private var timer: Timer?
     @ObservationIgnored private var ticks = 0
     @ObservationIgnored private let log = Logger(subsystem: "io.github.derek20la.hidefradio.mac", category: "radio")
+    /// 2b-3: when the last tune was asked for (nowMs) - "sound after" counts from here.
+    @ObservationIgnored private var tuneStartMs: Int64 = 0
+    /// 2b-3: weakReason()'s memory - the CRC error count last second, and when it last went up.
+    @ObservationIgnored private var lastCrcErrors = 0
+    @ObservationIgnored private var crcErrorAtMs: Int64 = -1
 
-    private static let freqKey = "freqHz"                  // UserDefaults: the last station
+    private static let freqKey = Prefs.freqHz              // UserDefaults: the last station
     static let defaultFreqHz = 101_100_000                 // the Android app's first station
+    // MainActivity's "weak" limits: CRC errors in the last 5 s, or synced 5 s (AM: 10 s) without audio.
+    private static let weakHoldMs: Int64 = 5_000
+    private static let weakNoAudioMs = 5_000
+    private static let weakNoAudioAmMs = 10_000            // 9c: AM's first audio comes ~6-7 s after sync
+    /// RDS program-type names: North America's (RBDS) - the Mac uses the Americas' settings so far.
+    let rbds = true
     // = engine.cpp: below this the engine plays AM. nonisolated: a constant, read from any thread
     // (frequencyText / parseFrequency).
     nonisolated static let amBelowHz = 30_000_000
@@ -80,11 +96,12 @@ final class Radio {
         problem = nil
         signal = .none
         let hz = freqHz
-        let settings = TuneSettings()
+        let settings = TuneSettings.current()
+        let source = SourceChoice.current()                     // 2b-3: Settings - a dongle or rtl_tcp
+        tuneStartMs = Radio.nowMs()
         let my = seq.withLock { $0 += 1; return $0 }
         engine.async { [seq, self] in
-            // 2b-3: the dongle chosen in Settings, or an rtl_tcp server. For now the first dongle.
-            let report = takeText(hidef_open_usb_index(0))
+            let report = source.open()
             guard hidef_is_dongle_open() else {
                 Task { @MainActor in self.failed("No dongle open. \(report)") }
                 return
@@ -127,6 +144,8 @@ final class Radio {
         signal = .none
         programs = []
         gainWatch = nil
+        weak = nil
+        stereoLit = false
         engine.async { Radio.closeAll() }
     }
 
@@ -159,7 +178,8 @@ final class Radio {
         programs = []
         program = 0
         gainWatch = nil
-        let settings = TuneSettings()
+        let settings = TuneSettings.current()
+        tuneStartMs = Radio.nowMs()
         let my = seq.withLock { $0 += 1; return $0 }
         engine.async { [seq, self] in
             guard seq.withLock({ $0 }) == my else { return }    // a newer tune is waiting: skip this one
@@ -234,11 +254,47 @@ final class Radio {
         guard isOn else { return }
         ticks += 1
         gaps = hidef_mac_audio_gaps()
-        if retuning { return }                                  // (Signal.none until it's tuned)
-        signal = Signal.parse(takeText(hidef_get_signal()))
-        programs = ProgramInfo.parse(takeText(hidef_get_programs()))
-        watchGain()
-        if ticks % 2 == 0 { measureAlignment() }               // RadioService's alignWatcher: every 2 s
+        if !retuning {                                          // (Signal.none until it's tuned)
+            signal = Signal.parse(takeText(hidef_get_signal()))
+            programs = ProgramInfo.parse(takeText(hidef_get_programs()))
+            watchGain()
+            if ticks % 2 == 0 { measureAlignment() }           // RadioService's alignWatcher: every 2 s
+        }
+        weak = weakReason(signal)                               // 2b-3 (also while tuning: it starts over)
+        stereoLit = stereoHeard(signal)
+    }
+
+    /// MainActivity.weakReason() (M10c step 3): why a synced station is "weak", or nil. Synced only
+    /// means the HD signal was found; the sound can still be missing or break up. So: damaged audio
+    /// packets (CRC errors) in the last 5 s, or synced a while and still no audio. (Not BER alone.)
+    private func weakReason(_ s: Signal) -> String? {
+        // CRC errors only count up; a smaller number = another station or program -> start over.
+        let now = Radio.nowMs()
+        if s.crcErrors > lastCrcErrors { crcErrorAtMs = now }
+        else if s.crcErrors < lastCrcErrors { crcErrorAtMs = -1 }
+        lastCrcErrors = s.crcErrors
+        if !s.synced || s.holding { return nil }
+        if crcErrorAtMs >= 0 && now - crcErrorAtMs < Radio.weakHoldMs { return "audio errors" }
+        let noAudioMs = s.am ? Radio.weakNoAudioAmMs : Radio.weakNoAudioMs
+        if s.audioMs < 0 && s.syncMs >= 0 && s.tunedMs - s.syncMs > noAudioMs { return "no audio yet" }
+        return nil
+    }
+
+    /// MainActivity.stereoHeard() (build 21): the VFD's stereo dot - lit while what you HEAR is
+    /// stereo: analog FM / AM stereo playing (at least half), or a stereo HD program in sync;
+    /// unchanged during a 0.5 s crossfade, so it doesn't flicker when the blend moves.
+    private func stereoHeard(_ s: Signal) -> Bool {
+        if !isOn { return false }
+        if s.auto && (s.blendState == "toHd" || s.blendState == "toAnalog") { return stereoLit }
+        if s.analog { return s.am ? s.amStereoPct >= 50 : s.fmStereoPct >= 50 }
+        return s.synced && s.hdStereo
+    }
+
+    /// 2b-3: the details' "sound after": from asking for the station until it played (stopping the
+    /// old one, the gain search, the pre-buffer) - RadioService.soundMs(). -1 = not yet.
+    var soundMs: Int {
+        let started = hidef_mac_audio_started_ms()
+        return !retuning && started > 0 && started >= tuneStartMs ? Int(started - tuneStartMs) : -1
     }
 
     /// The gain watchdog (engine.h, hidef_watch_gain; RadioService.watchGain()): a control call,
@@ -286,20 +342,35 @@ final class Radio {
         Int64(clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1_000_000)
     }
 
-    // ====================================== for the window ======================================
+    // ====================================== settings (2b-3) ======================================
 
-    /// The signal line under the song: sync, the blend, MER, BER, gain.
-    var signalLine: String {
-        if !isOn { return problem == nil ? "Off" : "" }
-        if retuning { return "Tuning \(Radio.frequencyText(freqHz)) …" }
-        let s = signal
-        var parts = [s.synced ? "HD sync" : "no HD"]
-        if s.audioSource == "auto" && !s.blendState.isEmpty { parts.append("blend \(s.blendState)") }
-        if !s.am { parts.append(String(format: "MER %.1f / %.1f dB", s.merLower, s.merUpper)) }
-        parts.append(s.ber < 0 ? "BER -" : String(format: "BER %.2f %%", s.ber * 100))
-        parts.append(s.gainDb < 0 ? "gain AGC" : String(format: "gain %.1f dB", s.gainDb) + (s.gainAuto ? " auto" : ""))
-        return parts.joined(separator: "  ·  ")
+    /// Settings: "HD Radio" changed - live, faded in (as the Android setting).
+    func hdRadioChanged() {
+        guard isOn else { return }
+        let source = TuneSettings.current().source
+        engine.async { hidef_set_audio_source(source) }
     }
+
+    /// Settings: the gain changed. A manual gain is set live, no gap (hidef_set_gain); back to
+    /// Auto needs a new tune - the auto-gain measures before the stream starts (engine.cpp).
+    func gainChanged() {
+        guard isOn else { return }
+        let gain = TuneSettings.current().gainTenthsDb
+        if gain < 0 { tune(freqHz) } else { engine.async { _ = hidef_set_gain(gain) } }
+    }
+
+    /// Settings: the dongles librtlsdr can see, one "index<TAB>maker<TAB>product<TAB>serial" line
+    /// each (hidef_list_dongles) - asked on the engine queue, in line with the control calls.
+    func dongleList() async -> [String] {
+        await withCheckedContinuation { done in
+            engine.async {
+                let text = takeText(hidef_list_dongles())
+                done.resume(returning: text.split(separator: "\n").map(String.init))
+            }
+        }
+    }
+
+    // ====================================== for the window ======================================
 
     /// 95500000 -> "95.5 MHz", 1260000 -> "1260 kHz".
     nonisolated static func frequencyText(_ hz: Int) -> String {
@@ -318,16 +389,64 @@ final class Radio {
     }
 }
 
-/// What a tune sends to the engine (RadioService.startStream()). For now the app's defaults for
-/// the Americas, as hidefradio uses them; 2b-3 makes the gain and "HD Radio" settable.
+/// What a tune sends to the engine (RadioService.startStream()): "HD Radio" and the gain from
+/// Settings (2b-3), the rest the app's defaults for the Americas, as hidefradio uses them.
 struct TuneSettings: Sendable {
     var source: Int32 = 2               // "HD Radio": 2 = Auto (the blend), 0 = digital only, 1 = analog only
     var gainTenthsDb: Int32 = -1        // -1 = auto (the engine's gain search and watchdog)
+
+    /// As set in the Settings window (SettingsView; nothing set = the defaults).
+    static func current() -> TuneSettings {
+        let d = UserDefaults.standard
+        var t = TuneSettings()
+        t.source = Int32(d.object(forKey: Prefs.hdRadio) as? Int ?? Prefs.defaultHdRadio)
+        if !(d.object(forKey: Prefs.gainAuto) as? Bool ?? true) {
+            let db = d.object(forKey: Prefs.gainDb) as? Double ?? Prefs.defaultGainDb
+            t.gainTenthsDb = Int32((db * 10).rounded())
+        }
+        return t
+    }
+
     var unmatchedPlaysHd = true         // Settings.unmatchedPlaysHd: default "play the HD"
     var stereoMode: Int32 = 0           // FM stereo: auto (blend to mono when noisy)
     var deemphasisUs: Int32 = 75        // FmBand.AMERICAS
     var amBandwidthHz: Int32 = 5000     // Settings.amBandwidthHz: default
     var amDeemphasis = true             // Settings.amDeemphasis: default on
+}
+
+/// Where the samples come from (Settings, 2b-3): a USB dongle by its number (as
+/// hidef_list_dongles() numbers them), or an rtl_tcp server ("host:port", port 1234 if none is
+/// given). Read at each Start.
+struct SourceChoice: Sendable {
+    var tcp = false
+    var dongle = 0
+    var host = ""
+    var port: Int32 = 1234
+
+    static func current() -> SourceChoice {
+        let d = UserDefaults.standard
+        var c = SourceChoice()
+        c.tcp = (d.string(forKey: Prefs.source) ?? Prefs.defaultSource) == "tcp"
+        c.dongle = d.object(forKey: Prefs.dongle) as? Int ?? 0
+        let server = (d.string(forKey: Prefs.tcpServer) ?? "").trimmingCharacters(in: .whitespaces)
+        if let colon = server.lastIndex(of: ":"), let p = Int32(server[server.index(after: colon)...]) {
+            c.host = String(server[..<colon])
+            c.port = p
+        } else {
+            c.host = server
+        }
+        return c
+    }
+
+    /// The engine queue: opens it. Returns the engine's report - what it found, or why it failed
+    /// (an rtl_tcp server that doesn't answer takes up to ~8 s - engine.h).
+    func open() -> String {
+        if tcp {
+            if host.isEmpty { return "rtl_tcp: no server set (Settings)" }
+            return takeText(hidef_open_tcp(host, port))
+        }
+        return takeText(hidef_open_usb_index(Int32(dongle)))
+    }
 }
 
 /// The engine's gain watchdog's answer (hidef_gain_watch in engine.h, which explains each value),

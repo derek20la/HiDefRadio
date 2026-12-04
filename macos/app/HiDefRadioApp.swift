@@ -7,7 +7,9 @@
 //   - Radio.swift          the radio - RadioService's job on Android: the engine queue, tuning,
 //                          the once-a-second readings and gain watchdog, the 2 s alignment;
 //   - Signal.swift         the signal details and the programs, read as the Android app reads them;
-//   - RadioView.swift      the window (2b-2: the radio; 2b-3: the tablet's two panes).
+//   - Details.swift        what the details table and the signal line say (MainActivity's, ported);
+//   - RadioView.swift      the window: the tablet's two panes - the radio | the signal details;
+//   - SettingsView.swift   the Settings window (⌘,): the source, the gain, "HD Radio".
 
 import AppKit
 import SwiftUI
@@ -20,9 +22,14 @@ struct HiDefRadioApp: App {
     var body: some Scene {
         // One radio, one window (Window, not WindowGroup: File > New would make a second one).
         Window("HiDef Radio", id: "radio") {
-            RadioView(radio: Radio.shared)
+            RadioWindow(radio: Radio.shared)
         }
         .windowResizability(.contentMinSize)
+
+        // 2b-3: HiDef Radio > Settings… (⌘,) and the ⚙ beside the HD buttons.
+        Settings {
+            SettingsView()
+        }
     }
 }
 

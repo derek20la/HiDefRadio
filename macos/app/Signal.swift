@@ -1,16 +1,16 @@
-// Signal.swift - what the engine says about the station (macOS port, step 2b-2): the signal
-// details and the programs on the air, read the way the Android app reads them.
+// Signal.swift - what the engine says about the station (macOS port, steps 2b-2 / 2b-3): the
+// signal details and the programs on the air, read the way the Android app reads them.
 
 import Foundation
 
-/// The signal details: hidef_get_signal()'s "key=value" lines (engine.cpp lists the keys), read as
-/// Signal.parse() in the Android app's Signal.kt reads them. A key that is missing or doesn't read
-/// as a number gives the same default as there. 2b-2 names the keys the window uses; 2b-3 adds the
-/// details table's.
+/// The signal details: hidef_get_signal()'s "key=value" lines (engine.cpp lists the keys), read
+/// exactly as Signal.parse() in the Android app's Signal.kt reads them - 2b-3: every key, each
+/// with Signal.kt's default when it is missing or doesn't read as a number, the same trimming, and
+/// its derived values. (Signal.kt explains each one; the comments here are short.)
 struct Signal: Sendable {
     let values: [String: String]
 
-    /// Nothing known (the radio is off, or tuning) - Android's Signal.NONE.
+    /// Nothing known (the radio is off, or tuning) - Android's Signal.NONE = parse("").
     static let none = Signal(values: [:])
 
     /// "merLower=12.3" -> values["merLower"] = "12.3". Split at the FIRST "=" only, so a station
@@ -24,22 +24,157 @@ struct Signal: Sendable {
         return Signal(values: v)
     }
 
-    // Signal.kt's four readers.
+    // Signal.kt's four readers (its long() is Int here), plus its .trim() and .ifEmpty { }.
     func str(_ key: String) -> String { values[key] ?? "" }
     func bool(_ key: String) -> Bool { values[key] == "1" }
     func float(_ key: String, _ orElse: Float = -1) -> Float { values[key].flatMap { Float($0) } ?? orElse }
     func int(_ key: String, _ orElse: Int = -1) -> Int { values[key].flatMap { Int($0) } ?? orElse }
+    func trimmed(_ key: String) -> String { str(key).trimmingCharacters(in: .whitespacesAndNewlines) }
+    func str(_ key: String, ifEmpty: String) -> String { let s = str(key); return s.isEmpty ? ifEmpty : s }
 
-    var synced: Bool { bool("synced") }               // HD sync to SHOW (with the 1.5 s grace)
-    var station: String { str("station") }           // the HD station's name ("" = not yet)
+    // ---- HD ----
+    var synced: Bool { bool("synced") }               // what to SHOW (with the 1.5 s grace period)
+    var locked: Bool { bool("locked") }               // the real sync state right now
+    var everSynced: Bool { bool("everSynced") }
+    var mode: String { str("mode") }                  // e.g. "MP1"
     var am: Bool { bool("am") }                       // an AM station (no MER)
+    var offsetHz: Int { Int(float("offsetHz", 0)) }
     var merLower: Float { float("merLower", 0) }      // MER of each sideband, dB
     var merUpper: Float { float("merUpper", 0) }
+    var merCount: Int { int("merCount", 0) }
+    var berCount: Int { int("berCount", 0) }
     var ber: Float { float("ber") }                   // bit error rate 0..1 (-1 = none yet)
+    var berAvg: Float { float("berAvg") }
+    var berMin: Float { float("berMin") }
+    var berMax: Float { float("berMax") }
+    var kbps: Float { float("kbps", 0) }
+    var crcErrors: Int { int("crcErrors", 0) }
+    var syncMs: Int { int("syncMs") }                 // ms from tuning to the first sync / audio (-1 = not yet)
+    var audioMs: Int { int("audioMs") }
+    var tunedMs: Int { int("tunedMs", 0) }            // ms since tuning
+    var station: String { trimmed("station") }
+    var slogan: String { trimmed("slogan") }
+    var hdOn: Bool { bool("hdOn") }                   // the HD decoder runs (off in Analog only)
+    var hdStereo: Bool { bool("hdStereo") }
+    var hdSearch: String { str("hdSearch", ifEmpty: "on") }   // on / rest / look (build 9)
+    var hdLookIn: Int { int("hdLookIn", 0) }
+
+    // ---- gain ----
+    var direct: Bool { bool("direct") }               // direct sampling: no tuner gain
+    var gainNoEffect: Bool { bool("gainNoEffect") }   // rtl_tcp on AM: the gain changes nothing
+    var gainSwept: Bool { bool("gainSwept") }
+    var gainQuality: Int { Int(float("gainQuality", -1)) }
     var gainDb: Float { float("gainDb") }             // tuner gain (-1 = the tuner's AGC)
     var gainAuto: Bool { bool("gainAuto") }
+    var peakDbfs: Float { float("peakDbfs", -99) }    // "no value" = -99 (quiet)
+    var gainRemembered: Bool { bool("gainRemembered") }
+    var gainSearchMs: Int { int("gainSearchMs") }
+
+    // ---- what plays: the analog, the blend ----
     var audioSource: String { str("audioSource") }    // hd / analog / auto
-    var blendState: String { str("blendState") }      // Auto's blend: analog / toHd / hd / toAnalog ...
+    var analog: Bool { audioSource == "analog" || (audioSource == "auto" && str("blendState") == "analog") }
+    var auto: Bool { audioSource == "auto" }
+    var demodOn: Bool { bool("demodOn") }
+    var fmCarrierDb: Float { float("fmCarrierDb", -99) }
+    var fmQuietDb: Float { float("fmQuietDb", -99) }
+    var fmOffsetHz: Int { Int(float("fmOffsetHz", 0)) }
+    var fmLoadPct: Int { int("fmLoadPct", 0) }
+    var fmStereoMode: String { str("fmStereoMode", ifEmpty: "auto") }
+    var fmPilot: Bool { bool("fmPilot") }
+    var fmPilotPct: Float { float("fmPilotPct", 0) }
+    var fmStereoPct: Int { int("fmStereoPct", 0) }
+    var hdLoadPct: Int { int("hdLoadPct", 0) }
+    var cpuCore: Int { int("cpuCore", -1) }
+    var cpuMhz: Int { int("cpuMhz", -1) }
+    var cpuMaxMhz: Int { int("cpuMaxMhz", -1) }
+    var blendState: String { str("blendState", ifEmpty: "off") }
+    var blendAligned: Bool { bool("blendAligned") }
+    var blendMismatch: Bool { bool("blendMismatch") }
+    var blendToHd: Int { int("blendToHd", 0) }
+    var blendToAnalog: Int { int("blendToAnalog", 0) }
+    var blendDips: Int { int("blendDips", 0) }
+    var blendHdSecs: Int { int("blendHdSecs", 0) }
+    var blendSinceSecs: Int { int("blendSinceSecs", 0) }
+    var blendMatchDb: Float { float("blendMatchDb", 0) }
+    var blendReason: String { str("blendReason") }
+    var blendSilent: Bool { bool("blendSilent") }
+    var blendSilentSecs: Int { int("blendSilentSecs", 0) }
+    var blendSilences: Int { int("blendSilences", 0) }
+
+    // ---- the alignment and the dongle's clock ----
+    var alignState: String { str("alignState", ifEmpty: "waiting") }
+    var alignMs: Float { float("alignMs", 0) }
+    var alignFrames: Int { int("alignFrames", 0) }
+    var alignCorr: Float { float("alignCorr", 0) }
+    var alignGainDb: Float { float("alignGainDb", 0) }
+    var alignCount: Int { int("alignCount", 0) }
+    var alignTries: Int { int("alignTries", 0) }
+    var alignJumps: Int { int("alignJumps", 0) }
+    var clockState: String { str("clockState", ifEmpty: "off") }
+    var clockPpm: Float { float("clockPpm", 0) }
+    var clockUnused: String { str("clockUnused") }
+    var clockUnusedPpm: Float { float("clockUnusedPpm", 0) }
+
+    // ---- RDS, and whose station this is ----
+    var rdsSync: Bool { bool("rdsSync") }
+    var rdsBler: Int { int("rdsBler", 100) }
+    var rdsPi: String { trimmed("rdsPi") }
+    var rdsCall: String { trimmed("rdsCall") }
+    var rdsCallMaybe: String { trimmed("rdsCallMaybe") }
+    var rdsPs: String { trimmed("rdsPs") }
+    var rdsPsSecs: Int { int("rdsPsSecs", 0) }
+    var rdsPsChanges: Int { int("rdsPsChanges", 0) }
+    var rdsRt: String { trimmed("rdsRt") }
+    var rdsPsText: String { trimmed("rdsPsText") }
+    var rdsRtOther: String { trimmed("rdsRtOther") }
+    var rdsTitle: String { trimmed("rdsTitle") }
+    var rdsArtist: String { trimmed("rdsArtist") }
+    var rdsPty: Int { int("rdsPty", -1) }
+    var hdSame: Int { int("hdSame", 0) }              // HD_SAME_... (below)
+    var hdSameCall: String { trimmed("hdSameCall") }
+    var hdOtherName: String { trimmed("hdOtherName") }
+    var hdOwnPi: String { trimmed("hdOwnPi") }
+    var hdContest: Int { int("hdContest", 0) }        // HD_CONTEST_... (below)
+
+    // ---- analog AM ----
+    var amLocked: Bool { bool("amLocked") }
+    var amCarrierDb: Float { float("amCarrierDb", -99) }
+    var amSnrDb: Float { float("amSnrDb", -99) }
+    var amOffsetHz: Float { float("amOffsetHz", 0) }
+    var amPilot: Bool { bool("amPilot") }
+    var amPilotPct: Float { float("amPilotPct", 0) }
+    var amStereoPct: Int { int("amStereoPct", 0) }
+    var amBandwidth: Int { int("amBandwidth", 5000) }
+    var amDeemph: Bool { int("amDeemph", 1) != 0 }
+    var sourceLost: Bool { bool("sourceLost") }
+
+    // ---- derived (Signal.kt's own) ----
+    /// The HD search rests on a station without HD (build 9).
+    var hdResting: Bool { hdSearch == "rest" || hdSearch == "look" }
+    /// The HD here is ANOTHER station's - once the audio has said so too (M12 step 2).
+    var otherHd: Bool { hdSame == Signal.HD_SAME_NO && (alignState == "nomatch" || hdContest == Signal.HD_CONTEST_CONFIRMED) }
+    /// Two stations share this frequency, and the analog now is the HD station's own again (build 13).
+    var ownAnalogBack: Bool {
+        hdContest == Signal.HD_CONTEST_CONFIRMED && !hdOwnPi.isEmpty && rdsPi.lowercased() == hdOwnPi.lowercased()
+    }
+    /// The HD stands alone: the analog here is another station's (build 10).
+    var blendAlone: Bool { blendState == "alone" }
+    /// Synced a moment ago, lost it, and still inside the grace period.
+    var holding: Bool { synced && !locked }
+
+    static let PS_SCROLLING_CHANGES = 3               // a PS changed this often = scrolling text (build 36)
+    static let HD_SAME_UNKNOWN = 0, HD_SAME_YES = 1, HD_SAME_NO = 2              // = blend::SameStation
+    static let HD_CONTEST_NONE = 0, HD_CONTEST_SUSPECTED = 1, HD_CONTEST_CONFIRMED = 2   // = ident::CONTEST_*
+
+    /// 0.000131 -> "0.01%", -1 -> "-" (always a dot).
+    static func percent(_ ber: Float, _ decimals: Int = 2) -> String {
+        ber < 0 ? "-" : String(format: "%.\(decimals)f%%", ber * 100)
+    }
+
+    /// 2160 -> "2.16 s", -1 -> "-".
+    static func seconds(_ ms: Int) -> String {
+        ms < 0 ? "-" : String(format: "%.2f s", Double(ms) / 1000)
+    }
 }
 
 /// One program on the air: a line of hidef_get_programs() - number (0 = HD1), type, the

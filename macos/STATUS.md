@@ -218,6 +218,27 @@
   inside the bundle and codesign refused it - policy CMP0157 NEW (CMake 3.29+), which needed one
   fresh `macos/build`. Build: 0 warnings; `HiDefRadio.app` signed adhoc, 1.4.2 / 46. Derek, with
   the V4: it played, tuned, switched programs, and quit cleanly while playing.
+- **2b-3, the tablet's two panes and the settings (coded 2026-12-04; test = build 47):**
+  - Signal.swift: a full port of Signal.kt's parse() - every key with its default and trimming,
+    its derived values (holding, hdResting, otherHd, ownAnalogBack, blendAlone), constants and
+    percent() / seconds().
+  - Details.swift (new): MainActivity's details table ported row for row and word for word
+    (signalDetails, analogRow / analogAmRow / cpuLine, rdsRow, blendRow, alignRow, watchdogRow -
+    from the engine's GainWatch; overload values red), its signal line with the coloured ●
+    (updateSignal, analogLine / analogAmLine / hdInBrackets: the S-meter bars, ST, RDS, weak), and
+    Rds.kt's RBDS / RDS program-type names. Not ported yet: the FCC station row (no station list
+    on the Mac), the "other station's HD" notice.
+  - Radio.swift: MainActivity's weakReason() and stereoHeard() (the VFD's ● dot), "sound after"
+    (RadioService.soundMs: from the tune request to the first audio - macaudio got
+    `hidef_mac_audio_started_ms()`, on the app's clock); the settings applied as on Android.
+  - RadioView.swift: the tablet's two panes. Left: ❮ VFD (the digits over their ghosts, "● HD"
+    lights, the unit) ❯, Start / Stop, the station field, the HD buttons and ⚙, station / program
+    line / song (HD, or RDS on the analog), the ● signal line, the source report + audio gaps.
+    Right: "Signal details", always open.
+  - SettingsView.swift (new, ⌘,): the source (a dongle from hidef_list_dongles, or an rtl_tcp
+    host:port - at the next Start), the gain (Automatic, or a manual slider - live when let go;
+    back to Automatic = a new tune), "HD Radio" Auto / Digital only / Analog only (live).
+  - Build: 0 warnings.
 
 ## Step 1: the Mac command-line radio (done, 2026-12-03; build 45 tested on the MacBook)
 
