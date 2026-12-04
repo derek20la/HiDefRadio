@@ -17,8 +17,10 @@
   PLAN.md, "How step 2 is done"): 2a-1 and 2a-2 done (below) - the engine runs the watchdog;
   build 46, phone test passed (2026-12-03). 2b, the SwiftUI window: 2b-0 to 2b-3 done (below);
   build 47, its Mac test, passed (2026-12-03); build 48, the gain control without the slider,
-  passed too. Next for the Mac app: PLAN.md's "later" list (remembered gain, the FCC station
-  list, logos and art, presets, recording...).
+  build 49, remembered gain, and build 50, "Tuning…" while a tune is under way, passed too -
+  build 51 took "Tuning…" out of the Android app again (Derek: not needed there; the Mac keeps
+  it). Next for the Mac app: the rest of PLAN.md's "later" list (the FCC station list, logos and
+  art, presets, recording...).
   Still open from the field test: the 1.4.2 release (builds 42 + 43, by merging macos-port into
   main), KIOZ alignment, the AM aligner's slow start, `app/build.gradle.kts` CRLF. It brings the macOS libusb backend into
   `core/CMakeLists.txt`, and the first real test of `hidef_open_usb_index` / `hidef_list_dongles`
@@ -294,7 +296,8 @@
   new string `signal_tuning`) and the details one row "Radio: tuning…". Mac also: the first reading
   right when a tune finishes (`readSignal()` in tunedDone), not at the next tick. Builds: Mac 0
   warnings; assembleDebug 0 warnings.
-- **Build 51, Android back as it was (2026-12-03; test = build 51, phone):** Derek, after build
+- **Build 51, Android back as it was (done 2026-12-03; build 51, phone test passed - "as before":
+  a tune says "Searching for HD…" again, no "Tuning…"):** Derek, after build
   50's phone test: "it fixed a problem that really didn't exist" on Android. Signal.kt,
   MainActivity.kt and strings.xml restored exactly as before the fix (`git checkout 6dc113e~1 --`
   the three files: 16 lines out, nothing else had touched them). The Mac keeps "Tuning…" (its
