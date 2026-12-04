@@ -262,7 +262,15 @@
   open, librtlsdr's R820T / R828D table (29 steps, 0.0-49.6 dB - the V4's tuner). The manual gain
   is now stored in tenths ("gainTenths", default 297 = 29.7 dB) and snapped to the dongle's
   nearest step; build 47's slider value ("gainDb") isn't carried over. Build: 0 warnings.
-- **Build 49, remembered gain (coded 2026-12-03; Mac test = build 49):** `GainMemory.swift`, the
+- **Build 49, remembered gain (done 2026-12-03; build 49, Mac test passed):** Derek, with the V4:
+  works as described - the first tune "searched", 1 station remembered after ~30 s, the next tune
+  "(auto, remembered)" with a shorter "sound after", Forget -> 0 and a search again. Seen in
+  passing (not build 49's): right after Start, for a blink, the signal line said "Searching for
+  HD…" and the details "off (Digital only)" before Auto. Cause: until the first reading the window
+  shows `Signal.none`'s defaults with running = on (demodOn = false reads as Digital only) - the
+  Android app does the same (MainActivity: running = the service exists, Signal.NONE while
+  retuning); the Mac also waits up to 1 s after a tune for its first reading.
+  Build 49's code: `GainMemory.swift`, the
   Android app's GainMemory.kt line for line (UserDefaults dictionaries "gainMemory": frequency ->
   tenths, "gainQuality": frequency -> gain * 1000 + quality; get / quality / set - writing only
   what changed / count / clear). Radio: each tune on Automatic hands the engine the remembered
