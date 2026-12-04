@@ -262,6 +262,15 @@
   open, librtlsdr's R820T / R828D table (29 steps, 0.0-49.6 dB - the V4's tuner). The manual gain
   is now stored in tenths ("gainTenths", default 297 = 29.7 dB) and snapped to the dongle's
   nearest step; build 47's slider value ("gainDb") isn't carried over. Build: 0 warnings.
+- **Build 49, remembered gain (coded 2026-12-03; Mac test = build 49):** `GainMemory.swift`, the
+  Android app's GainMemory.kt line for line (UserDefaults dictionaries "gainMemory": frequency ->
+  tenths, "gainQuality": frequency -> gain * 1000 + quality; get / quality / set - writing only
+  what changed / count / clear). Radio: each tune on Automatic hands the engine the remembered
+  gain and its quality note (hidef_start_stream's hint, as RadioService.startStream(); before:
+  -1 / -1, the full search every time); when the watchdog's answer says "remember" it is stored
+  (GainWatch now carries remember / freqHz / rememberTenths / rememberQuality). Settings:
+  "Remembered gains" - the count and "Forget remembered gains…" (asks first). hidefradio still
+  passes no hint (a test tool: the full search every tune). Build: 0 warnings.
 
 ## Step 1: the Mac command-line radio (done, 2026-12-03; build 45 tested on the MacBook)
 

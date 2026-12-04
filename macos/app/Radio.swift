@@ -56,6 +56,8 @@ final class Radio {
     /// asked from the engine each time a dongle opens (hidef_get_gain_steps) and remembered for
     /// when the radio is off. Before the first open: the R820T / R828D list (the V4's tuner).
     private(set) var gainSteps: [Int]
+    /// Build 49: for how many stations an auto gain is remembered (GainMemory) - for Settings.
+    private(set) var rememberedGains = GainMemory.count()
 
     // ---- the engine queue and its bookkeeping ----
     @ObservationIgnored private let engine = DispatchQueue(label: "io.github.derek20la.hidefradio.engine",
@@ -108,6 +110,7 @@ final class Radio {
         signal = .none
         let hz = freqHz
         let settings = TuneSettings.current()
+        let hint = Radio.gainHint(hz, settings)                 // build 49: the remembered gain
         let source = SourceChoice.current()                     // 2b-3: Settings - a dongle or rtl_tcp
         tuneStartMs = Radio.nowMs()
         let my = seq.withLock { $0 += 1; return $0 }
@@ -125,7 +128,7 @@ final class Radio {
             }
             let steps = Radio.tunerGainSteps()                  // build 48: for the Settings' gain menu
             // Not stopped or retuned meanwhile? (A newer tune queued after this job tunes itself.)
-            let tuned = seq.withLock({ $0 }) == my ? Radio.startStream(hz, settings) : ""
+            let tuned = seq.withLock({ $0 }) == my ? Radio.startStream(hz, settings, hint) : ""
             if !tuned.isEmpty { hidef_mac_audio_start() }
             Task { @MainActor in self.opened(report, steps: steps, tuned: tuned, seq: my) }
         }
@@ -203,13 +206,14 @@ final class Radio {
         program = 0
         gainWatch = nil
         let settings = TuneSettings.current()
+        let hint = Radio.gainHint(hz, settings)                 // build 49: the remembered gain
         tuneStartMs = Radio.nowMs()
         let my = seq.withLock { $0 += 1; return $0 }
         engine.async { [seq, self] in
             guard seq.withLock({ $0 }) == my else { return }    // a newer tune is waiting: skip this one
             hidef_mac_audio_stop()                              // stop playing the old station ...
             hidef_stop_stream()                                 // ... and its stream
-            let tuned = Radio.startStream(hz, settings)
+            let tuned = Radio.startStream(hz, settings, hint)
             hidef_mac_audio_start()
             Task { @MainActor in self.tunedDone(tuned, seq: my) }
         }
@@ -243,9 +247,24 @@ final class Radio {
         engine.async { hidef_set_program(Int32(p)) }
     }
 
+    /// What a tune hands the engine as the gain to try first (RadioService.startStream()): on
+    /// Automatic, the gain remembered for this frequency (GainMemory; -1 = none), with what is known
+    /// about it (FM: tested, and how good its HD was then; -1 = nothing). A manual gain: none.
+    private static func gainHint(_ hz: Int, _ s: TuneSettings) -> GainHint {
+        guard s.gainTenthsDb < 0 else { return GainHint(tenths: -1, quality: -1) }
+        let tenths = GainMemory.get(hz)
+        return GainHint(tenths: tenths, quality: tenths >= 0 ? GainMemory.quality(hz, tenths) : -1)
+    }
+
+    /// Settings: forget every remembered gain (Android's Settings > Storage > Clear saved data).
+    func forgetGains() {
+        GainMemory.clear()
+        rememberedGains = 0
+    }
+
     /// The engine queue: the settings and the stream, in RadioService.startStream()'s order.
     /// Returns the tune's one-line report.
-    nonisolated private static func startStream(_ hz: Int, _ s: TuneSettings) -> String {
+    nonisolated private static func startStream(_ hz: Int, _ s: TuneSettings, _ hint: GainHint) -> String {
         hidef_set_audio_source(s.source)
         hidef_set_blend_unmatched(s.unmatchedPlaysHd)
         hidef_set_stereo_mode(s.stereoMode)
@@ -254,8 +273,8 @@ final class Radio {
         hidef_set_am_deemphasis(s.amDeemphasis)
         hidef_set_channel_calls("", false)                     // no FCC list on the Mac yet
         hidef_set_hd_owner("", -1)                             // no saved logos yet
-        // -1 / -1: no remembered gain yet (later) - the full gain search runs.
-        return takeText(hidef_start_stream(Int32(hz), s.gainTenthsDb, -1, -1))
+        // Build 49: with the remembered gain (-1 / -1 = none: the full gain search runs).
+        return takeText(hidef_start_stream(Int32(hz), s.gainTenthsDb, Int32(hint.tenths), Int32(hint.quality)))
     }
 
     // ====================================== once a second ======================================
@@ -339,14 +358,20 @@ final class Radio {
         return GainWatch(w)
     }
 
-    /// What the watchdog did: a change is logged (the Android app's "Gain watchdog: ..." line).
-    /// What it says may be remembered isn't stored on the Mac yet (later: remembered gains).
+    /// What the watchdog did: a change is logged (the Android app's "Gain watchdog: ..." line), and
+    /// a gain that has worked a while is remembered for this station (build 49; RadioService did
+    /// GainMemory.set the same way). The engine says so every second while it holds; GainMemory
+    /// writes only what changed.
     private func gainWatched(_ answer: GainWatch?) {
         gainBusy = false
         guard let w = answer, isOn else { return }
         gainWatch = w
         if w.action == Int(HIDEF_WATCH_CHANGED) {
             log.info("Gain watchdog: \(w.changeLine, privacy: .public)")
+        }
+        if w.remember && GainMemory.set(w.freqHz, w.rememberTenths, w.rememberQuality) {
+            rememberedGains = GainMemory.count()
+            log.info("Remembered \(Double(w.rememberTenths) / 10, format: .fixed(precision: 1)) dB for \(w.freqHz) Hz")
         }
     }
 
@@ -437,6 +462,13 @@ struct TuneSettings: Sendable {
     var amDeemphasis = true             // Settings.amDeemphasis: default on
 }
 
+/// Build 49: the gain a tune tries first - the remembered one (tenths of a dB, -1 = none) and its
+/// quality note (-1 = nothing known). hidef_start_stream's hintTenthsDb / hintQualityTenths.
+struct GainHint: Sendable {
+    let tenths: Int
+    let quality: Int
+}
+
 /// Where the samples come from (Settings, 2b-3): a USB dongle by its number (as
 /// hidef_list_dongles() numbers them), or an rtl_tcp server ("host:port", port 1234 if none is
 /// given). Read at each Start.
@@ -485,8 +517,15 @@ struct GainWatch: Sendable {
     let tries: Int, kept: Int
     let tryingToTenths: Int
     let walking: Bool, berTrying: Bool
+    // Build 49: what may be remembered (GainMemory) - remember = this gain has worked a while on freqHz.
+    let remember: Bool
+    let freqHz: Int, rememberTenths: Int, rememberQuality: Int
 
     init(_ w: hidef_gain_watch) {
+        remember = w.remember
+        freqHz = Int(w.freqHz)
+        rememberTenths = Int(w.rememberTenths)
+        rememberQuality = Int(w.rememberQuality)
         action = Int(w.action)
         fromTenths = Int(w.fromTenths)
         toTenths = Int(w.toTenths)

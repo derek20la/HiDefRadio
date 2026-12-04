@@ -77,7 +77,8 @@ add_executable(HiDefRadio MACOSX_BUNDLE
         app/Signal.swift
         app/Details.swift
         app/RadioView.swift
-        app/SettingsView.swift)
+        app/SettingsView.swift
+        app/GainMemory.swift)
 set_target_properties(HiDefRadio PROPERTIES
         Swift_LANGUAGE_VERSION 6
         MACOSX_BUNDLE_INFO_PLIST ${CMAKE_CURRENT_SOURCE_DIR}/app/Info.plist.in
