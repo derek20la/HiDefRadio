@@ -16,8 +16,8 @@
 - **Now: step 2** (Derek, 2026-12-03: the gain watchdog into the core first, then SwiftUI;
   PLAN.md, "How step 2 is done"): 2a-1 and 2a-2 done (below) - the engine runs the watchdog;
   build 46, phone test passed (2026-12-03). 2b, the SwiftUI window: 2b-0 to 2b-3 done (below);
-  build 47, its Mac test, passed (2026-12-03). Next for the Mac app: the gain control (Derek
-  dislikes the slider, below), then PLAN.md's "later" list (remembered gain, the FCC station
+  build 47, its Mac test, passed (2026-12-03); build 48, the gain control without the slider,
+  passed too. Next for the Mac app: PLAN.md's "later" list (remembered gain, the FCC station
   list, logos and art, presets, recording...).
   Still open from the field test: the 1.4.2 release (builds 42 + 43, by merging macos-port into
   main), KIOZ alignment, the AM aligner's slow start, `app/build.gradle.kts` CRLF. It brings the macOS libusb backend into
@@ -254,7 +254,8 @@
   - **For the next Mac build (Derek, 2026-12-03):** he doesn't like the look of the manual-gain
     slider. Proposed instead: a pop-up menu of the dongle's real gain steps
     (`hidef_get_gain_steps`) with − / + for one step at a time. -> build 48.
-- **Build 48, the gain control (coded 2026-12-03; Mac test = build 48):** Settings' manual gain
+- **Build 48, the gain control (done 2026-12-03; build 48, Mac test passed - Derek: "looks good,
+  works"):** Settings' manual gain
   is a pop-up menu of the tuner's own steps plus − / + (a ControlGroup, each button greyed at its
   end), every pick one live gain change (hidef_set_gain). The steps: Radio.gainSteps, asked from
   the engine each time a dongle opens and remembered (UserDefaults "gainSteps"); before the first
