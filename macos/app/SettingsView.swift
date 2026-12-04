@@ -4,8 +4,9 @@
 //
 // When a change takes effect - as on Android:
 //   - "HD Radio": at once, faded (hidef_set_audio_source);
-//   - a manual gain: at once, no gap (hidef_set_gain) - when the slider is let go; back to
-//     Automatic: a new tune (the gain search runs before the stream starts);
+//   - a manual gain: at once, no gap (hidef_set_gain); back to Automatic: a new tune (the gain
+//     search runs before the stream starts). Build 48: picked from the tuner's own steps - a menu
+//     and - / + - instead of build 47's slider (Derek didn't like its look);
 //   - the source (dongle / rtl_tcp server): at the next Start.
 
 import SwiftUI
@@ -17,10 +18,11 @@ enum Prefs {
     static let dongle = "dongle"            // the dongle's number (as hidef_list_dongles numbers them)
     static let tcpServer = "tcpServer"      // "host:port" of an rtl_tcp server
     static let gainAuto = "gainAuto"        // true = automatic: the gain search at each tune + the watchdog
-    static let gainDb = "gainDb"            // the manual gain, dB
+    static let gainTenths = "gainTenths"    // the manual gain, tenths of a dB (one of the tuner's steps)
+    static let gainSteps = "gainSteps"      // the last dongle's gain steps (Radio.gainSteps)
     static let hdRadio = "hdRadio"          // 2 = Auto (the blend), 0 = Digital only, 1 = Analog only
     static let defaultSource = "usb"
-    static let defaultGainDb = 29.7
+    static let defaultGainTenths = 297      // 29.7 dB, one of the R820T / R828D steps
     static let defaultHdRadio = 2
 }
 
@@ -29,7 +31,7 @@ struct SettingsView: View {
     @AppStorage(Prefs.dongle) private var dongle = 0
     @AppStorage(Prefs.tcpServer) private var tcpServer = ""
     @AppStorage(Prefs.gainAuto) private var gainAuto = true
-    @AppStorage(Prefs.gainDb) private var gainDb = Prefs.defaultGainDb
+    @AppStorage(Prefs.gainTenths) private var gainTenths = Prefs.defaultGainTenths
     @AppStorage(Prefs.hdRadio) private var hdRadio = Prefs.defaultHdRadio
     /// hidef_list_dongles()'s lines: "index<TAB>maker<TAB>product<TAB>serial".
     @State private var dongles: [String] = []
@@ -66,18 +68,34 @@ struct SettingsView: View {
                 Toggle("Automatic (a search at each tune, then the watchdog)", isOn: $gainAuto)
                     .onChange(of: gainAuto) { Radio.shared.gainChanged() }
                 if !gainAuto {
+                    // Build 48: the tuner's own steps - a menu to jump, - / + for one step.
                     HStack {
-                        // Applied when let go: one gain change, not one per step of the drag.
-                        Slider(value: $gainDb, in: 0...49.6, step: 0.1) { editing in
-                            if !editing { Radio.shared.gainChanged() }
+                        Picker("Gain", selection: $gainTenths) {
+                            ForEach(steps, id: \.self) { t in
+                                Text(SettingsView.dbText(t)).tag(t)
+                            }
                         }
-                        Text(String(format: "%.1f dB", gainDb))
-                            .monospacedDigit()
-                            .frame(width: 64, alignment: .trailing)
+                        .pickerStyle(.menu)
+                        ControlGroup {
+                            Button { moveGain(-1) } label: { Image(systemName: "minus") }
+                                .disabled(stepIndex <= 0)
+                            Button { moveGain(+1) } label: { Image(systemName: "plus") }
+                                .disabled(stepIndex >= steps.count - 1)
+                        }
+                        .fixedSize()
+                        .help("One tuner step down / up")
                     }
-                    Text("The tuner uses its nearest step.").font(.caption).foregroundStyle(.secondary)
+                    Text("The tuner's own gain steps (\(steps.count), " +
+                         "\(SettingsView.dbText(steps.first ?? 0)) to \(SettingsView.dbText(steps.last ?? 0))).")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
             }
+            // Each pick or step is one live gain change (no slider dragging through many).
+            .onChange(of: gainTenths) { Radio.shared.gainChanged() }
+            // A stored gain that isn't one of THIS dongle's steps: its nearest step.
+            .onChange(of: steps) { snapGain() }
+            .onAppear { snapGain() }
 
             Section("HD Radio") {
                 Picker("HD Radio", selection: $hdRadio) {
@@ -93,6 +111,31 @@ struct SettingsView: View {
         .formStyle(.grouped)
         .frame(width: 480)
         .task { await look() }
+    }
+
+    // ---- the gain steps (build 48) ----
+
+    /// The tuner's gain steps, tenths of a dB (Radio.gainSteps: the last dongle's, or R82xx's).
+    private var steps: [Int] { Radio.shared.gainSteps }
+
+    /// Where the manual gain is in `steps`: its own step, or the nearest one.
+    private var stepIndex: Int {
+        steps.indices.min { abs(steps[$0] - gainTenths) < abs(steps[$1] - gainTenths) } ?? 0
+    }
+
+    /// - / +: one tuner step down or up.
+    private func moveGain(_ by: Int) {
+        let i = stepIndex + by
+        if steps.indices.contains(i) { gainTenths = steps[i] }
+    }
+
+    private func snapGain() {
+        if !steps.isEmpty && !steps.contains(gainTenths) { gainTenths = steps[stepIndex] }
+    }
+
+    /// 297 -> "29.7 dB".
+    static func dbText(_ tenths: Int) -> String {
+        String(format: "%.1f dB", Double(tenths) / 10)
     }
 
     /// Asks the engine which dongles are plugged in.
