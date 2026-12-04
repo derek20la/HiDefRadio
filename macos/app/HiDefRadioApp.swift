@@ -9,7 +9,8 @@
 //   - Signal.swift         the signal details and the programs, read as the Android app reads them;
 //   - Details.swift        what the details table and the signal line say (MainActivity's, ported);
 //   - RadioView.swift      the window: the tablet's two panes - the radio | the signal details;
-//   - SettingsView.swift   the Settings window (⌘,): the source, the gain, "HD Radio".
+//   - SettingsView.swift   the Settings window (⌘,): the source, the gain, "HD Radio";
+//   - GainMemory.swift     the auto gain that worked on each station, remembered (build 49).
 
 import AppKit
 import SwiftUI

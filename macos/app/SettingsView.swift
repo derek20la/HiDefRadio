@@ -20,6 +20,8 @@ enum Prefs {
     static let gainAuto = "gainAuto"        // true = automatic: the gain search at each tune + the watchdog
     static let gainTenths = "gainTenths"    // the manual gain, tenths of a dB (one of the tuner's steps)
     static let gainSteps = "gainSteps"      // the last dongle's gain steps (Radio.gainSteps)
+    static let gainMemory = "gainMemory"    // build 49: frequency -> the auto gain that worked (GainMemory)
+    static let gainQuality = "gainQuality"  // build 49: frequency -> gain * 1000 + its HD quality (GainMemory)
     static let hdRadio = "hdRadio"          // 2 = Auto (the blend), 0 = Digital only, 1 = Analog only
     static let defaultSource = "usb"
     static let defaultGainTenths = 297      // 29.7 dB, one of the R820T / R828D steps
@@ -36,6 +38,8 @@ struct SettingsView: View {
     /// hidef_list_dongles()'s lines: "index<TAB>maker<TAB>product<TAB>serial".
     @State private var dongles: [String] = []
     @State private var looking = false
+    /// Build 49: the "Forget remembered gains?" question is showing.
+    @State private var askingToForget = false
 
     var body: some View {
         Form {
@@ -97,6 +101,26 @@ struct SettingsView: View {
             .onChange(of: steps) { snapGain() }
             .onAppear { snapGain() }
 
+            // Build 49: GainMemory - Android's Settings > Storage > Clear saved data, for the gains.
+            Section {
+                LabeledContent("Remembered for", value: stationsText(Radio.shared.rememberedGains))
+                Button("Forget remembered gains…") { askingToForget = true }
+                    .disabled(Radio.shared.rememberedGains == 0)
+                    .confirmationDialog("Forget the gain remembered for \(stationsText(Radio.shared.rememberedGains))?",
+                                        isPresented: $askingToForget) {
+                        Button("Forget", role: .destructive) { Radio.shared.forgetGains() }
+                    } message: {
+                        Text("Automatic then searches afresh on every station - and remembers again.")
+                    }
+            } header: {
+                Text("Remembered gains")
+            } footer: {
+                Text("On Automatic, the gain that worked on a station is remembered, so the next tune there " +
+                     "can skip the search.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
             Section("HD Radio") {
                 Picker("HD Radio", selection: $hdRadio) {
                     Text("Auto - the analog at once, the HD when it is good").tag(2)
@@ -131,6 +155,11 @@ struct SettingsView: View {
 
     private func snapGain() {
         if !steps.isEmpty && !steps.contains(gainTenths) { gainTenths = steps[stepIndex] }
+    }
+
+    /// 1 -> "1 station", 3 -> "3 stations".
+    private func stationsText(_ n: Int) -> String {
+        n == 1 ? "1 station" : "\(n) stations"
     }
 
     /// 297 -> "29.7 dB".
