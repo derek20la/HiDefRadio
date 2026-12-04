@@ -17,6 +17,7 @@
 #include <chrono>
 #include <cstring>
 #include <thread>
+#include <time.h>          // clock_gettime_nsec_np (2b-3)
 #include <vector>
 
 namespace {
@@ -43,6 +44,10 @@ struct Ring {
 Ring g_ring;
 std::atomic<bool> g_playing{false};       // the pre-buffer is done: an empty ring is now a gap
 std::atomic<uint64_t> g_gaps{0};          // Core Audio callbacks that found the ring short
+std::atomic<int64_t> g_startedMs{0};      // 2b-3: when g_playing became true (CLOCK_UPTIME_RAW ms), 0 = not yet
+
+// 2b-3: milliseconds on the clock the app uses too (Radio.nowMs()).
+int64_t uptimeMs() { return (int64_t)(clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1000000); }
 
 // Core Audio's thread: fill one buffer from the ring, silence for whatever is missing.
 void playCallback(void *, AudioQueueRef queue, AudioQueueBufferRef buffer) {
@@ -74,6 +79,7 @@ void pullLoop() {
         std::this_thread::sleep_for(std::chrono::milliseconds(20));
     if (!g_pulling) return;
     g_playing = true;
+    g_startedMs = uptimeMs();                                  // 2b-3: "sound after"
     std::vector<int16_t> chunk(READ_VALUES);
     while (g_pulling) {
         const int n = hidef_read_audio(chunk.data(), READ_VALUES, READ_TIMEOUT_MS);
@@ -136,6 +142,7 @@ void hidef_mac_audio_close(void) {
 
 void hidef_mac_audio_start(void) {
     hidef_mac_audio_stop();                                    // (only if one still runs)
+    g_startedMs = 0;                                           // not playing this station yet
     g_pulling = true;
     g_puller = std::thread(pullLoop);
 }
@@ -150,4 +157,8 @@ void hidef_mac_audio_stop(void) {
 
 uint64_t hidef_mac_audio_gaps(void) {
     return g_gaps.load();
+}
+
+int64_t hidef_mac_audio_started_ms(void) {
+    return g_startedMs.load();
 }

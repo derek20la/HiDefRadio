@@ -44,6 +44,12 @@ void hidef_mac_audio_stop(void);
 // since hidef_mac_audio_open(). Any thread.
 uint64_t hidef_mac_audio_gaps(void);
 
+// When this pull thread's pre-buffer was done and the station began to play: milliseconds on the
+// CLOCK_UPTIME_RAW clock (since the Mac started, not counting sleep - the app's Radio.nowMs()),
+// 0 = not yet. For the details' "sound after" (step 2b-3; Android: AudioPlayer.startedAtMs).
+// Any thread.
+int64_t hidef_mac_audio_started_ms(void);
+
 #ifdef __cplusplus
 }
 #endif

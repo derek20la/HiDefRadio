@@ -1,12 +1,34 @@
-// RadioView.swift - the window (macOS port, step 2b-2): the radio itself - what the Android
-// tablet layout's left pane shows at its top. Step 2b-3 turns it into the tablet's two panes
-// (the radio | the signal details) and adds the settings.
+// RadioView.swift - the window (macOS port, steps 2b-2 / 2b-3): the Android tablet layout's two
+// panes (layout-sw600dp-w720dp/activity_main.xml) - left the radio, right the signal details,
+// always open, with a thin line between them.
+//
+// Still to come (PLAN.md, "later"): presets, logos and album art, recording, the "other
+// station's HD" notice, the debug text and the speed test.
 
 import AppKit
 import SwiftUI
 
-struct RadioView: View {
+struct RadioWindow: View {
     /// The radio (@Observable): SwiftUI redraws whatever reads a value that changed.
+    let radio: Radio
+
+    var body: some View {
+        HStack(spacing: 0) {
+            RadioPane(radio: radio)
+                .frame(minWidth: 470, maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            Divider()
+            DetailsPane(radio: radio)
+                .frame(minWidth: 420, maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .frame(minWidth: 920, minHeight: 560)
+    }
+}
+
+// ======================================= the left pane =======================================
+
+/// The radio: ❮ VFD ❯ and Start / Stop, the station field, the HD buttons and ⚙, the station and
+/// the song, the signal line.
+struct RadioPane: View {
     let radio: Radio
     /// What is typed into the station field.
     @State private var typed = ""
@@ -17,33 +39,25 @@ struct RadioView: View {
             stationField
             programRow
             nowPlaying
-            Text(radio.signalLine)
-                .font(.callout.monospacedDigit())
-                .foregroundStyle(.secondary)
+            signalBox
             if let problem = radio.problem {
                 Text(problem).foregroundStyle(.red)
             }
             Spacer(minLength: 0)
-            Text(radio.sourceReport.isEmpty ? " " : radio.sourceReport.replacingOccurrences(of: "\n", with: "  ·  "))
+            Text(footer)
                 .font(.caption)
                 .foregroundStyle(.tertiary)
                 .lineLimit(1)
         }
         .padding(20)
-        .frame(minWidth: 560, minHeight: 340, alignment: .topLeading)
     }
 
-    /// ❮  101.1 MHz  HD  ❯ ... Start / Stop - the tablet's header (the VFD between the chevrons).
+    /// ❮ [VFD] ❯ ... Start / Stop - the tablet's header.
     private var header: some View {
         HStack(spacing: 14) {
             Button { radio.step(-1) } label: { Image(systemName: "chevron.left") }
                 .help("One channel down")
-            Text(Radio.frequencyText(radio.freqHz))
-                .font(.system(size: 40, weight: .light, design: .rounded).monospacedDigit())
-            // The small "HD": lit while the HD is in sync.
-            Text("HD")
-                .font(.headline)
-                .foregroundStyle(radio.signal.synced ? AnyShapeStyle(.tint) : AnyShapeStyle(.quaternary))
+            vfd
             Button { radio.step(+1) } label: { Image(systemName: "chevron.right") }
                 .help("One channel up")
             Spacer()
@@ -54,7 +68,40 @@ struct RadioView: View {
         }
     }
 
-    /// Type a station: 95.5 (MHz) or 1260 (kHz), then Return.
+    // The VFD's colours (vfd_on / vfd_ghost): lit segments, and unlit ones just visible behind
+    // them, like a real vacuum fluorescent display's dark segments.
+    private static let vfdOn = Color(red: 0.45, green: 0.95, blue: 0.85)
+    private static let vfdGhost = Color(red: 0.45, green: 0.95, blue: 0.85).opacity(0.10)
+
+    /// The VFD: the digits over their ghosts, and beside them "● HD" (the stereo dot and the HD
+    /// light, each lit or unlit) above the unit.
+    private var vfd: some View {
+        let am = radio.freqHz < Radio.amBelowHz
+        let digits = am ? "\(radio.freqHz / 1000)" : String(format: "%.1f", Double(radio.freqHz) / 1e6)
+        let font = Font.system(size: 44, weight: .regular, design: .monospaced)
+        return HStack(alignment: .center, spacing: 10) {
+            ZStack(alignment: .trailing) {
+                Text(am ? "8888" : "888.8").foregroundStyle(RadioPane.vfdGhost)
+                Text(digits).foregroundStyle(RadioPane.vfdOn)
+            }
+            .font(font)
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 4) {
+                    Text("●").foregroundStyle(radio.stereoLit ? RadioPane.vfdOn : RadioPane.vfdGhost)
+                    Text("HD").foregroundStyle(radio.signal.synced ? RadioPane.vfdOn : RadioPane.vfdGhost)
+                }
+                .font(.system(size: 12, weight: .bold))
+                Text(am ? "kHz" : "MHz")
+                    .font(.system(size: 14))
+                    .foregroundStyle(RadioPane.vfdOn)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 6)
+        .background(RoundedRectangle(cornerRadius: 8).fill(Color(white: 0.06)))
+    }
+
+    /// Type a station: 95.5 (MHz) or 1260 (kHz), then Return. (The Mac's own: no touch dial.)
     private var stationField: some View {
         HStack {
             TextField("Station: 95.5 or 1260", text: $typed)
@@ -70,7 +117,7 @@ struct RadioView: View {
         radio.tune(hz)
     }
 
-    /// One button per program on the air: HD1, HD2 ... (the playing one highlighted).
+    /// One button per program on the air: HD1, HD2 ... (the playing one highlighted), and ⚙.
     private var programRow: some View {
         HStack(spacing: 8) {
             ForEach(radio.programs) { p in
@@ -82,19 +129,106 @@ struct RadioView: View {
                         .buttonStyle(.bordered)
                 }
             }
+            Spacer()
+            SettingsLink { Image(systemName: "gearshape") }
+                .help("Settings")
         }
         .frame(minHeight: 24)
     }
 
-    /// The station, the program's name, the song.
+    /// The station, the program line, the song.
     private var nowPlaying: some View {
-        let p = radio.programs.first { $0.number == radio.program }
-        return VStack(alignment: .leading, spacing: 4) {
-            Text(radio.signal.station.isEmpty ? " " : radio.signal.station)
-                .font(.title.bold())
-            Text(p?.name ?? " ").foregroundStyle(.secondary)
-            Text(p.map { $0.title.isEmpty ? " " : $0.title } ?? " ").font(.title3)
-            Text(p.map { $0.artist.isEmpty ? " " : $0.artist } ?? " ").foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: 4) {
+            Text(stationName.isEmpty ? " " : stationName).font(.title.bold())
+            Text(programLine.isEmpty ? " " : programLine).foregroundStyle(.secondary)
+            Text(song.title.isEmpty ? " " : song.title).font(.title3)
+            Text(song.artist.isEmpty ? " " : song.artist).foregroundStyle(.secondary)
+        }
+    }
+
+    /// The ● and the signal line (SignalLine, MainActivity's updateSignal()).
+    private var signalBox: some View {
+        let line = SignalLine.make(running: radio.isOn, s: radio.signal, weak: radio.weak)
+        return HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text("●").foregroundStyle(RadioPane.color(line.tone))
+            Text(line.text).font(.callout.monospacedDigit())
+        }
+    }
+
+    static func color(_ tone: SignalLine.Tone) -> Color {
+        switch tone {
+        case .off: return .secondary
+        case .good: return .green
+        case .holding: return .orange
+        case .lost: return .red
+        }
+    }
+
+    /// The HD station's name, or the analog's from RDS: its call letters, or its PS while that
+    /// isn't scrolling text.
+    private var stationName: String {
+        let s = radio.signal
+        if !s.station.isEmpty { return s.station }
+        if !s.rdsCall.isEmpty { return s.rdsCall }
+        return s.rdsPsChanges < Signal.PS_SCROLLING_CHANGES ? s.rdsPs : ""
+    }
+
+    /// "HD1 · Top 40" while the HD plays; "FM · Religious talk" from RDS while the analog plays.
+    private var programLine: String {
+        let s = radio.signal
+        if !s.analog, s.synced, let p = radio.programs.first(where: { $0.number == radio.program }) {
+            return "HD\(p.number + 1)" + (p.type.isEmpty ? "" : " · \(p.type)")
+        }
+        let type = Details.ptyName(s.rdsPty, rbds: radio.rbds)
+        return s.analog && !type.isEmpty ? (s.am ? "AM" : "FM") + " · \(type)" : ""
+    }
+
+    /// The song: the HD program's, or the analog's from RDS (its title / artist, else its text).
+    private var song: (title: String, artist: String) {
+        let s = radio.signal
+        if !s.analog, let p = radio.programs.first(where: { $0.number == radio.program }) {
+            return (p.title, p.artist)
+        }
+        if !s.rdsTitle.isEmpty { return (s.rdsTitle, s.rdsArtist) }
+        return (s.rdsRt, "")
+    }
+
+    /// What opening the source reported, and the audio gaps (the command-line radio's "gaps").
+    private var footer: String {
+        let report = radio.sourceReport.replacingOccurrences(of: "\n", with: "  ·  ")
+        return radio.isOn ? "\(report)  ·  audio gaps \(radio.gaps)" : (report.isEmpty ? " " : report)
+    }
+}
+
+// ======================================= the right pane =======================================
+
+/// The signal details, always open (the tablet's right pane): MainActivity's table, row for row
+/// (Details.swift).
+struct DetailsPane: View {
+    let radio: Radio
+
+    var body: some View {
+        let rows = Details.rows(running: radio.isOn, s: radio.signal, weak: radio.weak, soundMs: radio.soundMs,
+                                watch: radio.gainWatch, nowMs: Radio.nowMs(), rbds: radio.rbds)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("Signal details").font(.headline)
+                Grid(alignment: .topLeading, horizontalSpacing: 16, verticalSpacing: 4) {
+                    ForEach(rows.indices, id: \.self) { i in
+                        GridRow {
+                            Text(rows[i].name)
+                                .foregroundStyle(.secondary)
+                            Text(rows[i].value)
+                                .foregroundStyle(rows[i].warning ? Color.red : Color.primary)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .textSelection(.enabled)
+                        }
+                    }
+                }
+                .font(.system(size: 13))
+            }
+            .padding(20)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 }
