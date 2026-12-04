@@ -279,8 +279,10 @@
   (GainWatch now carries remember / freqHz / rememberTenths / rememberQuality). Settings:
   "Remembered gains" - the count and "Forget remembered gains…" (asks first). hidefradio still
   passes no hint (a test tool: the full search every tune). Build: 0 warnings.
-- **Build 50, "Tuning…" while a tune is under way - BOTH apps (coded 2026-12-03; test = build 50,
-  Mac and phone):** the blink Derek saw on the Mac (build 49, above). Checked on Android first, as
+- **Build 50, "Tuning…" while a tune is under way - BOTH apps (done 2026-12-03; build 50: Mac test
+  passed; on the phone it worked as expected, but Derek doesn't want it on Android - "it fixed a
+  problem that really didn't exist" there - so Android goes back in build 51, below):** the blink
+  Derek saw on the Mac (build 49, above). Checked on Android first, as
   Derek never saw it there: the same moment is in its code (RadioService.signal() = Signal.NONE
   while `retuning` - the gain search + start, ~0.5 s; MainActivity refreshes every second and on
   taps with running = the service exists), but there it is all but invisible - the signal line's
