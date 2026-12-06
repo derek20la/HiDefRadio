@@ -88,6 +88,7 @@ add_executable(HiDefRadio MACOSX_BUNDLE
         app/SettingsView.swift
         app/GainMemory.swift
         app/Stations.swift
+        app/LogoCache.swift
         ${HIDEF_STATION_FILES})
 set_target_properties(HiDefRadio PROPERTIES
         Swift_LANGUAGE_VERSION 6

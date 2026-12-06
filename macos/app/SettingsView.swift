@@ -40,6 +40,8 @@ struct SettingsView: View {
     @State private var looking = false
     /// Build 49: the "Forget remembered gains?" question is showing.
     @State private var askingToForget = false
+    /// 2d-2: the "Forget saved logos?" question is showing.
+    @State private var askingToForgetLogos = false
 
     var body: some View {
         Form {
@@ -121,6 +123,24 @@ struct SettingsView: View {
                     .foregroundStyle(.secondary)
             }
 
+            // 2d-2: LogoCache - Android's Settings > Storage > Clear saved data, for the logos.
+            Section {
+                LabeledContent("Saved", value: logosText)
+                Button("Forget saved logos…") { askingToForgetLogos = true }
+                    .disabled(Radio.shared.savedLogoCount == 0)
+                    .confirmationDialog("Forget \(logosText)?", isPresented: $askingToForgetLogos) {
+                        Button("Forget", role: .destructive) { Radio.shared.forgetLogos() }
+                    } message: {
+                        Text("A station you listen to sends its logos again - and they are saved again.")
+                    }
+            } header: {
+                Text("Saved logos")
+            } footer: {
+                Text("Every station logo received is saved, so the next tune there shows it at once.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
             Section("HD Radio") {
                 Picker("HD Radio", selection: $hdRadio) {
                     Text("Auto - the analog at once, the HD when it is good").tag(2)
@@ -160,6 +180,14 @@ struct SettingsView: View {
     /// 1 -> "1 station", 3 -> "3 stations".
     private func stationsText(_ n: Int) -> String {
         n == 1 ? "1 station" : "\(n) stations"
+    }
+
+    /// 2d-2: "12 logos, 310 KB" (the size as Finder writes it); "none" when there are none.
+    private var logosText: String {
+        let n = Radio.shared.savedLogoCount
+        if n == 0 { return "none" }
+        let size = ByteCountFormatter.string(fromByteCount: Int64(Radio.shared.savedLogoBytes), countStyle: .file)
+        return n == 1 ? "1 logo, \(size)" : "\(n) logos, \(size)"
     }
 
     /// 297 -> "29.7 dB".

@@ -66,6 +66,16 @@ final class Radio {
     /// 2d: what the pictures were made from (MainActivity's shownPicturesKey), so the engine is
     /// asked and they are decoded again only when something changed.
     @ObservationIgnored private var shownPicturesKey = ""
+    /// 2d-2: the saved logos (LogoCache) for Settings: how many, and their size in bytes.
+    private(set) var savedLogoCount = LogoCache.count()
+    private(set) var savedLogoBytes = LogoCache.bytes()
+    /// 2d-2: RadioService's two - the picture gen the logos were last saved for (-1 = never), and
+    /// the "frequency / owner / code" last written into the logo file names.
+    @ObservationIgnored private var savedPictureGen = -1
+    @ObservationIgnored private var savedOwnerKey = ""
+    /// 2d-2: the logo files are compared, written and counted here - off the main thread, one job
+    /// at a time.
+    @ObservationIgnored private let files = DispatchQueue(label: "io.github.derek20la.hidefradio.files", qos: .utility)
 
     // ---- the engine queue and its bookkeeping ----
     @ObservationIgnored private let engine = DispatchQueue(label: "io.github.derek20la.hidefradio.engine",
@@ -105,6 +115,7 @@ final class Radio {
         freqHz = saved > 0 ? saved : Radio.defaultFreqHz
         let steps = UserDefaults.standard.array(forKey: Prefs.gainSteps) as? [Int] ?? []
         gainSteps = steps.isEmpty ? Radio.r82xxGainSteps : steps
+        updatePictures()                        // 2d-2: off at launch -> the last station's saved logo
     }
 
     // ====================================== on / off ======================================
@@ -116,6 +127,7 @@ final class Radio {
         retuning = true
         problem = nil
         signal = .none
+        savedOwnerKey = ""                                      // 2d-2: as RadioService.startStream()
         let hz = freqHz
         let settings = TuneSettings.current()
         let hint = Radio.gainHint(hz, settings)                 // build 49: the remembered gain
@@ -181,7 +193,7 @@ final class Radio {
         gainWatch = nil
         weak = nil
         stereoLit = false
-        updatePictures()                        // 2d: off -> no pictures from the air
+        updatePictures()                        // 2d: off -> no pictures from the air, only the saved logo
         engine.async { Radio.closeAll() }
     }
 
@@ -214,7 +226,9 @@ final class Radio {
         programs = []
         program = 0
         gainWatch = nil
-        updatePictures()                                        // 2d: the old station's pictures go
+        savedOwnerKey = ""                                      // 2d-2: as RadioService.startStream()
+        updatePictures()                                        // 2d: the old station's pictures go (2d-2:
+                                                                // the new one's saved logo comes at once)
         let settings = TuneSettings.current()
         let hint = Radio.gainHint(hz, settings)                 // build 49: the remembered gain
         tuneStartMs = Radio.nowMs()
@@ -282,6 +296,16 @@ final class Radio {
         rememberedGains = 0
     }
 
+    /// 2d-2: Settings: delete every saved logo (Android's Settings > Storage > Clear saved data).
+    /// On the files queue, after any save still waiting there. (A station you're listening to
+    /// sends its logos again, so those come back by themselves.)
+    func forgetLogos() {
+        files.async { [self] in
+            LogoCache.clear()
+            Task { @MainActor in self.logosCounted(0, 0) }
+        }
+    }
+
     /// The engine queue: the settings and the stream, in RadioService.startStream()'s order.
     /// Returns the tune's one-line report.
     nonisolated private static func startStream(_ hz: Int, _ s: TuneSettings, _ hint: GainHint) -> String {
@@ -296,7 +320,11 @@ final class Radio {
         // the list can't be read ("", false): the engine then works without it.
         let calls = Stations.isAm(hz) ? nil : Stations.callsOn(hz)
         hidef_set_channel_calls(calls ?? "", calls != nil)
-        hidef_set_hd_owner("", -1)                             // no saved logos yet (step 2d)
+        // Build 10 (step 2d-2): and whose HD the saved logo of this frequency belongs to (its file
+        // name carries the station's name and its own RDS code) - so a different RDS code here is
+        // recognised as another station's analog at once. AM: none, as RadioService.
+        let owner = Stations.isAm(hz) ? nil : LogoCache.owner(hz)
+        hidef_set_hd_owner(owner?.name ?? "", owner.flatMap { Int32($0.pi, radix: 16) } ?? -1)
         // Build 49: with the remembered gain (-1 / -1 = none: the full gain search runs).
         return takeText(hidef_start_stream(Int32(hz), s.gainTenthsDb, Int32(hint.tenths), Int32(hint.quality)))
     }
@@ -325,6 +353,7 @@ final class Radio {
             readSignal()
             watchGain()
             if ticks % 2 == 0 { measureAlignment() }           // RadioService's alignWatcher: every 2 s
+            if ticks % 2 == 0 { saveNewLogos() }               // 2d-2: its notification updater: every 2 s
         }
         weak = weakReason(signal)                               // 2b-3 (also while tuning: it starts over)
         stereoLit = stereoHeard(signal)
@@ -417,11 +446,14 @@ final class Radio {
     // ====================================== pictures (2d) ======================================
 
     /// MainActivity.updatePictures() (9d step 3): the big picture = the album art, else the
-    /// program's logo, else nothing; the small logo next to the station name only shows while the
-    /// album art has the big spot. Asked with every reading, and at once on a tune, a program
-    /// switch and Stop. The engine is asked for the pictures - and they are decoded - only when
-    /// the key changes: hidef_get_picture_gen() goes up whenever a logo or album art arrives (or on
-    /// a retune), and the key also holds the program and the frequency.
+    /// program's logo, else the logo saved from last time (LogoCache, 2d-2), else nothing; the
+    /// small logo next to the station name only shows while the album art has the big spot.
+    /// Asked with every reading, and at once on a tune, a program switch, Stop and at launch. The
+    /// engine is asked for the pictures - and they are decoded - only when the key changes:
+    /// hidef_get_picture_gen() goes up whenever a logo or album art arrives (or on a retune), and
+    /// the key also holds the program, the frequency and LogoCache.version (a logo saved).
+    /// Radio off: the saved logo of the program you listened to last (Android remembers it across
+    /// launches; the Mac, for now, within one: HD1 after a launch).
     private func updatePictures() {
         // Mac: the engine's pictures only once a tune is done - while it runs (on the engine
         // queue), the engine may still hold the old station's until the new stream starts.
@@ -429,27 +461,85 @@ final class Radio {
         // M12 step 2: hearing the analog while the HD here is ANOTHER station's -> that
         // station's logo and album art would be the wrong pictures: none.
         let otherAnalog = live && signal.otherHd && signal.analog
+        // Build 10: and the logo SAVED for this frequency only while nothing says it is
+        // another station's (LogoCache.fits): 91X's analog played under KDSC's saved logo.
+        let savedFits = !isOn || LogoCache.fits(freqHz, signal.station, signal.analog, signal.rdsPi)
         let gen = live ? Int(hidef_get_picture_gen()) : -1
-        let key = "\(gen)/\(program)/\(freqHz)/\(otherAnalog)"
+        let key = "\(gen)/\(program)/\(freqHz)/\(otherAnalog)/\(savedFits)/\(LogoCache.version)"
         if key == shownPicturesKey { return }
         shownPicturesKey = key
 
-        let art = live && !otherAnalog ? Radio.picture(art: true, program) : nil
-        let logo = live && !otherAnalog ? Radio.picture(art: false, program) : nil
+        let art = otherAnalog || !live ? nil : Radio.picture(Radio.pictureBytes(art: true, program))
+        // The logo from the air, else the saved one - chosen as bytes, then decoded (as Android:
+        // a damaged logo from the air shows nothing, not the saved one).
+        let fromAir = otherAnalog || !live ? nil : Radio.pictureBytes(art: false, program)
+        let saved = otherAnalog || fromAir != nil || !savedFits ? nil : LogoCache.load(freqHz, program)
+        let logo = Radio.picture(fromAir ?? saved)
         bigPicture = art ?? logo
         smallLogo = art != nil ? logo : nil
     }
 
     /// The engine's album art (art = true) or logo for `program` - hidef_get_art / hidef_get_logo:
-    /// the PNG or JPEG file's bytes, allocated (freed here with hidef_free) - as an image. nil =
-    /// none, or a damaged file (Android's BitmapFactory gives null then too).
-    private static func picture(art: Bool, _ program: Int) -> NSImage? {
+    /// the PNG or JPEG file's bytes, allocated (freed here with hidef_free). nil = none.
+    private static func pictureBytes(art: Bool, _ program: Int) -> Data? {
         var size: Int32 = 0
         let p = art ? hidef_get_art(Int32(program), &size) : hidef_get_logo(Int32(program), &size)
         guard let bytes = p else { return nil }
         defer { hidef_free(bytes) }
         guard size > 0 else { return nil }
-        return NSImage(data: Data(bytes: bytes, count: Int(size)))
+        return Data(bytes: bytes, count: Int(size))
+    }
+
+    /// PNG / JPEG bytes -> an image the window can show (nil if none, or the file is damaged -
+    /// Android's BitmapFactory gives null then too).
+    private static func picture(_ bytes: Data?) -> NSImage? {
+        bytes.flatMap { NSImage(data: $0) }
+    }
+
+    /// RadioService.saveNewLogos() (decision 17): every program's logo saved in LogoCache, so it
+    /// can be shown straight away next time (and on the presets, 2e). Every 2 s while tuned;
+    /// does nothing unless the pictures changed. Mac: the logos are taken here on the main
+    /// thread, where a finished tune is known (everySecond calls this only then) - so they are
+    /// this frequency's; the files are compared and written on the `files` queue.
+    private func saveNewLogos() {
+        // Build 10: a logo is saved WITH ITS OWNER in the file name - the HD station's name
+        // and, once known, its own RDS code ("91.1-HD1-KDSC-19C2.img") - because a frequency
+        // is not a station: 91X's analog played under KDSC's saved logo (2026-10-10).
+        let s = signal
+        let owner = s.hdOtherName.isEmpty ? s.station : s.hdOtherName
+        let ownPi = s.am ? "" : s.hdOwnPi
+        let gen = Int(hidef_get_picture_gen())
+        var logos: [(program: Int, bytes: Data)] = []
+        if gen != savedPictureGen {
+            savedPictureGen = gen
+            for p in programs {
+                guard let bytes = Radio.pictureBytes(art: false, p.number) else { continue }
+                logos.append((p.number, bytes))
+            }
+        }
+        // The name or the code became known after the logos were saved (the code takes a few
+        // seconds): write it into the file names now. Once per change.
+        let key = "\(freqHz)/\(owner)/\(ownPi)"
+        let renaming = !owner.isEmpty && key != savedOwnerKey
+        if renaming { savedOwnerKey = key }
+        guard !logos.isEmpty || renaming else { return }
+        let hz = freqHz
+        files.async { [self, logos] in                          // (logos: a copy - the job gets it as it is now)
+            for logo in logos {
+                LogoCache.save(hz, logo.program, logo.bytes, owner, ownPi)   // only writes if it's new
+            }
+            if renaming { LogoCache.setOwner(hz, owner, ownPi) }
+            let count = LogoCache.count(), bytes = LogoCache.bytes()
+            Task { @MainActor in self.logosCounted(count, bytes) }
+        }
+    }
+
+    /// 2d-2: after saving or forgetting logos: Settings' numbers, and the pictures (a logo saved
+    /// or deleted changes LogoCache.version, part of their key - while off there is no tick).
+    private func logosCounted(_ count: Int, _ bytes: Int) {
+        savedLogoCount = count
+        savedLogoBytes = bytes
+        updatePictures()
     }
 
     // ====================================== settings (2b-3) ======================================

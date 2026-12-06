@@ -11,7 +11,8 @@
 //   - RadioView.swift      the window: the tablet's two panes - the radio | the signal details;
 //   - SettingsView.swift   the Settings window (⌘,): the source, the gain, "HD Radio";
 //   - GainMemory.swift     the auto gain that worked on each station, remembered (build 49);
-//   - Stations.swift       the built-in FCC station list: who is licensed where (step 2c).
+//   - Stations.swift       the built-in FCC station list: who is licensed where (step 2c);
+//   - LogoCache.swift      every station logo received, saved with its owner (step 2d-2).
 
 import AppKit
 import SwiftUI
