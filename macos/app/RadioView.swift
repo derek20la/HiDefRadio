@@ -107,7 +107,7 @@ struct RadioPane: View {
     /// the panel 6 / 12, corners 10. The dot is a size smaller than "HD" (Derek, 2026-12-05; on
     /// Android it is the letters' size). Colours as before.
     private var vfd: some View {
-        let hz = radio.freqHz
+        let hz = radio.displayFreqHz                                          // 2e-2: where ⌘← ⌘→ is heading
         let am = hz < Radio.amBelowHz
         let text = am ? "\(hz / 1000)" : Details.mhzText(hz)                  // RadioService.formatMhz
         let width = am ? 4 : 5                                                // padStart(4 / 5, '!')

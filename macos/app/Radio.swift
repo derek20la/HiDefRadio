@@ -93,6 +93,14 @@ final class Radio {
     @ObservationIgnored private var wantedProgram = -1
     @ObservationIgnored private var wantedSinceMs: Int64 = 0
     @ObservationIgnored private var wantedTimer: Timer?
+    /// 2e-2: Previous / Next Favorite (⌘← ⌘→) pressed: where we're about to tune (0 = nothing
+    /// pending), and which favorite that is (-1 = a channel step); the retune waits skipDelay for
+    /// more presses (RadioService's pendingFreqHz / pendingProgram / pendingIndex / skipTuner).
+    private(set) var pendingFreqHz = 0
+    @ObservationIgnored private var pendingProgram = 0
+    @ObservationIgnored private var pendingIndex = -1
+    @ObservationIgnored private var skipTimer: Timer?
+    private static let skipDelay = 0.6                          // s - SKIP_DELAY_MS (M10a)
 
     // ---- the engine queue and its bookkeeping ----
     @ObservationIgnored private let engine = DispatchQueue(label: "io.github.derek20la.hidefradio.engine",
@@ -212,6 +220,7 @@ final class Radio {
         retuning = false
         stopTimer()
         cancelWish()                            // 2e-1: no wanted program while off
+        clearPendingSkip()                      // 2e-2: nor a pending ⌘← ⌘→
         seq.withLock { $0 += 1 }                 // jobs still waiting for the old station skip themselves
         signal = .none
         programs = []
@@ -247,6 +256,7 @@ final class Radio {
     /// signal has been decoded, so the wish is remembered and the program switched as soon as it
     /// is on the air (wantProgram). The same station: just the program, no retune.
     func tune(_ hz: Int, program wanted: Int = 0) {
+        clearPendingSkip()                                      // 2e-2: this tune beats a pending ⌘← ⌘→
         let sameStation = isOn && hz == freqHz
         freqHz = hz
         program = wanted
@@ -303,18 +313,24 @@ final class Radio {
         refreshFavorites()                                      // 2e-1 (MainActivity.updatePresets)
     }
 
-    /// One channel down / up: 200 kHz on FM (the Americas' odd tenths, 87.9 ... 107.9 MHz),
-    /// 10 kHz on AM (530 ... 1700 kHz); round the dial at the ends.
+    /// One channel down / up (❮ ❯).
     func step(_ direction: Int) {
-        if freqHz < Radio.amBelowHz {
-            var hz = freqHz + direction * 10_000
-            if hz > 1_700_000 { hz = 530_000 } else if hz < 530_000 { hz = 1_700_000 }
-            tune(hz)
-        } else {
-            var hz = freqHz + direction * 200_000
-            if hz > 107_900_000 { hz = 87_900_000 } else if hz < 87_900_000 { hz = 107_900_000 }
-            tune(hz)
+        tune(Radio.stepped(freqHz, direction > 0))
+    }
+
+    /// One channel down / up from hz (FmBand.step; 2e-2: also Previous / Next Favorite with no
+    /// favorites): 200 kHz on FM (the Americas' odd tenths, 87.9 ... 107.9 MHz), 10 kHz on AM
+    /// (530 ... 1700 kHz); round the dial at the ends.
+    nonisolated static func stepped(_ hz: Int, _ forward: Bool) -> Int {
+        let direction = forward ? 1 : -1
+        if hz < amBelowHz {
+            var next = hz + direction * 10_000
+            if next > 1_700_000 { next = 530_000 } else if next < 530_000 { next = 1_700_000 }
+            return next
         }
+        var next = hz + direction * 200_000
+        if next > 107_900_000 { next = 87_900_000 } else if next < 87_900_000 { next = 107_900_000 }
+        return next
     }
 
     /// HD1 ... HD8 (0 ... 7). The engine fades over. (2e-1, RadioService.selectProgram: a click
@@ -725,6 +741,62 @@ final class Radio {
         let list = Favorites.load()
         if list != favorites { favorites = list }
         refreshFavoriteLogos(force: false)
+    }
+
+    /// 2e-2: Previous / Next Favorite (⌘← ⌘→ - Android: ⏮ ⏭, RadioService.skipPreset): the
+    /// previous / next favorite in the order of the tiles (wrapping around). Not on a favorite
+    /// right now -> Next = the first, Previous = the last. No favorites at all -> the previous /
+    /// next channel, like ❮ ❯. The retune waits skipDelay for more presses; meanwhile the VFD
+    /// already shows where we're going (displayFreqHz). Off: nothing (the menu is greyed too).
+    func skipFavorite(forward: Bool) {
+        guard isOn else { return }
+        let list = favorites
+        if list.isEmpty {
+            let from = pendingFreqHz > 0 ? pendingFreqHz : freqHz
+            pendingFreqHz = Radio.stepped(from, forward)
+            pendingProgram = 0
+            pendingIndex = -1
+        } else {
+            let from = pendingFreqHz > 0 ? pendingIndex : (list.firstIndex { $0.matches(freqHz, program) } ?? -1)
+            let size = list.count
+            let to: Int
+            if from < 0 || from >= size { to = forward ? 0 : size - 1 }
+            else if forward { to = (from + 1) % size }
+            else { to = (from - 1 + size) % size }
+            pendingIndex = to
+            pendingFreqHz = list[to].freqHz
+            pendingProgram = list[to].program
+        }
+        log.info("Skip \(forward ? "next" : "previous", privacy: .public) -> \(self.pendingFreqHz) Hz, HD\(self.pendingProgram + 1)")
+        skipTimer?.invalidate()
+        // On the main run loop, so its block runs on the main thread (as startTimer's).
+        skipTimer = Timer.scheduledTimer(withTimeInterval: Radio.skipDelay, repeats: false) { _ in
+            MainActor.assumeIsolated { Radio.shared.skipNow() }
+        }
+    }
+
+    /// The wait is over: tune to where the presses led (RadioService's skipTuner).
+    private func skipNow() {
+        let hz = pendingFreqHz
+        let p = pendingProgram
+        clearPendingSkip()
+        if hz > 0 { tune(hz, program: p) }
+    }
+
+    private func clearPendingSkip() {
+        skipTimer?.invalidate()
+        skipTimer = nil
+        pendingFreqHz = 0
+        pendingIndex = -1
+    }
+
+    /// The frequency for the VFD: where a ⌘← ⌘→ press is about to take us, or else the
+    /// station we're on (RadioService.displayFreqHz).
+    var displayFreqHz: Int { pendingFreqHz > 0 ? pendingFreqHz : freqHz }
+
+    /// 2e-2: the list was changed outside the window (Settings' Import favorites): show it.
+    func reloadFavorites() {
+        favoritesChanged()
     }
 
     /// After any change to the list: show it.

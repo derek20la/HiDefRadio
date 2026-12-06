@@ -20,6 +20,25 @@
 import AppKit
 import SwiftUI
 
+/// 2e-2: the Radio menu - Previous / Next Favorite (Android: ⏮ ⏭ in its notification and on
+/// headsets, RadioService.skipPreset), ⌘← / ⌘→ as in Apple's Music app (Derek: "Mac standard";
+/// the known trade-off: while a text field is being edited, the menu's shortcut wins over its
+/// "start / end of line"). Greyed while the radio is off - Android ignores ⏮ ⏭ then.
+struct RadioCommands: Commands {
+    let radio: Radio
+
+    var body: some Commands {
+        CommandMenu("Radio") {
+            Button("Previous Favorite") { radio.skipFavorite(forward: false) }
+                .keyboardShortcut(.leftArrow, modifiers: .command)
+                .disabled(!radio.isOn)
+            Button("Next Favorite") { radio.skipFavorite(forward: true) }
+                .keyboardShortcut(.rightArrow, modifiers: .command)
+                .disabled(!radio.isOn)
+        }
+    }
+}
+
 @main
 struct HiDefRadioApp: App {
     // AppKit's side of the app (below): quitting.
@@ -33,6 +52,7 @@ struct HiDefRadioApp: App {
         // Build 56: the window keeps to the content's minimum AND maximum (RadioWindow's frames),
         // so on a large screen it can't grow into mostly empty space (it was .contentMinSize).
         .windowResizability(.contentSize)
+        .commands { RadioCommands(radio: Radio.shared) }       // 2e-2: the Radio menu
 
         // 2b-3: HiDef Radio > Settings… (⌘,) and the ⚙ beside the HD buttons.
         Settings {

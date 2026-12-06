@@ -10,6 +10,7 @@
 //   - the source (dongle / rtl_tcp server): at the next Start.
 
 import SwiftUI
+import UniformTypeIdentifiers               // 2e-2: .plainText - the favorites file
 
 /// The settings' names in UserDefaults, and their defaults (the window and Radio.swift share them).
 enum Prefs {
@@ -44,6 +45,13 @@ struct SettingsView: View {
     @State private var askingToForget = false
     /// 2d-2: the "Forget saved logos?" question is showing.
     @State private var askingToForgetLogos = false
+    /// 2e-2: Export / Import favorites - the Save and Open panels showing, the file being saved,
+    /// the favorites read from a file while the question about them shows, the last result line.
+    @State private var exporting = false
+    @State private var exportFile: FavoritesFile?
+    @State private var importing = false
+    @State private var importAsk: [Favorite]?
+    @State private var favoritesResult: String?
 
     var body: some View {
         Form {
@@ -143,6 +151,47 @@ struct SettingsView: View {
                     .foregroundStyle(.secondary)
             }
 
+            // 2e-2: favorites to / from a file - Android's Settings > Export / Import favorites
+            // (build 22): its file format (Favorite.exportText / importText) and its texts.
+            Section {
+                Text(exportSummary)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                HStack {
+                    Button("Export favorites…") { startExport() }
+                        .disabled(Radio.shared.favorites.isEmpty)
+                    Button("Import favorites…") { importing = true }
+                }
+                .fileExporter(isPresented: $exporting, document: exportFile, contentType: .plainText,
+                              defaultFilename: "HiDefRadio-favorites-\(SettingsView.today()).txt") { result in
+                    exported(result)
+                }
+                .fileImporter(isPresented: $importing, allowedContentTypes: [.plainText, .data]) { result in
+                    imported(result)
+                }
+                .alert("Import favorites", isPresented: askingImport, presenting: importAsk) { incoming in
+                    Button("Add new ones") { finishImport(Favorites.addNew(incoming), replaced: false) }
+                    Button("Replace my list") {
+                        Favorites.replaceAll(incoming)
+                        finishImport(incoming.count, replaced: true)
+                    }
+                    Button("Cancel", role: .cancel) {}
+                } message: { incoming in
+                    Text(importQuestion(incoming))
+                }
+                if let line = favoritesResult {
+                    Text(line).font(.callout)
+                }
+            } header: {
+                Text("Favorites")
+            } footer: {
+                Text("Load favorites from a file you exported. Logos come back by themselves the next time " +
+                     "each station's HD is received.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
             Section("HD Radio") {
                 Picker("HD Radio", selection: $hdRadio) {
                     Text("Auto - the analog at once, the HD when it is good").tag(2)
@@ -190,6 +239,146 @@ struct SettingsView: View {
         if n == 0 { return "none" }
         let size = ByteCountFormatter.string(fromByteCount: Int64(Radio.shared.savedLogoBytes), countStyle: .file)
         return n == 1 ? "1 logo, \(size)" : "\(n) logos, \(size)"
+    }
+
+    // ---- 2e-2: Export / Import favorites (Android's SettingsActivity, build 22) ----
+
+    /// "Save your 12 favorites and their names to a file - to keep, or to bring to another Mac or
+    /// phone." (setting_export_summary); none: "You have no favorites to export yet." (export_none -
+    /// on the Mac the button is greyed then, instead of Android's message on a tap).
+    private var exportSummary: String {
+        let n = Radio.shared.favorites.count
+        if n == 0 { return "You have no favorites to export yet." }
+        return n == 1
+            ? "Save your favorite and its name to a file - to keep, or to bring to another Mac or phone."
+            : "Save your \(n) favorites and their names to a file - to keep, or to bring to another Mac or phone."
+    }
+
+    /// Export favorites…: the file's text now, then the Save panel (with the name ready).
+    private func startExport() {
+        let list = Favorites.load()
+        guard !list.isEmpty else {
+            favoritesResult = "You have no favorites to export yet."
+            return
+        }
+        exportFile = FavoritesFile(text: Favorite.exportText(list, SettingsView.today(), SettingsView.versionText()),
+                                   count: list.count)
+        exporting = true
+    }
+
+    /// The Save panel's answer: "Saved 12 favorites." / "Couldn't save the file." (cancelled: nothing).
+    private func exported(_ result: Result<URL, Error>) {
+        switch result {
+        case .success:
+            let n = exportFile?.count ?? 0
+            favoritesResult = n == 1 ? "Saved 1 favorite." : "Saved \(n) favorites."
+        case .failure(let error):
+            if (error as? CocoaError)?.code != .userCancelled { favoritesResult = "Couldn't save the file." }
+        }
+        exportFile = nil
+    }
+
+    /// The Open panel's answer: read the file and ask what to do with it - add the ones you don't
+    /// have yet (your list stays as it is), or replace your list with the file's. With no
+    /// favorites yet, the file's are simply added.
+    private func imported(_ result: Result<URL, Error>) {
+        guard case .success(let url) = result else {
+            if case .failure(let error) = result, (error as? CocoaError)?.code != .userCancelled {
+                favoritesResult = "Couldn't read that file."
+            }
+            return
+        }
+        let text = SettingsView.readFavoritesFile(url)
+        guard let text, let incoming = Favorite.importText(text), !incoming.isEmpty else {
+            favoritesResult = text == nil ? "Couldn't read that file." : "That file has no favorites in it."
+            return
+        }
+        if Favorites.load().isEmpty {
+            finishImport(Favorites.addNew(incoming), replaced: false)
+            return
+        }
+        importAsk = incoming                                    // -> the question (askingImport)
+    }
+
+    /// The question shows while importAsk holds the file's favorites.
+    private var askingImport: Binding<Bool> {
+        Binding(get: { importAsk != nil }, set: { if !$0 { importAsk = nil } })
+    }
+
+    /// "The file has 12 favorites (3 new). Add the new ones to your 9, or replace your list with
+    /// the file's?" (import_message)
+    private func importQuestion(_ incoming: [Favorite]) -> String {
+        let current = Favorites.load()
+        let newOnes = Favorite.merge(current, incoming).count - current.count
+        let n = incoming.count
+        return "The file has \(n) \(n == 1 ? "favorite" : "favorites") (\(newOnes) new). " +
+            "Add the new ones to your \(current.count), or replace your list with the file's?"
+    }
+
+    /// "3 favorites added." / "Your list now has 12 favorites." - and the window's tiles follow.
+    private func finishImport(_ count: Int, replaced: Bool) {
+        if replaced {
+            favoritesResult = count == 1 ? "Your list now has 1 favorite." : "Your list now has \(count) favorites."
+        } else {
+            favoritesResult = count == 1 ? "1 favorite added." : "\(count) favorites added."
+        }
+        importAsk = nil
+        Radio.shared.reloadFavorites()
+    }
+
+    /// A favorites file's text, or nil if it can't be read. Never more than 1,000,000 bytes (a
+    /// favorites file is a few kB; anything bigger is the wrong file - Android's
+    /// MAX_IMPORT_BYTES). UTF-8, a bad byte read as "\u{FFFD}" (as Java's decoder does).
+    private static func readFavoritesFile(_ url: URL) -> String? {
+        let scoped = url.startAccessingSecurityScopedResource()     // (what the Open panel granted)
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        do {
+            let handle = try FileHandle(forReadingFrom: url)
+            defer { try? handle.close() }
+            let data = try handle.read(upToCount: maxImportBytes + 1) ?? Data()   // nil = an empty file
+            return data.count > maxImportBytes ? nil : String(decoding: data, as: UTF8.self)
+        } catch {
+            return nil
+        }
+    }
+
+    private static let maxImportBytes = 1_000_000                   // MAX_IMPORT_BYTES (build 22)
+
+    /// "2026-12-06" - for the file's suggested name and its comment line (Android's today()).
+    static func today() -> String {
+        let format = DateFormatter()
+        format.locale = Locale(identifier: "en_US_POSIX")
+        format.dateFormat = "yyyy-MM-dd"
+        return format.string(from: Date())
+    }
+
+    /// "1.4.2 (build 57)" for the file's comment line (Android's versionText()).
+    static func versionText() -> String {
+        let info = Bundle.main.infoDictionary
+        let version = info?["CFBundleShortVersionString"] as? String ?? "?"
+        let build = info?["CFBundleVersion"] as? String ?? "?"
+        return "\(version) (build \(build))"
+    }
+
+    /// The file Export favorites writes: Favorite.exportText's lines in UTF-8 - plain text, as on
+    /// Android, so it opens in any text editor. count = how many favorites (for "Saved 12 ...").
+    struct FavoritesFile: FileDocument {
+        static let readableContentTypes: [UTType] = [.plainText]
+        let text: String
+        var count = 0
+
+        init(text: String, count: Int) {
+            self.text = text
+            self.count = count
+        }
+
+        init(configuration: ReadConfiguration) throws {
+            text = String(decoding: configuration.file.regularFileContents ?? Data(), as: UTF8.self)
+        }
+
+        func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
+            FileWrapper(regularFileWithContents: Data(text.utf8))
+        }
     }
 
     /// 297 -> "29.7 dB".
