@@ -79,6 +79,13 @@ set(HIDEF_STATION_FILES
         ${CMAKE_CURRENT_SOURCE_DIR}/../app/src/main/assets/stations/fm.txt
         ${CMAKE_CURRENT_SOURCE_DIR}/../app/src/main/assets/stations/am.txt)
 set_source_files_properties(${HIDEF_STATION_FILES} PROPERTIES MACOSX_PACKAGE_LOCATION Resources/stations)
+# Build 56: the VFD's LED font, the Android app's own DSEG7 Classic Bold (again one copy in git),
+# into Contents/Resources/fonts/ (Info.plist's ATSApplicationFontsPath registers it), and its SIL
+# Open Font License, which must travel with the font, into Contents/Resources/licenses/.
+set(HIDEF_FONT_FILES ${CMAKE_CURRENT_SOURCE_DIR}/../app/src/main/res/font/dseg7_classic_bold.ttf)
+set_source_files_properties(${HIDEF_FONT_FILES} PROPERTIES MACOSX_PACKAGE_LOCATION Resources/fonts)
+set(HIDEF_LICENSE_FILES ${CMAKE_CURRENT_SOURCE_DIR}/../app/src/main/assets/licenses/DSEG-LICENSE.txt)
+set_source_files_properties(${HIDEF_LICENSE_FILES} PROPERTIES MACOSX_PACKAGE_LOCATION Resources/licenses)
 add_executable(HiDefRadio MACOSX_BUNDLE
         app/HiDefRadioApp.swift
         app/Radio.swift
@@ -92,7 +99,9 @@ add_executable(HiDefRadio MACOSX_BUNDLE
         app/Favorite.swift
         app/Favorites.swift
         app/ProgramWish.swift
-        ${HIDEF_STATION_FILES})
+        ${HIDEF_STATION_FILES}
+        ${HIDEF_FONT_FILES}
+        ${HIDEF_LICENSE_FILES})
 set_target_properties(HiDefRadio PROPERTIES
         Swift_LANGUAGE_VERSION 6
         MACOSX_BUNDLE_INFO_PLIST ${CMAKE_CURRENT_SOURCE_DIR}/app/Info.plist.in

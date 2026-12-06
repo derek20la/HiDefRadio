@@ -13,14 +13,17 @@ struct RadioWindow: View {
     let radio: Radio
 
     var body: some View {
+        // Build 56: limits as well as minimums - on a large screen a maximized (zoomed) window
+        // would otherwise be mostly empty space. The window follows them (HiDefRadioApp:
+        // .windowResizability(.contentSize)), so the green button zooms to at most this.
         HStack(spacing: 0) {
             RadioPane(radio: radio)
-                .frame(minWidth: 470, maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                .frame(minWidth: 470, maxWidth: 640, maxHeight: .infinity, alignment: .topLeading)
             Divider()
             DetailsPane(radio: radio)
-                .frame(minWidth: 420, maxWidth: .infinity, maxHeight: .infinity)
+                .frame(minWidth: 420, maxWidth: 600, maxHeight: .infinity)
         }
-        .frame(minWidth: 920, minHeight: 560)
+        .frame(minWidth: 920, minHeight: 560, maxHeight: 920)
     }
 }
 
@@ -48,24 +51,16 @@ struct RadioPane: View {
             header
             stationField
             programRow
-            favoritesRow
-            picture
-            nowPlaying
-            signalBox
-            if let problem = radio.problem {
-                Text(problem).foregroundStyle(.red)
+            // Build 56: everything below the HD buttons, as the tablet's ScrollView. While it all
+            // fits, the picture takes the room that is left (build 54); when not even the rest
+            // fits - a short window, a long song title wrapping, the notice, an error line - that
+            // part scrolls instead of being cut off (build 53's clipping), with the tablet's 320 pt
+            // picture. (ViewThatFits takes the first that fits; the picture's ideal height is 0
+            // in the first, so only the rest decides.)
+            ViewThatFits(in: .vertical) {
+                below(scrolls: false)
+                ScrollView(.vertical) { below(scrolls: true) }
             }
-            if let notice = radio.notice {                      // 2e-1: Android's Toast / Snackbar
-                HStack(spacing: 10) {
-                    Text(notice.text)
-                    if notice.undo != nil {
-                        Button("Undo") { radio.undoRemove() }
-                    }
-                }
-                .font(.callout)
-            }
-            Spacer(minLength: 0)
-                .layoutPriority(-1)             // build 54: the free room goes to the picture first
             Text(footer)
                 .font(.caption)
                 .foregroundStyle(.tertiary)
@@ -101,33 +96,54 @@ struct RadioPane: View {
     private static let vfdOn = Color(red: 0.45, green: 0.95, blue: 0.85)
     private static let vfdGhost = Color(red: 0.45, green: 0.95, blue: 0.85).opacity(0.10)
 
-    /// The VFD: the digits over their ghosts, and beside them "● HD" (the stereo dot and the HD
-    /// light, each lit or unlit) above the unit.
+    /// The VFD - the Android tablet's (layout-sw600dp-w720dp's vfd_panel, MainActivity's
+    /// showFrequency / showVfdLights; build 56, before it the system's monospaced font at 44):
+    /// two copies of the digits on top of each other, in the Android app's own LED font, DSEG7
+    /// Classic Bold - "888.8" unlit behind, the frequency lit in front, so lit and unlit digits
+    /// are the same segments. In DSEG7 "!" is a blank digit and "." takes no room, so 99.1 is
+    /// written "!99.1" and lines up with "888.8"; AM 740 is "!740" over "8888"; 9i: "87.75" goes
+    /// over "88.88". Beside them "● HD" - the stereo dot and the HD light, each lit or unlit -
+    /// above the unit. The tablet's sizes: digits 56, "HD" and the unit 16, the digits padded 4,
+    /// the panel 6 / 12, corners 10. The dot is a size smaller than "HD" (Derek, 2026-12-05; on
+    /// Android it is the letters' size). Colours as before.
     private var vfd: some View {
-        let am = radio.freqHz < Radio.amBelowHz
-        let digits = am ? "\(radio.freqHz / 1000)" : String(format: "%.1f", Double(radio.freqHz) / 1e6)
-        let font = Font.system(size: 44, weight: .regular, design: .monospaced)
-        return HStack(alignment: .center, spacing: 10) {
-            ZStack(alignment: .trailing) {
-                Text(am ? "8888" : "888.8").foregroundStyle(RadioPane.vfdGhost)
-                Text(digits).foregroundStyle(RadioPane.vfdOn)
+        let hz = radio.freqHz
+        let am = hz < Radio.amBelowHz
+        let text = am ? "\(hz / 1000)" : Details.mhzText(hz)                  // RadioService.formatMhz
+        let width = am ? 4 : 5                                                // padStart(4 / 5, '!')
+        let digits = String(repeating: "!", count: max(0, width - text.count)) + text
+        let ghost = am ? "8888" : (text.split(separator: ".").last?.count == 2 ? "88.88" : "888.8")
+        let font = Font.custom(RadioPane.vfdFont, fixedSize: 56)
+        return HStack(alignment: .center, spacing: 0) {
+            ZStack(alignment: .leading) {                                      // (a FrameLayout)
+                Text(ghost).foregroundStyle(RadioPane.vfdGhost).padding(4)
+                Text(digits).foregroundStyle(RadioPane.vfdOn).padding(4)
             }
             .font(font)
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 4) {
-                    Text("●").foregroundStyle(radio.stereoLit ? RadioPane.vfdOn : RadioPane.vfdGhost)
-                    Text("HD").foregroundStyle(radio.signal.synced ? RadioPane.vfdOn : RadioPane.vfdGhost)
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(alignment: .center, spacing: 4) {
+                    Text("●")
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundStyle(radio.stereoLit ? RadioPane.vfdOn : RadioPane.vfdGhost)
+                    Text("HD")
+                        .font(.system(size: 16, weight: .bold))
+                        .foregroundStyle(radio.signal.synced ? RadioPane.vfdOn : RadioPane.vfdGhost)
                 }
-                .font(.system(size: 12, weight: .bold))
                 Text(am ? "kHz" : "MHz")
-                    .font(.system(size: 14))
+                    .font(.system(size: 16))
                     .foregroundStyle(RadioPane.vfdOn)
             }
+            .fixedSize()                                                      // one line each (build 7)
+            .padding(.leading, 6)
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 6)
-        .background(RoundedRectangle(cornerRadius: 8).fill(Color(white: 0.06)))
+        .padding(.horizontal, 6)
+        .padding(.vertical, 12)
+        .background(RoundedRectangle(cornerRadius: 10).fill(Color(white: 0.06)))
     }
+
+    /// Build 56: the PostScript name of the Android app's dseg7_classic_bold.ttf - bundled in
+    /// Contents/Resources/fonts/ and registered through Info.plist's ATSApplicationFontsPath.
+    private static let vfdFont = "DSEG7Classic-Bold"
 
     /// Type a station: 95.5 (MHz) or 1260 (kHz), then Return. (The Mac's own: no touch dial.)
     private var stationField: some View {
@@ -227,19 +243,52 @@ struct RadioPane: View {
         }
     }
 
+    /// Build 56: the part below the HD buttons - favorites, picture, station and song, the signal
+    /// line, an error, the notice. scrolls = inside the ScrollView (the body's fallback).
+    @ViewBuilder private func below(scrolls: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            favoritesRow
+            picture(scrolls: scrolls)
+            nowPlaying
+            signalBox
+            if let problem = radio.problem {
+                Text(problem).foregroundStyle(.red)
+            }
+            if let notice = radio.notice {                      // 2e-1: Android's Toast / Snackbar
+                HStack(spacing: 10) {
+                    Text(notice.text)
+                    if notice.undo != nil {
+                        Button("Undo") { radio.undoRemove() }
+                    }
+                }
+                .font(.callout)
+            }
+            if !scrolls {
+                Spacer(minLength: 0)
+                    .layoutPriority(-1)         // build 54: the free room goes to the picture first
+            }
+        }
+    }
+
     /// 2d: the big picture - the album art, else the logo (Radio.updatePictures()), scaled to fit
     /// and centred; no picture: no room taken. Build 54: it takes the room the pane has LEFT - at
     /// most 320 tall (the tablet's now_image), less in a smaller window - so the VFD, the station,
-    /// the song and the signal line always fit. (Build 53's fixed 320 made the pane taller than
-    /// the window: SwiftUI centred it and cut off both ends.) The body's Spacer gives way first
-    /// (its lower layoutPriority), or it would take the free room and squeeze the picture to 0.
-    @ViewBuilder private var picture: some View {
+    /// the song and the signal line fit. (Build 53's fixed 320 made the pane taller than the
+    /// window: SwiftUI centred it and cut off both ends.) The Spacer below gives way first (its
+    /// lower layoutPriority), or it would take the free room and squeeze the picture to 0.
+    /// Build 56: its ideal height is 0, so it never decides whether the part fits (ViewThatFits);
+    /// scrolls = the fallback that scrolls - there, the tablet's fixed 320.
+    @ViewBuilder private func picture(scrolls: Bool) -> some View {
         if let image = radio.bigPicture {
-            Image(nsImage: image)
+            let shown = Image(nsImage: image)
                 .resizable()
                 .interpolation(.high)
                 .scaledToFit()
-                .frame(maxWidth: .infinity, minHeight: 0, maxHeight: 320)
+            if scrolls {
+                shown.frame(maxWidth: .infinity).frame(height: 320)
+            } else {
+                shown.frame(maxWidth: .infinity, minHeight: 0, idealHeight: 0, maxHeight: 320)
+            }
         }
     }
 

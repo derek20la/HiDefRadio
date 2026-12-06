@@ -29,6 +29,11 @@
     <string>public.app-category.music</string>
     <key>NSHighResolutionCapable</key>
     <true/>
+    <!-- Build 56: the VFD's LED font, DSEG7 Classic Bold, in Contents/Resources/fonts/ (copied
+         there from the Android app by CMake): macOS registers the fonts in this folder for this
+         app alone, at launch. -->
+    <key>ATSApplicationFontsPath</key>
+    <string>fonts</string>
     <key>NSPrincipalClass</key>
     <string>NSApplication</string>
 </dict>

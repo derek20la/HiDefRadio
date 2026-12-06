@@ -30,7 +30,9 @@ struct HiDefRadioApp: App {
         Window("HiDef Radio", id: "radio") {
             RadioWindow(radio: Radio.shared)
         }
-        .windowResizability(.contentMinSize)
+        // Build 56: the window keeps to the content's minimum AND maximum (RadioWindow's frames),
+        // so on a large screen it can't grow into mostly empty space (it was .contentMinSize).
+        .windowResizability(.contentSize)
 
         // 2b-3: HiDef Radio > Settings… (⌘,) and the ⚙ beside the HD buttons.
         Settings {
