@@ -12,7 +12,10 @@
 //   - SettingsView.swift   the Settings window (⌘,): the source, the gain, "HD Radio";
 //   - GainMemory.swift     the auto gain that worked on each station, remembered (build 49);
 //   - Stations.swift       the built-in FCC station list: who is licensed where (step 2c);
-//   - LogoCache.swift      every station logo received, saved with its owner (step 2d-2).
+//   - LogoCache.swift      every station logo received, saved with its owner (step 2d-2);
+//   - Favorite.swift       one favorite, and the list as text (Android's Preset.kt; step 2e-1);
+//   - Favorites.swift      your favorites, saved (Android's Presets.kt; step 2e-1);
+//   - ProgramWish.swift    tuning to a favorite's HD2+: when to switch (Android's ProgramWish.kt).
 
 import AppKit
 import SwiftUI

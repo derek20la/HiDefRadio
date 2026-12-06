@@ -33,17 +33,36 @@ struct RadioPane: View {
     let radio: Radio
     /// What is typed into the station field.
     @State private var typed = ""
+    /// 2e-1: the favorite being renamed (the rename sheet shows while this is set).
+    @State private var renaming: RenameRequest?
+
+    // 2e-1: the Android app's colours (colors.xml): the ★ of a favorite, a tile's edge, and the
+    // thick edge of the tile you're listening to.
+    // (fileprivate: FavoriteTile, below, uses the two edges)
+    fileprivate static let starOn = Color(red: 1.0, green: 0xC1 / 255.0, blue: 0x07 / 255.0)              // #FFC107
+    fileprivate static let tileEdge = Color(white: 0x80 / 255.0).opacity(0x55 / 255.0)                     // #55808080
+    fileprivate static let tileCurrent = Color(red: 0x4D / 255.0, green: 0xF5 / 255.0, blue: 0xD2 / 255.0) // #4DF5D2
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             header
             stationField
             programRow
+            favoritesRow
             picture
             nowPlaying
             signalBox
             if let problem = radio.problem {
                 Text(problem).foregroundStyle(.red)
+            }
+            if let notice = radio.notice {                      // 2e-1: Android's Toast / Snackbar
+                HStack(spacing: 10) {
+                    Text(notice.text)
+                    if notice.undo != nil {
+                        Button("Undo") { radio.undoRemove() }
+                    }
+                }
+                .font(.callout)
             }
             Spacer(minLength: 0)
                 .layoutPriority(-1)             // build 54: the free room goes to the picture first
@@ -53,6 +72,12 @@ struct RadioPane: View {
                 .lineLimit(1)
         }
         .padding(20)
+        .sheet(item: $renaming) { request in                    // 2e-1: Rename…
+            RenameFavoriteSheet(request: request) { name in
+                if let name { radio.renameFavorite(at: request.index, to: name) }
+                renaming = nil
+            }
+        }
     }
 
     /// ❮ [VFD] ❯ ... Start / Stop - the tablet's header.
@@ -139,6 +164,69 @@ struct RadioPane: View {
         .frame(minHeight: 24)
     }
 
+    /// 2e-1: which favorite is playing (radio off: the station and program from last time);
+    /// -1 = none (MainActivity's currentIndex).
+    private var currentFavorite: Int {
+        radio.favorites.firstIndex { $0.matches(radio.freqHz, radio.program) } ?? -1
+    }
+
+    /// 2e-1: the favorites strip (MainActivity.updatePresets, the tablet's preset_scroll): one tile
+    /// per favorite in a row that scrolls sideways - click = tune (frequency AND program), drag a
+    /// tile onto another's place = move it there (13a), right-click = Rename… / Delete (Android's
+    /// hold menu). No favorites yet: the hint instead.
+    @ViewBuilder private var favoritesRow: some View {
+        if radio.favorites.isEmpty {
+            Text("No favorites yet. Click ☆ next to the station name to add one.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+        } else {
+            let playing = currentFavorite
+            ScrollViewReader { scroller in
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(Array(radio.favorites.enumerated()), id: \.element.key) { i, f in
+                            FavoriteTile(favorite: f, logo: radio.favoriteLogos[f.key], playing: i == playing)
+                                .id(f.key)
+                                .onTapGesture { radio.tuneFavorite(f) }
+                                .help("\(f.freqText) · \(f.title)")
+                                .contextMenu { favoriteMenu(i, f) }
+                                .draggable(f.key)
+                                .dropDestination(for: String.self) { keys, _ in
+                                    guard let key = keys.first,
+                                          let from = radio.favorites.firstIndex(where: { $0.key == key }) else { return false }
+                                    radio.moveFavorite(from: from, to: i)
+                                    return true
+                                }
+                        }
+                    }
+                    .padding(2)                                 // room for the playing tile's 2 pt edge
+                }
+                // When you switch to another favorite, make sure its tile can be seen - but only
+                // then, so you can still scroll freely (MainActivity's scrolledToIndex).
+                .onChange(of: playing >= 0 ? radio.favorites[playing].key : nil) { _, key in
+                    if let key { withAnimation { scroller.scrollTo(key, anchor: .center) } }
+                }
+                .onAppear {
+                    if playing >= 0 { scroller.scrollTo(radio.favorites[playing].key, anchor: .center) }
+                }
+            }
+        }
+    }
+
+    /// Right-click on a tile: MainActivity.showPresetMenu - its title, Rename / Delete, and (with
+    /// more than one favorite) the tip that the order can be changed (13a step 2: shown every time,
+    /// so it can't be missed).
+    @ViewBuilder private func favoriteMenu(_ index: Int, _ f: Favorite) -> some View {
+        Text("\(f.freqText) · \(f.title)")
+        Divider()
+        Button("Rename…") { renaming = RenameRequest(index: index, favorite: f) }
+        Button("Delete") { radio.removeFavorite(at: index) }
+        if radio.favorites.count > 1 {
+            Divider()
+            Text("To change the order, drag a tile.")
+        }
+    }
+
     /// 2d: the big picture - the album art, else the logo (Radio.updatePictures()), scaled to fit
     /// and centred; no picture: no room taken. Build 54: it takes the room the pane has LEFT - at
     /// most 320 tall (the tablet's now_image), less in a smaller window - so the VFD, the station,
@@ -168,6 +256,17 @@ struct RadioPane: View {
                         .frame(width: 44, height: 44)
                 }
                 Text(stationName.isEmpty ? " " : stationName).font(.title.bold())
+                Spacer()
+                // 2e-1: the star - ★ (gold) if what you're hearing is a favorite, else ☆; a click
+                // adds it or removes it (MainActivity's preset_star / togglePreset).
+                let isFavorite = currentFavorite >= 0
+                Button { radio.toggleFavorite() } label: {
+                    Text(isFavorite ? "★" : "☆")
+                        .font(.title)
+                        .foregroundStyle(isFavorite ? RadioPane.starOn : Color.primary)
+                }
+                .buttonStyle(.plain)
+                .help(isFavorite ? "Remove from favorites" : "Add to favorites")
             }
             Text(programLine.isEmpty ? " " : programLine).foregroundStyle(.secondary)
             Text(song.title.isEmpty ? " " : song.title).font(.title3)
@@ -226,6 +325,109 @@ struct RadioPane: View {
     private var footer: String {
         let report = radio.sourceReport.replacingOccurrences(of: "\n", with: "  ·  ")
         return radio.isOn ? "\(report)  ·  audio gaps \(radio.gaps)" : (report.isEmpty ? " " : report)
+    }
+}
+
+// ======================================= favorites (2e-1) =======================================
+
+/// One favorite's tile - the Android app's res/layout/item_preset.xml, at its sizes:
+///   ┌────────┐
+///   │ [logo] │   the saved logo (LogoCache), or, if there's none yet, the call sign in big letters
+///   │ KRTH   │   the title (your name / program name / call sign)
+///   │101.1 HD1│  the frequency and program
+///   └────────┘
+/// 96 wide, 6 inside, the picture 52 tall, rounded 10; the tile you're listening to gets the
+/// thick (2) coloured edge, the others a thin grey one.
+struct FavoriteTile: View {
+    let favorite: Favorite
+    let logo: NSImage?
+    let playing: Bool
+
+    var body: some View {
+        VStack(spacing: 0) {
+            ZStack {
+                if let logo {
+                    Image(nsImage: logo)
+                        .resizable()
+                        .interpolation(.high)
+                        .scaledToFit()
+                } else {
+                    Text(favorite.initials)                    // M12 step 2: "FM" for analog
+                        .font(.system(size: 18, weight: .bold))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.6)                // (Android clips a long one)
+                        .opacity(0.5)
+                }
+            }
+            .frame(maxWidth: .infinity)
+            .frame(height: 52)
+            Text(favorite.title)
+                .font(.system(size: 13, weight: .bold))
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .padding(.top, 4)
+            Text(favorite.freqText)
+                .font(.system(size: 12))
+                .lineLimit(1)
+                .opacity(0.7)
+        }
+        .padding(6)
+        .frame(width: 96)
+        .background(RoundedRectangle(cornerRadius: 10).fill(Color.primary.opacity(0.04)))
+        .overlay(RoundedRectangle(cornerRadius: 10)
+            .strokeBorder(playing ? RadioPane.tileCurrent : RadioPane.tileEdge, lineWidth: playing ? 2 : 1))
+        .contentShape(RoundedRectangle(cornerRadius: 10))      // the whole tile takes the click
+    }
+}
+
+/// Which favorite the rename sheet is for: its place in the list, and the favorite itself.
+struct RenameRequest: Identifiable {
+    let index: Int
+    let favorite: Favorite
+    var id: String { favorite.key }
+}
+
+/// Rename… - MainActivity.showPresetRenameDialog: "Rename 101.1 HD2", the explanation, a field
+/// with the tile's name in it (at most 24 characters, MAX_NAME_LENGTH; the call sign as its
+/// placeholder), and Station name (= no name of your own) / Cancel / Save.
+/// done(nil) = cancelled; done("") = the station's name again; done(name) = your name.
+struct RenameFavoriteSheet: View {
+    let request: RenameRequest
+    let done: (String?) -> Void
+    @State private var text: String
+
+    private static let maxNameLength = 24                      // MainActivity.MAX_NAME_LENGTH
+
+    init(request: RenameRequest, done: @escaping (String?) -> Void) {
+        self.request = request
+        self.done = done
+        _text = State(initialValue: request.favorite.title)
+    }
+
+    var body: some View {
+        let f = request.favorite
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Rename \(f.freqText)").font(.headline)
+            Text("Your name for this favorite. Leave it empty to use the station's name.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            TextField(f.station.isEmpty ? f.freqText : f.station, text: $text)
+                .onSubmit { done(text) }
+                .onChange(of: text) { _, t in
+                    if t.count > RenameFavoriteSheet.maxNameLength { text = String(t.prefix(RenameFavoriteSheet.maxNameLength)) }
+                }
+            HStack {
+                Button("Station name") { done("") }
+                Spacer()
+                Button("Cancel", role: .cancel) { done(nil) }
+                    .keyboardShortcut(.cancelAction)
+                Button("Save") { done(text) }
+                    .keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(20)
+        .frame(width: 380)
     }
 }
 

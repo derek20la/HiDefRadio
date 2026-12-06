@@ -14,6 +14,8 @@ import SwiftUI
 /// The settings' names in UserDefaults, and their defaults (the window and Radio.swift share them).
 enum Prefs {
     static let freqHz = "freqHz"            // the last station (Radio)
+    static let program = "program"          // 2e-1: ... and its program, 0 = HD1 (RadioService's "program")
+    static let favorites = "favorites"      // 2e-1: the favorites, as Android's text (Favorites.swift)
     static let source = "source"            // "usb" or "tcp"
     static let dongle = "dongle"            // the dongle's number (as hidef_list_dongles numbers them)
     static let tcpServer = "tcpServer"      // "host:port" of an rtl_tcp server

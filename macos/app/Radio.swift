@@ -33,7 +33,10 @@ final class Radio {
     private(set) var retuning = false
     /// The station, in Hz (kept for the next start, like Android's "the station from last time").
     private(set) var freqHz: Int
-    /// The program playing: 0 = HD1 (the engine's numbering); back to HD1 on every tune.
+    /// The program playing: 0 = HD1 (the engine's numbering); back to HD1 on every tune - but for
+    /// a favorite's (2e-1). While a favorite's program is awaited (the wanted program) this already
+    /// says that one, so the window shows the right favorite, logo and button straight away
+    /// (RadioService.currentProgram()). Remembered across launches (Prefs.program).
     private(set) var program = 0
     /// The signal details, read once a second (Signal.none while off or tuning).
     private(set) var signal = Signal.none
@@ -76,6 +79,20 @@ final class Radio {
     /// 2d-2: the logo files are compared, written and counted here - off the main thread, one job
     /// at a time.
     @ObservationIgnored private let files = DispatchQueue(label: "io.github.derek20la.hidefradio.files", qos: .utility)
+    /// 2e-1: the favorites (Favorites.swift); the saved logo of each, by Favorite.key, decoded
+    /// only when the list or LogoCache.version changes (Android's tile key); and the note shown
+    /// for a few seconds after adding or removing one - with Undo after a removal (Android's
+    /// Toast and Snackbar).
+    private(set) var favorites = Favorites.load()
+    private(set) var favoriteLogos: [String: NSImage] = [:]
+    private(set) var notice: FavoriteNotice?
+    @ObservationIgnored private var favoriteLogosVersion = -1
+    @ObservationIgnored private var noticeTask: Task<Void, Never>?
+    /// 2e-1: RadioService's wanted program - the program a favorite asked for, played as soon as
+    /// the station has it (-1 = not waiting); checked 5 times a second (wantedTimer).
+    @ObservationIgnored private var wantedProgram = -1
+    @ObservationIgnored private var wantedSinceMs: Int64 = 0
+    @ObservationIgnored private var wantedTimer: Timer?
 
     // ---- the engine queue and its bookkeeping ----
     @ObservationIgnored private let engine = DispatchQueue(label: "io.github.derek20la.hidefradio.engine",
@@ -115,7 +132,9 @@ final class Radio {
         freqHz = saved > 0 ? saved : Radio.defaultFreqHz
         let steps = UserDefaults.standard.array(forKey: Prefs.gainSteps) as? [Int] ?? []
         gainSteps = steps.isEmpty ? Radio.r82xxGainSteps : steps
+        program = UserDefaults.standard.integer(forKey: Prefs.program)    // 2e-1: ... and its program
         updatePictures()                        // 2d-2: off at launch -> the last station's saved logo
+        refreshFavoriteLogos(force: true)       // 2e-1: the tiles' logos
     }
 
     // ====================================== on / off ======================================
@@ -129,6 +148,7 @@ final class Radio {
         signal = .none
         savedOwnerKey = ""                                      // 2d-2: as RadioService.startStream()
         let hz = freqHz
+        let wanted = program                                    // 2e-1: the program from last time
         let settings = TuneSettings.current()
         let hint = Radio.gainHint(hz, settings)                 // build 49: the remembered gain
         let source = SourceChoice.current()                     // 2b-3: Settings - a dongle or rtl_tcp
@@ -149,10 +169,14 @@ final class Radio {
             let steps = Radio.tunerGainSteps()                  // build 48: for the Settings' gain menu
             // Not stopped or retuned meanwhile? (A newer tune queued after this job tunes itself.)
             let tuned = seq.withLock({ $0 }) == my ? Radio.startStream(hz, settings, hint) : ""
+            // 2e-1 (RadioService.restartStream, 10b step 2): the program from last time - e.g. a
+            // favorite's HD2 - selected right away (the engine starts on HD1); wantProgram watches.
+            if !tuned.isEmpty && wanted > 0 { hidef_set_program(Int32(wanted)) }
             if !tuned.isEmpty { hidef_mac_audio_start() }
             Task { @MainActor in self.opened(report, steps: steps, tuned: tuned, seq: my) }
         }
         startTimer()
+        wantProgram(wanted)                                     // 2e-1: as RadioService.startPlaying()
     }
 
     private func opened(_ report: String, steps: [Int], tuned: String, seq my: Int) {
@@ -187,6 +211,7 @@ final class Radio {
         isOn = false
         retuning = false
         stopTimer()
+        cancelWish()                            // 2e-1: no wanted program while off
         seq.withLock { $0 += 1 }                 // jobs still waiting for the old station skip themselves
         signal = .none
         programs = []
@@ -215,16 +240,30 @@ final class Radio {
 
     // ====================================== tuning ======================================
 
-    /// Another station (RadioService.retune()): only the stream restarts, the dongle stays open.
-    /// While off it only changes the station for the next start.
-    func tune(_ hz: Int) {
+    /// Another station (RadioService.tune()): only the stream restarts, the dongle stays open.
+    /// While off it only changes the station (and program) for the next start.
+    /// 2e-1: wanted = the program to play (a favorite can be HD2); ❮ ❯ and typed stations always
+    /// start on HD1. A new station always starts on HD1, and HD2 only "exists" once the station's
+    /// signal has been decoded, so the wish is remembered and the program switched as soon as it
+    /// is on the air (wantProgram). The same station: just the program, no retune.
+    func tune(_ hz: Int, program wanted: Int = 0) {
+        let sameStation = isOn && hz == freqHz
         freqHz = hz
+        program = wanted
         UserDefaults.standard.set(hz, forKey: Radio.freqKey)
-        guard isOn else { return }
+        UserDefaults.standard.set(wanted, forKey: Prefs.program)   // 2e-1 (RadioService.saveProgram)
+        guard isOn else {
+            updatePictures()                                    // (off: that station's saved logo)
+            return
+        }
+        if sameStation {
+            wantProgram(wanted)                                 // 9e: same station -> just switch program
+            updatePictures()
+            return
+        }
         retuning = true
         signal = .none
         programs = []
-        program = 0
         gainWatch = nil
         savedOwnerKey = ""                                      // 2d-2: as RadioService.startStream()
         updatePictures()                                        // 2d: the old station's pictures go (2d-2:
@@ -238,9 +277,13 @@ final class Radio {
             hidef_mac_audio_stop()                              // stop playing the old station ...
             hidef_stop_stream()                                 // ... and its stream
             let tuned = Radio.startStream(hz, settings, hint)
+            // 2e-1 (RadioService.restartStream, 10b step 2): a favorite's program selected right
+            // away (the engine starts on HD1); wantProgram watches whether it comes.
+            if wanted > 0 { hidef_set_program(Int32(wanted)) }
             hidef_mac_audio_start()
             Task { @MainActor in self.tunedDone(tuned, seq: my) }
         }
+        wantProgram(wanted)
     }
 
     private func tunedDone(_ report: String, seq my: Int) {
@@ -257,6 +300,7 @@ final class Radio {
         signal = Signal.parse(takeText(hidef_get_signal()))
         programs = ProgramInfo.parse(takeText(hidef_get_programs()))
         updatePictures()                                        // 2d (after the signal: otherHd / analog)
+        refreshFavorites()                                      // 2e-1 (MainActivity.updatePresets)
     }
 
     /// One channel down / up: 200 kHz on FM (the Americas' odd tenths, 87.9 ... 107.9 MHz),
@@ -273,10 +317,13 @@ final class Radio {
         }
     }
 
-    /// HD1 ... HD8 (0 ... 7). The engine fades over.
+    /// HD1 ... HD8 (0 ... 7). The engine fades over. (2e-1, RadioService.selectProgram: a click
+    /// beats a wanted program; 9e: remembered for next time.)
     func setProgram(_ p: Int) {
         guard isOn, !retuning else { return }
+        cancelWish()
         program = p
+        UserDefaults.standard.set(p, forKey: Prefs.program)
         updatePictures()                                        // 2d: that program's pictures, at once
         engine.async { hidef_set_program(Int32(p)) }
     }
@@ -452,8 +499,8 @@ final class Radio {
     /// engine is asked for the pictures - and they are decoded - only when the key changes:
     /// hidef_get_picture_gen() goes up whenever a logo or album art arrives (or on a retune), and
     /// the key also holds the program, the frequency and LogoCache.version (a logo saved).
-    /// Radio off: the saved logo of the program you listened to last (Android remembers it across
-    /// launches; the Mac, for now, within one: HD1 after a launch).
+    /// Radio off: the saved logo of the program you listened to last (remembered across launches,
+    /// Prefs.program - since 2e-1, as on Android).
     private func updatePictures() {
         // Mac: the engine's pictures only once a tune is done - while it runs (on the engine
         // queue), the engine may still hold the old station's until the new stream starts.
@@ -540,6 +587,176 @@ final class Radio {
         savedLogoCount = count
         savedLogoBytes = bytes
         updatePictures()
+        refreshFavoriteLogos(force: false)      // 2e-1: a tile's logo may have come (or gone)
+    }
+
+    // ====================================== favorites (2e-1) ======================================
+
+    /// RadioService.wantProgram (9e): play `p` as soon as the station has it on the air - asked
+    /// now, then 5 times a second (checkWanted).
+    private func wantProgram(_ p: Int) {
+        cancelWish()
+        wantedProgram = p
+        wantedSinceMs = Radio.nowMs()
+        checkWanted()
+        guard wantedProgram >= 0 else { return }                 // decided at once (HD1, or on the air)
+        // On the main run loop, so its block runs on the main thread (as startTimer's).
+        wantedTimer = Timer.scheduledTimer(withTimeInterval: 0.2, repeats: true) { _ in
+            MainActor.assumeIsolated { Radio.shared.checkWanted() }
+        }
+    }
+
+    /// Not waiting for a program any more (a click on HD1 ... HD8, Stop, or the wait is over).
+    private func cancelWish() {
+        wantedTimer?.invalidate()
+        wantedTimer = nil
+        wantedProgram = -1
+    }
+
+    /// RadioService's wantedChecker: is the wanted program on the air yet? Yes -> switch.
+    /// (Build 39b: HD1 at once - it needs no HD; a sub-channel at once too while no program is
+    /// known yet, and then we wait for it in silence - ProgramWish.swift has the rules.)
+    /// Gives up (and stays on HD1) when the station has been playing for 5 s without it - it
+    /// probably isn't broadcasting that program any more - or after 30 s in any case (no signal).
+    private func checkWanted() {
+        let p = wantedProgram
+        guard p >= 0 else { return }
+        guard isOn else { cancelWish(); return }
+        if retuning { return }                                  // M10b: the new station isn't streaming yet
+        // The engine's own program and programs (any thread may read them - engine.h), fresh.
+        let playing = Int(hidef_get_program())
+        let onAir = ProgramInfo.parse(takeText(hidef_get_programs())).map(\.number)
+        let wish = ProgramWish.decide(p, playing, onAir)
+        if wish.select { engine.async { hidef_set_program(Int32(p)) } }   // fades like a click
+        if wish.done {
+            cancelWish()
+            log.info("Wanted program HD\(p + 1) is on the air - switched")
+            return
+        }
+        let waitedMs = Radio.nowMs() - wantedSinceMs
+        let playingFor = signal.audioMs >= 0 ? signal.tunedMs - signal.audioMs : 0
+        if playingFor > Radio.wantedGraceMs || waitedMs > Radio.wantedTimeoutMs {
+            // 10b step 2: after a retune the missing program was already selected (silence)
+            // -> fall back to HD1, which every HD station has.
+            if playing == p { engine.async { hidef_set_program(0) } }
+            log.info("HD\(p + 1) not on the air - staying on HD\(playing == p ? 1 : playing + 1)")
+            cancelWish()
+            program = playing == p ? 0 : playing
+            updatePictures()
+        }
+    }
+
+    // RadioService's: how long to wait for a wanted program (e.g. a favorite's HD2).
+    private static let wantedGraceMs = 5_000                    // after the station's audio started
+    private static let wantedTimeoutMs: Int64 = 30_000          // in any case
+
+    /// A tile was clicked: tune to its frequency AND program (MainActivity.tunePreset).
+    func tuneFavorite(_ f: Favorite) {
+        tune(f.freqHz, program: f.program)
+    }
+
+    /// The star: save what you're hearing as a favorite, or remove it if it is one
+    /// (MainActivity.togglePreset).
+    func toggleFavorite() {
+        let index = Favorites.indexOf(freqHz, program)
+        if index >= 0 {
+            removeFavorite(at: index)
+            return
+        }
+        let s = signal
+        let current = programs.first { $0.number == program }
+        let label = current?.nameFor(s.station) ?? ""
+        // M12 step 2: no HD here (no programs, no HD name) -> an analog FM favorite named
+        // by RDS: "KKLA / 99.5 FM". (If HD turns up later, Favorites.refresh makes it HD.)
+        // Build 19: on AM too - "1260 AM", no name (AM sends no RDS).
+        let analog = isOn && ((programs.isEmpty && s.station.isEmpty) || (s.otherHd && s.analog))
+        let favorite = analog
+            ? Favorite(freqHz: freqHz, program: 0, station: s.rdsName.isEmpty ? s.hdSameCall : s.rdsName, analog: true)
+            : Favorite(freqHz: freqHz, program: program, station: s.station, label: label)
+        Favorites.add(favorite)
+        favoritesChanged()
+        showNotice(FavoriteNotice(text: "Added \(favorite.freqText) to favorites"))
+    }
+
+    /// Removes a favorite, with Undo for a few seconds (MainActivity.removePreset's Snackbar).
+    func removeFavorite(at index: Int) {
+        let list = Favorites.load()
+        guard list.indices.contains(index) else { return }
+        let favorite = list[index]
+        Favorites.remove(index)
+        favoritesChanged()
+        showNotice(FavoriteNotice(text: "Removed \(favorite.freqText) from favorites",
+                                  undo: FavoriteNotice.Undo(favorite: favorite, index: index)))
+    }
+
+    /// The notice's Undo: put it back where it was.
+    func undoRemove() {
+        guard let undo = notice?.undo else { return }
+        Favorites.add(undo.favorite, at: undo.index)
+        favoritesChanged()
+        notice = nil
+    }
+
+    /// Your name for a favorite ("" = the station's name again).
+    func renameFavorite(at index: Int, to name: String) {
+        Favorites.rename(index, name)
+        favoritesChanged()
+    }
+
+    /// 13a: a tile was dragged onto another's place.
+    func moveFavorite(from: Int, to: Int) {
+        Favorites.moveTo(from, to)
+        favoritesChanged()
+    }
+
+    /// MainActivity.updatePresets' first half, with every reading: keep the favorite being
+    /// listened to up to date - its call sign and program name (9e step 2) - and an analog FM
+    /// favorite saved before RDS had named the station (M12 step 2).
+    private func refreshFavorites() {
+        let s = signal
+        // "sure" = the name is a real one (the station's own name for the program - on Android
+        // also yours), not just the program type like "Top 40". (M12 step 2: not while the HD
+        // here is ANOTHER station's - its name would end up on the analog station's favorite.)
+        if !s.station.isEmpty, !s.otherHd, let current = programs.first(where: { $0.number == program }) {
+            let label = current.nameFor(s.station)
+            Favorites.refresh(freqHz, program, station: s.station, label: label, sure: label != current.type)
+        }
+        if s.station.isEmpty { Favorites.refreshAnalog(freqHz, s.rdsName) }
+        let list = Favorites.load()
+        if list != favorites { favorites = list }
+        refreshFavoriteLogos(force: false)
+    }
+
+    /// After any change to the list: show it.
+    private func favoritesChanged() {
+        favorites = Favorites.load()
+        refreshFavoriteLogos(force: true)
+    }
+
+    /// The tiles' saved logos (LogoCache) - decoded again only for a changed list or a newly
+    /// saved logo (LogoCache.version), as Android's tile key.
+    private func refreshFavoriteLogos(force: Bool) {
+        let version = LogoCache.version
+        guard force || version != favoriteLogosVersion else { return }
+        favoriteLogosVersion = version
+        var logos: [String: NSImage] = [:]
+        for f in favorites {
+            if let bytes = LogoCache.load(f.freqHz, f.program), let image = NSImage(data: bytes) {
+                logos[f.key] = image
+            }
+        }
+        favoriteLogos = logos
+    }
+
+    /// The note under the radio for a few seconds (Android: a Toast, or a Snackbar with Undo).
+    private func showNotice(_ n: FavoriteNotice) {
+        notice = n
+        noticeTask?.cancel()
+        noticeTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(4))
+            guard !Task.isCancelled else { return }
+            self?.notice = nil
+        }
     }
 
     // ====================================== settings (2b-3) ======================================
@@ -709,6 +926,16 @@ struct GainWatch: Sendable {
 }
 
 /// The engine hands out text it allocated (engine.h): take it as a String and free the engine's copy.
+/// 2e-1: "Added 101.1 HD2 to favorites" / "Removed 101.1 HD2 from favorites" + Undo (Radio.notice).
+struct FavoriteNotice: Equatable {
+    struct Undo: Equatable {
+        let favorite: Favorite
+        let index: Int                  // where it was - Undo puts it back there
+    }
+    let text: String
+    var undo: Undo? = nil
+}
+
 func takeText(_ p: UnsafeMutablePointer<CChar>?) -> String {
     guard let p else { return "" }
     defer { hidef_free(p) }

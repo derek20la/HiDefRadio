@@ -123,6 +123,13 @@ struct Signal: Sendable {
     var rdsCallMaybe: String { trimmed("rdsCallMaybe") }
     var rdsPs: String { trimmed("rdsPs") }
     var rdsPsSecs: Int { int("rdsPsSecs", 0) }
+    /// M12 step 2 (Signal.kt's rdsName; on the Mac since 2e-1, for analog-only favorites): the
+    /// station's name from RDS - its call letters, else a PS that has stood still for
+    /// RDS_NAME_AFTER_S and doesn't scroll; "" if neither.
+    var rdsName: String {
+        if !rdsCall.isEmpty { return rdsCall }
+        return rdsPsSecs >= Signal.RDS_NAME_AFTER_S && rdsPsChanges < Signal.PS_SCROLLING_CHANGES ? rdsPs : ""
+    }
     var rdsPsChanges: Int { int("rdsPsChanges", 0) }
     var rdsRt: String { trimmed("rdsRt") }
     var rdsPsText: String { trimmed("rdsPsText") }
@@ -168,7 +175,8 @@ struct Signal: Sendable {
     /// phone, a fraction of a second on a tablet). Here the details pane is always open.
     var isNone: Bool { values.isEmpty }
 
-    static let PS_SCROLLING_CHANGES = 3               // a PS changed this often = scrolling text (build 36)
+    static let RDS_NAME_AFTER_S = 15                  // M12: a PS this steady (s) is the station's name
+    static let PS_SCROLLING_CHANGES = 3              // a PS changed this often = scrolling text (build 36)
     static let HD_SAME_UNKNOWN = 0, HD_SAME_YES = 1, HD_SAME_NO = 2              // = blend::SameStation
     static let HD_CONTEST_NONE = 0, HD_CONTEST_SUSPECTED = 1, HD_CONTEST_CONFIRMED = 2   // = ident::CONTEST_*
 
@@ -194,6 +202,38 @@ struct ProgramInfo: Sendable, Identifiable {
     let title: String
 
     var id: Int { number }
+
+    /// 9d step 4 (Program.kt's nameFor; on the Mac since 2e-1, for the favorites' labels): a short
+    /// name for the program, or "" if there's nothing useful:
+    ///  1. the station's own name for it ("ALT 98.7", "TikTok Radio"), unless it's a generic one
+    ///     like "MPS", "SPS1" or "HD-2" (KLOS, KKGO), or just the station's call sign (KRTH calls
+    ///     its HD1 "KRTH" - "HD1 · KRTH" under the big "KRTH" tells you nothing);
+    ///  2. otherwise the program type ("Rock"), unless it's "None" / "Unknown".
+    /// station = the station name, e.g. "KRTH" ("" = not known yet). (On Android, names you give a
+    /// program yourself - ProgramNames - win over both; the Mac has none yet.)
+    func nameFor(_ station: String) -> String {
+        let sig = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !sig.isEmpty && !ProgramInfo.isGeneric(sig) && !ProgramInfo.sameStation(sig, station) { return sig }
+        if !type.allSatisfy(\.isWhitespace) && type != "None" && type != "Unknown" { return type }
+        return ""
+    }
+
+    /// Names that don't tell you anything: MPS, SPS1..SPS7, HD1, HD-1, HD 1 - any case (Kotlin's
+    /// GENERIC_NAME.matches: the whole name; its \d = 0-9).
+    private static func isGeneric(_ s: String) -> Bool {
+        s.range(of: "^(MPS|SPS[0-9]|HD[- ]?[0-9])$", options: [.regularExpression, .caseInsensitive]) != nil
+    }
+
+    /// "KRTH" = "KRTH", "krth-fm", "KRTH FM" (ignoring case and an "FM" ending).
+    private static func sameStation(_ name: String, _ station: String) -> Bool {
+        func callSign(_ s: String) -> String {
+            var t = s.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+            if t.hasSuffix("FM") { t.removeLast(2) }                        // removeSuffix("FM")
+            while t.hasSuffix("-") || t.hasSuffix(" ") { t.removeLast() }   // trimEnd('-', ' ')
+            return t
+        }
+        return !station.allSatisfy(\.isWhitespace) && callSign(name) == callSign(station)
+    }
 
     static func parse(_ text: String) -> [ProgramInfo] {
         text.split(separator: "\n").compactMap { line in
