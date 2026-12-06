@@ -112,8 +112,13 @@ final class NowPlaying {
             MPNowPlayingInfoPropertyPlaybackRate: playing ? 1.0 : 0.0,
         ]
         if let image {
-            // The artwork's handler may be called on another thread - fine: NSImage is Sendable.
-            info[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
+            // Build 60: @Sendable, or it crashes. MediaPlayer calls this handler on its own queue
+            // (`*/accessQueue`, MPMediaItemArtwork.jpegDataWithSize), and a closure written here,
+            // in a @MainActor method, is main-actor-isolated by Swift 6, with a check that stops
+            // the app when it runs anywhere else - build 59 crashed at Start (STATUS.md).
+            // @Sendable = no isolation, callable on any queue; it only returns the NSImage, which
+            // is Sendable. (The media-key handlers above are @Sendable for the same reason.)
+            info[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: image.size) { @Sendable _ in image }
         }
         let center = MPNowPlayingInfoCenter.default()
         center.nowPlayingInfo = info
