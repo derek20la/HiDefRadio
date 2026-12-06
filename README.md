@@ -227,7 +227,7 @@ HiDef Radio stands on the shoulders of these projects:
 | Component | What it does | License |
 |---|---|---|
 | [nrsc5](https://github.com/theori-io/nrsc5) v3.2.0 + HiDef Radio patches ([derek20la/nrsc5](https://github.com/derek20la/nrsc5/tree/hidef) @ [`9dff25a`](https://github.com/derek20la/nrsc5/commit/9dff25a0910a95d0572b7a6e8feeb76ba85353bd)) | HD Radio decoder | GPL-3.0-or-later |
-| [librtlsdr, RTL-SDR Blog fork](https://github.com/rtlsdrblog/rtl-sdr-blog) + `rtlsdr_open_fd()` ([derek20la/rtl-sdr-blog](https://github.com/derek20la/rtl-sdr-blog/tree/hidef) @ [`6927dce`](https://github.com/derek20la/rtl-sdr-blog/commit/6927dceb7f5fba2bcc555dadb550013380badd0b)) | Dongle driver (V4 support) | GPL-2.0-or-later |
+| [librtlsdr, RTL-SDR Blog fork](https://github.com/rtlsdrblog/rtl-sdr-blog) + `rtlsdr_open_fd()` + a macOS fix ([derek20la/rtl-sdr-blog](https://github.com/derek20la/rtl-sdr-blog/tree/hidef) @ [`9db8f21`](https://github.com/derek20la/rtl-sdr-blog/commit/9db8f215efa41666fdae0bcd7d14523d7d2efbac)) | Dongle driver (V4 support) | GPL-2.0-or-later |
 | [libusb](https://libusb.info) 1.0.30 | USB access | LGPL-2.1-or-later |
 | [FFTW](https://www.fftw.org) 3.3.10 | Fast Fourier transforms | GPL-2.0-or-later |
 | [FAAD2](https://github.com/knik0/faad2) 2.11.2 + nrsc5's HDC patch | AAC audio decoder | GPL-2.0-or-later |
@@ -237,7 +237,7 @@ HiDef Radio stands on the shoulders of these projects:
 
 - **Code from FAAD2 is copyright (c) Nero AG, www.nero.com.**
 - **Changes to bundled code:**
-  - librtlsdr: added `rtlsdr_open_fd()`, so the dongle can be opened with the file descriptor Android gives the app. These changes are marked "HiDef Radio patch". They are one commit in our fork [derek20la/rtl-sdr-blog](https://github.com/derek20la/rtl-sdr-blog/tree/hidef), branch `hidef`, on upstream `aed0ea1`.
+  - librtlsdr: added `rtlsdr_open_fd()`, so the dongle can be opened with the file descriptor Android gives the app. These changes are marked "HiDef Radio patch". And, for macOS only (`#ifdef __APPLE__`, marked "HiDef Radio (macOS)"): `rtlsdr_read_async` waits until every USB transfer is back before freeing them (on macOS a cancel finishes later; freeing them early crashed the next USB message). They are two commits in our fork [derek20la/rtl-sdr-blog](https://github.com/derek20la/rtl-sdr-blog/tree/hidef), branch `hidef`, on upstream `aed0ea1`.
   - FAAD2: nrsc5's `faad2-hdc-support.patch` is applied.
   - FFTW: one line in `simd-support/neon.c` (build 14): on 64-bit ARM, NEON is always there, so FFTW's 32-bit NEON check is skipped (`core/external/patches/fftw.patch`, marked "HiDef Radio" in the file).
   - The exact version of every bundled library, and how to update one, is in `core/external/PINS.md`.

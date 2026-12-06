@@ -27,7 +27,7 @@ order below (nrsc5 before faad2, whose patch comes from nrsc5).
 ```
 # lib         kind  source                                                                             commit / SHA-256                                                  our patch
 nrsc5         git   https://github.com/derek20la/nrsc5.git                                             9dff25a0910a95d0572b7a6e8feeb76ba85353bd
-rtl-sdr-blog  git   https://github.com/derek20la/rtl-sdr-blog.git                                      6927dceb7f5fba2bcc555dadb550013380badd0b
+rtl-sdr-blog  git   https://github.com/derek20la/rtl-sdr-blog.git                                      9db8f215efa41666fdae0bcd7d14523d7d2efbac
 faad2         git   https://github.com/knik0/faad2.git                                                 673a22a3c7c33e96e2ff7aae7c4d2bc190dfbf92                          patch=nrsc5/support/faad2-hdc-support.patch
 fftw          tar   https://www.fftw.org/fftw-3.3.10.tar.gz                                            56c932549852cddcfafdab3820b0200c7742675be92179e59e6215b340e26467  patch=patches/fftw.patch
 libusb        tar   https://github.com/libusb/libusb/releases/download/v1.0.30/libusb-1.0.30.tar.bz2   fea36f34f9156400209595e300840767ab1a385ede1dc7ee893015aea9c6dbaf
@@ -39,7 +39,7 @@ libusb        tar   https://github.com/libusb/libusb/releases/download/v1.0.30/l
 | Library | Upstream | Our changes |
 |---|---|---|
 | nrsc5 | [theori-io/nrsc5](https://github.com/theori-io/nrsc5) v3.2.0 | Our fork [derek20la/nrsc5](https://github.com/derek20la/nrsc5/tree/hidef), branch `hidef`: one commit per fix (the four are listed in README.md). No patch file: the fixes are the fork's commits. |
-| rtl-sdr-blog | [rtlsdrblog/rtl-sdr-blog](https://github.com/rtlsdrblog/rtl-sdr-blog) `aed0ea1` (2026-03-22, "fix declaration warning") | Our fork [derek20la/rtl-sdr-blog](https://github.com/derek20la/rtl-sdr-blog/tree/hidef), branch `hidef` = upstream `aed0ea1` + one commit: `rtlsdr_open_fd()` (opens the dongle from the USB file descriptor Android hands the app). Not taken yet: upstream `67d4a4e` (2026-12-03, pyrtlsdr compatibility). |
+| rtl-sdr-blog | [rtlsdrblog/rtl-sdr-blog](https://github.com/rtlsdrblog/rtl-sdr-blog) `aed0ea1` (2026-03-22, "fix declaration warning") | Our fork [derek20la/rtl-sdr-blog](https://github.com/derek20la/rtl-sdr-blog/tree/hidef), branch `hidef` = upstream `aed0ea1` + two commits: `rtlsdr_open_fd()` (opens the dongle from the USB file descriptor Android hands the app), and `9db8f21` (build 54, macOS only - `#ifdef __APPLE__`: `rtlsdr_read_async` waits until every USB transfer is back before freeing them; on macOS a cancel finishes later, and freeing them early crashed the next USB message - macos/STATUS.md, build 53). Not taken yet: upstream `67d4a4e` (2026-12-03, pyrtlsdr compatibility). |
 | faad2 | [knik0/faad2](https://github.com/knik0/faad2) tag `2.11.2` | nrsc5's `support/faad2-hdc-support.patch` (HD Radio's HDC flavour of AAC), taken from the pinned nrsc5. |
 | fftw | [FFTW](https://www.fftw.org) 3.3.10 release (its CMakeLists.txt says 3.3.9 - upstream's own slip; the files are 3.3.10's) | `patches/fftw.patch`: build 14, one line in `simd-support/neon.c` - no 32-bit NEON probe on arm64. |
 | libusb | [libusb](https://libusb.info) 1.0.30 release | None. |

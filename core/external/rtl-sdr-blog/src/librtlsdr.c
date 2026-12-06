@@ -26,6 +26,9 @@
 #include <unistd.h>
 #define min(a, b) (((a) < (b)) ? (a) : (b))
 #endif
+#ifdef __APPLE__
+#include <time.h>	/* HiDef Radio (macOS): clock_gettime, rtlsdr_read_async's wait */
+#endif
 
 #include <libusb.h>
 
@@ -97,6 +100,11 @@ struct rtlsdr_dev {
 	void *cb_ctx;
 	enum rtlsdr_async_status async_status;
 	int async_cancel;
+#ifdef __APPLE__
+	/* HiDef Radio (macOS): how many async transfers libusb still holds - sent out, and not
+	 * yet back through _libusb_callback. rtlsdr_read_async frees them only when this is 0. */
+	unsigned int xfer_in_flight;
+#endif
 	int use_zerocopy;
 	/* rtl demod context */
 	uint32_t rate; /* Hz */
@@ -1861,7 +1869,17 @@ static void LIBUSB_CALL _libusb_callback(struct libusb_transfer *xfer)
 		if (dev->cb)
 			dev->cb(xfer->buffer, xfer->actual_length, dev->cb_ctx);
 
+#ifdef __APPLE__
+		/* HiDef Radio (macOS): not sent out again once stopping has begun (it would
+		 * only be cancelled again) - and then, or if sending fails, it is back. */
+		if (RTLSDR_RUNNING != dev->async_status ||
+		    libusb_submit_transfer(xfer) < 0) {
+			if (dev->xfer_in_flight > 0)
+				dev->xfer_in_flight--;
+		}
+#else
 		libusb_submit_transfer(xfer); /* resubmit transfer */
+#endif
 		dev->xfer_errors = 0;
 	} else if (LIBUSB_TRANSFER_CANCELLED != xfer->status) {
 #ifndef _WIN32
@@ -1879,6 +1897,11 @@ static void LIBUSB_CALL _libusb_callback(struct libusb_transfer *xfer)
 		}
 #endif
 	}
+#ifdef __APPLE__
+	/* HiDef Radio (macOS): cancelled or failed - back, and never sent out again */
+	if (LIBUSB_TRANSFER_COMPLETED != xfer->status && dev->xfer_in_flight > 0)
+		dev->xfer_in_flight--;
+#endif
 }
 
 int rtlsdr_wait_async(rtlsdr_dev_t *dev, rtlsdr_read_async_cb_t cb, void *ctx)
@@ -2036,6 +2059,9 @@ int rtlsdr_read_async(rtlsdr_dev_t *dev, rtlsdr_read_async_cb_t cb, void *ctx,
 		dev->xfer_buf_len = DEFAULT_BUF_LENGTH;
 
 	_rtlsdr_alloc_async_buffers(dev);
+#ifdef __APPLE__
+	dev->xfer_in_flight = 0;	/* HiDef Radio (macOS): counted below, as each goes out */
+#endif
 
 	for(i = 0; i < dev->xfer_buf_num; ++i) {
 		libusb_fill_bulk_transfer(dev->xfer[i],
@@ -2058,6 +2084,9 @@ int rtlsdr_read_async(rtlsdr_dev_t *dev, rtlsdr_read_async_cb_t cb, void *ctx,
 			dev->async_status = RTLSDR_CANCELING;
 			break;
 		}
+#ifdef __APPLE__
+		dev->xfer_in_flight++;		/* HiDef Radio (macOS): out */
+#endif
 	}
 
 	while (RTLSDR_INACTIVE != dev->async_status) {
@@ -2108,6 +2137,55 @@ int rtlsdr_read_async(rtlsdr_dev_t *dev, rtlsdr_read_async_cb_t cb, void *ctx,
 			}
 		}
 	}
+
+#ifdef __APPLE__
+	/* HiDef Radio (macOS port, build 54): wait until libusb has given back every transfer
+	 * before freeing them.
+	 *
+	 * The loop above counts a transfer whose cancel is still under way as finished:
+	 * libusb_cancel_transfer() answers LIBUSB_ERROR_NOT_FOUND for it, and while cancelling
+	 * only zero-timeout event handling runs (libusb_handle_events_timeout_completed()
+	 * returns at once while async_cancel is set). On Linux a cancel is all but immediate;
+	 * on macOS it completes later, on libusb's event thread - so the loop could end with
+	 * transfers still in libusb's in-flight list, and freeing them left that list pointing
+	 * at freed memory: the next USB message (a retune's rtlsdr_set_sample_rate, or
+	 * rtlsdr_close) walked it and crashed in libusb_submit_transfer.
+	 *
+	 * So: nothing is sent out again from here on (async_status is not RUNNING - see
+	 * _libusb_callback), and libusb's events are handled in steps of at most 100 ms -
+	 * cancelling whatever is still out each time (NOT_FOUND for those already cancelling
+	 * or back is harmless) - until xfer_in_flight is 0, for at most 2 s. Should some never
+	 * come back, they and their buffers are left allocated - a small leak, logged - rather
+	 * than freed under libusb. */
+	if (dev->xfer && dev->xfer_in_flight > 0) {
+		const unsigned int left = dev->xfer_in_flight;
+		struct timeval step = { 0, 100000 };
+		struct timespec start, now;
+		long waited_ms = 0;
+
+		dev->async_status = RTLSDR_CANCELING;
+		clock_gettime(CLOCK_MONOTONIC, &start);
+		while (dev->xfer_in_flight > 0 && waited_ms < 2000) {
+			for (i = 0; i < dev->xfer_buf_num; ++i)
+				if (dev->xfer[i])
+					libusb_cancel_transfer(dev->xfer[i]);
+			libusb_handle_events_timeout_completed(dev->ctx, &step, NULL);
+			clock_gettime(CLOCK_MONOTONIC, &now);
+			waited_ms = (now.tv_sec - start.tv_sec) * 1000L +
+				    (now.tv_nsec - start.tv_nsec) / 1000000L;
+		}
+		if (dev->xfer_in_flight > 0) {
+			fprintf(stderr, "rtlsdr_read_async: %u of %u transfers never came back "
+				"(%ld ms) - left allocated, not freed\n",
+				dev->xfer_in_flight, left, waited_ms);
+			dev->xfer = NULL;		/* (left allocated on purpose) */
+			dev->xfer_buf = NULL;
+		} else {
+			fprintf(stderr, "rtlsdr_read_async: %u transfers were still being "
+				"cancelled - all back after %ld ms\n", left, waited_ms);
+		}
+	}
+#endif
 
 	_rtlsdr_free_async_buffers(dev);
 
