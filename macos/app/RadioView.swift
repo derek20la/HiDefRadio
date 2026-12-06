@@ -26,7 +26,8 @@ struct RadioWindow: View {
 
 // ======================================= the left pane =======================================
 
-/// The radio: ❮ VFD ❯ and Start / Stop, the station field, the HD buttons and ⚙, the station and
+/// The radio: ❮ VFD ❯ and Start / Stop, the station field, the HD buttons and ⚙, the big picture
+/// (2d: album art or logo), the station (with the small logo beside it while the art shows) and
 /// the song, the signal line.
 struct RadioPane: View {
     let radio: Radio
@@ -38,6 +39,7 @@ struct RadioPane: View {
             header
             stationField
             programRow
+            picture
             nowPlaying
             signalBox
             if let problem = radio.problem {
@@ -136,10 +138,33 @@ struct RadioPane: View {
         .frame(minHeight: 24)
     }
 
-    /// The station, the program line, the song.
+    /// 2d: the big picture - the album art, else the logo (Radio.updatePictures()). The tablet's
+    /// now_image: 320 tall, the pane's width, scaled to fit and centred. No picture: no room taken.
+    @ViewBuilder private var picture: some View {
+        if let image = radio.bigPicture {
+            Image(nsImage: image)
+                .resizable()
+                .interpolation(.high)
+                .scaledToFit()
+                .frame(maxWidth: .infinity)
+                .frame(height: 320)
+        }
+    }
+
+    /// The station (2d: with the small logo before it - 44 square, as the tablet's station_logo -
+    /// only while album art has the big spot), the program line, the song.
     private var nowPlaying: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(stationName.isEmpty ? " " : stationName).font(.title.bold())
+            HStack(spacing: 12) {
+                if let logo = radio.smallLogo {
+                    Image(nsImage: logo)
+                        .resizable()
+                        .interpolation(.high)
+                        .scaledToFit()
+                        .frame(width: 44, height: 44)
+                }
+                Text(stationName.isEmpty ? " " : stationName).font(.title.bold())
+            }
             Text(programLine.isEmpty ? " " : programLine).foregroundStyle(.secondary)
             Text(song.title.isEmpty ? " " : song.title).font(.title3)
             Text(song.artist.isEmpty ? " " : song.artist).foregroundStyle(.secondary)

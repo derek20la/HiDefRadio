@@ -15,6 +15,7 @@
 // A job waiting on the queue for a tune that has since been replaced (or for a radio that has
 // since been stopped) skips itself: `seq` counts the tunes and stops (Android's retuneSeq).
 
+import AppKit                           // 2d: NSImage, for the logos and album art
 import Foundation
 import Observation
 import os
@@ -58,6 +59,13 @@ final class Radio {
     private(set) var gainSteps: [Int]
     /// Build 49: for how many stations an auto gain is remembered (GainMemory) - for Settings.
     private(set) var rememberedGains = GainMemory.count()
+    /// 2d: the big picture - the album art, else the program's logo (nil = none) - and the small
+    /// logo next to the station name, only while the album art has the big spot (updatePictures()).
+    private(set) var bigPicture: NSImage?
+    private(set) var smallLogo: NSImage?
+    /// 2d: what the pictures were made from (MainActivity's shownPicturesKey), so the engine is
+    /// asked and they are decoded again only when something changed.
+    @ObservationIgnored private var shownPicturesKey = ""
 
     // ---- the engine queue and its bookkeeping ----
     @ObservationIgnored private let engine = DispatchQueue(label: "io.github.derek20la.hidefradio.engine",
@@ -173,6 +181,7 @@ final class Radio {
         gainWatch = nil
         weak = nil
         stereoLit = false
+        updatePictures()                        // 2d: off -> no pictures from the air
         engine.async { Radio.closeAll() }
     }
 
@@ -205,6 +214,7 @@ final class Radio {
         programs = []
         program = 0
         gainWatch = nil
+        updatePictures()                                        // 2d: the old station's pictures go
         let settings = TuneSettings.current()
         let hint = Radio.gainHint(hz, settings)                 // build 49: the remembered gain
         tuneStartMs = Radio.nowMs()
@@ -232,6 +242,7 @@ final class Radio {
     private func readSignal() {
         signal = Signal.parse(takeText(hidef_get_signal()))
         programs = ProgramInfo.parse(takeText(hidef_get_programs()))
+        updatePictures()                                        // 2d (after the signal: otherHd / analog)
     }
 
     /// One channel down / up: 200 kHz on FM (the Americas' odd tenths, 87.9 ... 107.9 MHz),
@@ -252,6 +263,7 @@ final class Radio {
     func setProgram(_ p: Int) {
         guard isOn, !retuning else { return }
         program = p
+        updatePictures()                                        // 2d: that program's pictures, at once
         engine.async { hidef_set_program(Int32(p)) }
     }
 
@@ -400,6 +412,44 @@ final class Radio {
     /// started, not counting sleep - one steady clock (Android: SystemClock.elapsedRealtime()).
     nonisolated static func nowMs() -> Int64 {
         Int64(clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1_000_000)
+    }
+
+    // ====================================== pictures (2d) ======================================
+
+    /// MainActivity.updatePictures() (9d step 3): the big picture = the album art, else the
+    /// program's logo, else nothing; the small logo next to the station name only shows while the
+    /// album art has the big spot. Asked with every reading, and at once on a tune, a program
+    /// switch and Stop. The engine is asked for the pictures - and they are decoded - only when
+    /// the key changes: hidef_get_picture_gen() goes up whenever a logo or album art arrives (or on
+    /// a retune), and the key also holds the program and the frequency.
+    private func updatePictures() {
+        // Mac: the engine's pictures only once a tune is done - while it runs (on the engine
+        // queue), the engine may still hold the old station's until the new stream starts.
+        let live = isOn && !retuning
+        // M12 step 2: hearing the analog while the HD here is ANOTHER station's -> that
+        // station's logo and album art would be the wrong pictures: none.
+        let otherAnalog = live && signal.otherHd && signal.analog
+        let gen = live ? Int(hidef_get_picture_gen()) : -1
+        let key = "\(gen)/\(program)/\(freqHz)/\(otherAnalog)"
+        if key == shownPicturesKey { return }
+        shownPicturesKey = key
+
+        let art = live && !otherAnalog ? Radio.picture(art: true, program) : nil
+        let logo = live && !otherAnalog ? Radio.picture(art: false, program) : nil
+        bigPicture = art ?? logo
+        smallLogo = art != nil ? logo : nil
+    }
+
+    /// The engine's album art (art = true) or logo for `program` - hidef_get_art / hidef_get_logo:
+    /// the PNG or JPEG file's bytes, allocated (freed here with hidef_free) - as an image. nil =
+    /// none, or a damaged file (Android's BitmapFactory gives null then too).
+    private static func picture(art: Bool, _ program: Int) -> NSImage? {
+        var size: Int32 = 0
+        let p = art ? hidef_get_art(Int32(program), &size) : hidef_get_logo(Int32(program), &size)
+        guard let bytes = p else { return nil }
+        defer { hidef_free(bytes) }
+        guard size > 0 else { return nil }
+        return NSImage(data: Data(bytes: bytes, count: Int(size)))
     }
 
     // ====================================== settings (2b-3) ======================================
