@@ -46,6 +46,7 @@ struct RadioPane: View {
                 Text(problem).foregroundStyle(.red)
             }
             Spacer(minLength: 0)
+                .layoutPriority(-1)             // build 54: the free room goes to the picture first
             Text(footer)
                 .font(.caption)
                 .foregroundStyle(.tertiary)
@@ -138,16 +139,19 @@ struct RadioPane: View {
         .frame(minHeight: 24)
     }
 
-    /// 2d: the big picture - the album art, else the logo (Radio.updatePictures()). The tablet's
-    /// now_image: 320 tall, the pane's width, scaled to fit and centred. No picture: no room taken.
+    /// 2d: the big picture - the album art, else the logo (Radio.updatePictures()), scaled to fit
+    /// and centred; no picture: no room taken. Build 54: it takes the room the pane has LEFT - at
+    /// most 320 tall (the tablet's now_image), less in a smaller window - so the VFD, the station,
+    /// the song and the signal line always fit. (Build 53's fixed 320 made the pane taller than
+    /// the window: SwiftUI centred it and cut off both ends.) The body's Spacer gives way first
+    /// (its lower layoutPriority), or it would take the free room and squeeze the picture to 0.
     @ViewBuilder private var picture: some View {
         if let image = radio.bigPicture {
             Image(nsImage: image)
                 .resizable()
                 .interpolation(.high)
                 .scaledToFit()
-                .frame(maxWidth: .infinity)
-                .frame(height: 320)
+                .frame(maxWidth: .infinity, minHeight: 0, maxHeight: 320)
         }
     }
 
