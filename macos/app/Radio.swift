@@ -271,6 +271,18 @@ final class Radio {
             updatePictures()
             return
         }
+        restartStream(program: wanted)
+        wantProgram(wanted)
+    }
+
+    /// Build 58: the stream started again on freqHz (RadioService.restartStream): the auto-gain
+    /// search (if the gain is Automatic), the stream, the audio - on the engine queue, the dongle
+    /// stays open. Was the second half of tune(); taken out because tune() leaves the same station
+    /// alone since 2e-1 (only its program changes), so gainChanged() - which needs exactly that
+    /// restart, on the same station - calling tune(freqHz) did nothing (build 57's test).
+    /// wanted = the program selected right after the tune; the caller then calls wantProgram().
+    private func restartStream(program wanted: Int) {
+        let hz = freqHz
         retuning = true
         signal = .none
         programs = []
@@ -293,7 +305,6 @@ final class Radio {
             hidef_mac_audio_start()
             Task { @MainActor in self.tunedDone(tuned, seq: my) }
         }
-        wantProgram(wanted)
     }
 
     private func tunedDone(_ report: String, seq my: Int) {
@@ -840,12 +851,23 @@ final class Radio {
         engine.async { hidef_set_audio_source(source) }
     }
 
-    /// Settings: the gain changed. A manual gain is set live, no gap (hidef_set_gain); back to
-    /// Auto needs a new tune - the auto-gain measures before the stream starts (engine.cpp).
+    /// Settings: the gain changed (RadioService.applyGain). A manual gain is set live, no gap
+    /// (hidef_set_gain). Back to Automatic: the auto-gain measures before the stream starts
+    /// (engine.cpp), so the stream restarts on the same station - about 3 s of silence - and
+    /// keeps the program you were on (Android: currentProgram(); here `program`, which is also
+    /// the one being waited for while a favorite's HD2+ hasn't come yet).
+    /// Build 58: this restarts the stream itself; until build 57 it called tune(freqHz), which
+    /// since 2e-1 does nothing on the same station - so Automatic never took effect while playing.
     func gainChanged() {
         guard isOn else { return }
         let gain = TuneSettings.current().gainTenthsDb
-        if gain < 0 { tune(freqHz) } else { engine.async { _ = hidef_set_gain(gain) } }
+        if gain >= 0 {
+            engine.async { _ = hidef_set_gain(gain) }
+        } else {
+            let keep = program
+            restartStream(program: keep)
+            wantProgram(keep)
+        }
     }
 
     /// Settings: the dongles librtlsdr can see, one "index<TAB>maker<TAB>product<TAB>serial" line
