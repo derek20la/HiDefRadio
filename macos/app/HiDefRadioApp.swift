@@ -15,7 +15,9 @@
 //   - LogoCache.swift      every station logo received, saved with its owner (step 2d-2);
 //   - Favorite.swift       one favorite, and the list as text (Android's Preset.kt; step 2e-1);
 //   - Favorites.swift      your favorites, saved (Android's Presets.kt; step 2e-1);
-//   - ProgramWish.swift    tuning to a favorite's HD2+: when to switch (Android's ProgramWish.kt).
+//   - ProgramWish.swift    tuning to a favorite's HD2+: when to switch (Android's ProgramWish.kt);
+//   - NowPlaying.swift     Control Center's Now Playing and the media keys (Android's media
+//                          notification and MediaSession; step 2e-3).
 
 import AppKit
 import SwiftUI
@@ -29,6 +31,10 @@ struct RadioCommands: Commands {
 
     var body: some Commands {
         CommandMenu("Radio") {
+            // 2e-3: ⏸ / ▶, as the window's button and ⏯ (no shortcut of its own - the space bar
+            // is Start / Stop; F8 and Control Center are ⏯). Play while off starts the radio.
+            Button(radio.isOn && !radio.paused ? "Pause" : "Play") { radio.togglePause() }
+            Divider()
             Button("Previous Favorite") { radio.skipFavorite(forward: false) }
                 .keyboardShortcut(.leftArrow, modifiers: .command)
                 .disabled(!radio.isOn)
@@ -70,6 +76,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        NowPlaying.shared.clear()        // 2e-3: Control Center's Now Playing (and the media keys) go
         Radio.shared.shutDown()          // waits until the engine has let go of the dongle
     }
 }

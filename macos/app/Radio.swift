@@ -29,6 +29,9 @@ final class Radio {
     // ---- what the window shows (main thread) ----
     /// On: a source is open (or opening) and a station plays (or is being tuned).
     private(set) var isOn = false
+    /// 2e-3: ⏸ - on, but silent: the station keeps running, so ▶ is live at once (Android:
+    /// RadioService.paused, AudioPlayer.paused; the audio side is hidef_mac_audio_set_paused).
+    private(set) var paused = false
     /// A tune waits for or runs on the engine queue (Android: RadioService.retuning).
     private(set) var retuning = false
     /// The station, in Hz (kept for the next start, like Android's "the station from last time").
@@ -97,8 +100,8 @@ final class Radio {
     /// pending), and which favorite that is (-1 = a channel step); the retune waits skipDelay for
     /// more presses (RadioService's pendingFreqHz / pendingProgram / pendingIndex / skipTuner).
     private(set) var pendingFreqHz = 0
-    @ObservationIgnored private var pendingProgram = 0
-    @ObservationIgnored private var pendingIndex = -1
+    @ObservationIgnored private(set) var pendingProgram = 0     // (2e-3: NowPlaying reads them)
+    @ObservationIgnored private(set) var pendingIndex = -1
     @ObservationIgnored private var skipTimer: Timer?
     private static let skipDelay = 0.6                          // s - SKIP_DELAY_MS (M10a)
 
@@ -153,6 +156,7 @@ final class Radio {
         isOn = true
         retuning = true
         problem = nil
+        setPaused(false)                                        // 2e-3: Start = sound
         signal = .none
         savedOwnerKey = ""                                      // 2d-2: as RadioService.startStream()
         let hz = freqHz
@@ -185,6 +189,8 @@ final class Radio {
         }
         startTimer()
         wantProgram(wanted)                                     // 2e-1: as RadioService.startPlaying()
+        NowPlaying.shared.claim()                               // 2e-3: Control Center + the media keys
+        NowPlaying.shared.update(self)
     }
 
     private func opened(_ report: String, steps: [Int], tuned: String, seq my: Int) {
@@ -227,8 +233,10 @@ final class Radio {
         gainWatch = nil
         weak = nil
         stereoLit = false
+        setPaused(false)                        // 2e-3: (RadioService.stopEverything)
         updatePictures()                        // 2d: off -> no pictures from the air, only the saved logo
         engine.async { Radio.closeAll() }
+        NowPlaying.shared.update(self)          // 2e-3: stays - paused - so ▶ can start it again
     }
 
     /// Quitting: as turnOff(), but it waits until the engine has let go of the dongle - or the
@@ -257,6 +265,8 @@ final class Radio {
     /// is on the air (wantProgram). The same station: just the program, no retune.
     func tune(_ hz: Int, program wanted: Int = 0) {
         clearPendingSkip()                                      // 2e-2: this tune beats a pending ⌘← ⌘→
+        if isOn && paused { play() }                            // 2e-3: changing station = you want to hear it
+        defer { NowPlaying.shared.update(self) }                // 2e-3: the new station (or "tuning…")
         let sameStation = isOn && hz == freqHz
         freqHz = hz
         program = wanted
@@ -322,6 +332,7 @@ final class Radio {
         programs = ProgramInfo.parse(takeText(hidef_get_programs()))
         updatePictures()                                        // 2d (after the signal: otherHd / analog)
         refreshFavorites()                                      // 2e-1 (MainActivity.updatePresets)
+        NowPlaying.shared.update(self)                          // 2e-3 (only sent when it changed)
     }
 
     /// One channel down / up (❮ ❯).
@@ -784,6 +795,40 @@ final class Radio {
         skipTimer = Timer.scheduledTimer(withTimeInterval: Radio.skipDelay, repeats: false) { _ in
             MainActor.assumeIsolated { Radio.shared.skipNow() }
         }
+        NowPlaying.shared.update(self)                          // 2e-3: "… · tuning…"
+    }
+
+    // ================================ ⏸ / ▶ (2e-3) ================================
+
+    /// ⏸: silence the radio but keep the tuner running, so ▶ is instantly live (RadioService.pause).
+    /// Stop is still the way to let go of the dongle.
+    func pause() {
+        guard isOn, !paused else { return }
+        setPaused(true)
+        log.info("Paused")
+        NowPlaying.shared.update(self)
+    }
+
+    /// ▶: sound on again (RadioService.play); while the radio is off, it starts it (Android 9h:
+    /// the ▶ button starts the radio) - also ▶ in Control Center or on the keyboard after a Stop.
+    func play() {
+        guard isOn else { turnOn(); return }
+        guard paused else { return }
+        setPaused(false)
+        log.info("Play")
+        NowPlaying.shared.update(self)
+    }
+
+    /// The ⏸ / ▶ button, the Radio menu's Pause / Play, and ⏯ (RadioService.togglePause).
+    func togglePause() {
+        if isOn && !paused { pause() } else { play() }
+    }
+
+    /// The flag and the audio output's switch, together (any thread may set the switch; it only
+    /// fades the sound - Core Audio's callback, macaudio.cpp).
+    private func setPaused(_ on: Bool) {
+        paused = on
+        hidef_mac_audio_set_paused(on ? 1 : 0)
     }
 
     /// The wait is over: tune to where the presses led (RadioService's skipTuner).

@@ -45,6 +45,8 @@ Ring g_ring;
 std::atomic<bool> g_playing{false};       // the pre-buffer is done: an empty ring is now a gap
 std::atomic<uint64_t> g_gaps{0};          // Core Audio callbacks that found the ring short
 std::atomic<int64_t> g_startedMs{0};      // 2b-3: when g_playing became true (CLOCK_UPTIME_RAW ms), 0 = not yet
+std::atomic<bool> g_paused{false};        // 2e-3: ⏸ - play at volume 0 (set by the app, any thread)
+float g_volume = 1.0f;                    // 2e-3: the volume the last buffer ended at - Core Audio's thread only
 
 // 2b-3: milliseconds on the clock the app uses too (Radio.nowMs()).
 int64_t uptimeMs() { return (int64_t)(clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1000000); }
@@ -64,6 +66,20 @@ void playCallback(void *, AudioQueueRef queue, AudioQueueBufferRef buffer) {
         if (g_playing.load(std::memory_order_relaxed)) g_gaps++;
     }
     g_ring.read.store(r + n, std::memory_order_release);
+    // 2e-3: ⏸ / ▶ (Android: AudioPlayer.paused -> AudioTrack.setVolume(0)). The ring was read as
+    // always above - the station keeps going, so ▶ is live at once - and is played here at the
+    // volume asked for: a change fades across this one buffer (~23 ms), so it doesn't click; then
+    // 0 while paused, and 1 (the values untouched) while playing.
+    const float target = g_paused.load(std::memory_order_relaxed) ? 0.0f : 1.0f;
+    if (target != g_volume || target == 0.0f) {
+        const size_t frames = want / 2;                       // stereo: left, right, left, ...
+        for (size_t f = 0; f < frames; f++) {
+            const float v = g_volume + (target - g_volume) * (float)(f + 1) / (float)frames;
+            out[2 * f] = (int16_t)(out[2 * f] * v);
+            out[2 * f + 1] = (int16_t)(out[2 * f + 1] * v);
+        }
+        g_volume = target;
+    }
     buffer->mAudioDataByteSize = (UInt32)(want * sizeof(int16_t));
     AudioQueueEnqueueBuffer(queue, buffer, 0, nullptr);
 }
@@ -161,4 +177,9 @@ uint64_t hidef_mac_audio_gaps(void) {
 
 int64_t hidef_mac_audio_started_ms(void) {
     return g_startedMs.load();
+}
+
+// 2e-3: ⏸ / ▶ - only a flag; Core Audio's callback fades to it (above).
+void hidef_mac_audio_set_paused(int paused) {
+    g_paused.store(paused != 0, std::memory_order_relaxed);
 }

@@ -84,6 +84,13 @@ struct RadioPane: View {
             Button { radio.step(+1) } label: { Image(systemName: "chevron.right") }
                 .help("One channel up")
             Spacer()
+            // 2e-3: ⏸ / ▶ (Android 9h: in the VFD row) - ⏸ while the sound plays, ▶ while paused
+            // or off (▶ then starts the radio). Pause keeps the station running; Stop lets go.
+            let playing = radio.isOn && !radio.paused
+            Button { radio.togglePause() } label: {
+                Image(systemName: playing ? "pause.fill" : "play.fill")
+            }
+            .help(playing ? "Pause" : "Play")
             Button(radio.isOn ? "Stop" : "Start") {
                 if radio.isOn { radio.turnOff() } else { radio.turnOn() }
             }
@@ -316,6 +323,11 @@ struct RadioPane: View {
                 }
                 .buttonStyle(.plain)
                 .help(isFavorite ? "Remove from favorites" : "Add to favorites")
+            }
+            // 2e-3: why it's silent, under the station name (Android 9h's status hint,
+            // hint_paused) - only while paused.
+            if radio.paused {
+                Text("⏸ Paused").foregroundStyle(.secondary)
             }
             Text(programLine.isEmpty ? " " : programLine).foregroundStyle(.secondary)
             Text(song.title.isEmpty ? " " : song.title).font(.title3)

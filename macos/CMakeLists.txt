@@ -99,6 +99,7 @@ add_executable(HiDefRadio MACOSX_BUNDLE
         app/Favorite.swift
         app/Favorites.swift
         app/ProgramWish.swift
+        app/NowPlaying.swift
         ${HIDEF_STATION_FILES}
         ${HIDEF_FONT_FILES}
         ${HIDEF_LICENSE_FILES})

@@ -40,6 +40,12 @@ void hidef_mac_audio_start(void);
 // is still in the ring (the old station): before a retune and before hidef_stop_stream().
 void hidef_mac_audio_stop(void);
 
+// 2e-3: ⏸ / ▶ (Android: AudioPlayer.paused). Paused (non-zero): Core Audio keeps taking the
+// station's audio from the ring as always - the pull thread and the engine don't notice, nothing
+// old piles up, so ▶ is live at once - but plays it at volume 0; a change fades over one buffer
+// (~23 ms). It stays as set across stations and open / close: the app sets it back to 0 at
+// Start and Stop. Any thread (it only sets a flag).
+void hidef_mac_audio_set_paused(int paused);
 // How many times Core Audio found the ring short while playing (a gap: some silence played) -
 // since hidef_mac_audio_open(). Any thread.
 uint64_t hidef_mac_audio_gaps(void);
