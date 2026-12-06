@@ -50,7 +50,8 @@ enum Details {
 
     /// All the numbers, nrsc5-dui style. running = the radio is on; weak = Radio.weak;
     /// soundMs = Radio.soundMs; watch = the gain watchdog's last answer; nowMs = Radio.nowMs().
-    static func rows(running: Bool, s: Signal, weak: String?, soundMs: Int, watch: GainWatch?,
+    /// freqHz = the tuned frequency, Radio.freqHz (step 2c: for the "Station" row).
+    static func rows(running: Bool, s: Signal, freqHz: Int, weak: String?, soundMs: Int, watch: GainWatch?,
                      nowMs: Int64, rbds: Bool) -> [Row] {
         if !running { return [Row(name: "Radio", value: "off")] }
         // Build 50: no reading yet - a tune is under way (its defaults would say "off (Digital only)").
@@ -78,7 +79,7 @@ enum Details {
         else if s.hdResting { state = "no HD found\(rest)" }
         else { state = "searching" }
 
-        var rows = stationRow(s)
+        var rows = stationRow(s, freqHz)
         rows += [
             Row(name: "Sync", value: state),
             Row(name: "MER", value: s.am ? "- (AM sends none; see BER)"
@@ -99,9 +100,70 @@ enum Details {
         return rows
     }
 
-    /// 13b: who the station is, from the built-in FCC list (Stations.kt). Not on the Mac yet (the
-    /// station list comes later) - no row, as on Android before call letters are known.
-    static func stationRow(_ s: Signal) -> [Row] { [] }
+    /// 13b: who the station is, from the built-in FCC list (Stations.swift; on the Mac since step 2c):
+    ///   "KGB-FM · Springfield, IL
+    ///    50 kW, class B, HAAT 150 m, HD"
+    /// (HAAT = antenna height above average terrain; HD = the FCC has an HD Radio
+    /// notification on file.) The station is looked up by its call letters - from
+    /// HD Radio or from RDS - among the stations licensed on this frequency. A call
+    /// from RDS that is licensed on ANOTHER frequency is a translator or booster
+    /// carrying that station:
+    ///   "KUSC · Springfield, IL
+    ///    licensed on 91.5 FM - relayed here"
+    /// No row until call letters are known. freqHz = the tuned frequency (Android:
+    /// RadioService.freqHz).
+    static func stationRow(_ s: Signal, _ freqHz: Int) -> [Row] {
+        // (Kotlin's isNotBlank(): not empty and not only spaces)
+        func notBlank(_ text: String) -> Bool { !text.allSatisfy(\.isWhitespace) }
+        // Whose call letters? The station you HEAR: where the HD belongs to another
+        // station than the analog (Signal.otherHd), the analog's while the analog plays.
+        let fromRds = [s.rdsCall, s.hdSameCall].filter(notBlank)
+        let names = s.otherHd && s.analog ? fromRds : [s.station].filter(notBlank) + fromRds
+        for name in names {
+            guard let st = Stations.find(freqHz, name) else { continue }
+            let directional: String
+            switch st.directional {
+            case "d": directional = "directional by day"
+            case "n": directional = "directional at night"
+            case "dn": directional = "directional"
+            default: directional = ""
+            }
+            let facts = [
+                st.power, st.kind,
+                st.haatM > 0 ? "HAAT \(st.haatM) m" : "",
+                directional,
+                st.hd ? "HD" : "",
+            ].filter { !$0.isEmpty }.joined(separator: ", ")
+            return [Row(name: "Station", value: "\(st.call) · \(st.place)" + (facts.isEmpty ? "" : "\n\(facts)"))]
+        }
+        // Not licensed here. Only for a call worked out from the RDS code (always real call
+        // letters) - an HD NAME that isn't licensed here may be just a name ("WAVE").
+        for name in fromRds {
+            guard let st = Stations.elsewhere(freqHz, name) else { continue }
+            return [Row(name: "Station", value: "\(st.call) · \(st.place)\nlicensed on \(bandText(st.freqHz)) - relayed here")]
+        }
+        // Build 10: a call that ONLY the US formula gives - not licensed on this frequency, not
+        // named in the station's own text. Said as what it is: XHITZ-FM MX (90.3) sends
+        // 692B, which spells "WHTZ" - a station in New Jersey. Never the title, never "relayed".
+        if !s.rdsCallMaybe.isEmpty {
+            let st = Stations.elsewhere(freqHz, s.rdsCallMaybe)
+            let whereText = st.map { "which is licensed on \(bandText($0.freqHz)) (\($0.place))" }
+                ?? "which is not in the station list"
+            return [Row(name: "Station", value: "unconfirmed: the RDS code spells \(s.rdsCallMaybe),\n\(whereText)")]
+        }
+        return []
+    }
+
+    /// FmBand.bandText (9c): the frequency with its band: "101.1 FM" / "1260 AM".
+    static func bandText(_ hz: Int) -> String {
+        Stations.isAm(hz) ? "\(hz / 1000) AM" : mhzText(hz) + " FM"
+    }
+
+    /// FmBand.mhzText (9i): a frequency as text, in MHz: 101_100_000 -> "101.1", and two
+    /// decimals only when needed: 87_750_000 -> "87.75".
+    static func mhzText(_ hz: Int) -> String {
+        hz % 100_000 == 0 ? f("%.1f", Double(hz) / 1_000_000.0) : f("%.2f", Double(hz) / 1_000_000.0)
+    }
 
     /// M11: the analog FM demodulator's numbers.
     static func analogRow(_ s: Signal) -> [Row] {

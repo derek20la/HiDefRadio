@@ -279,8 +279,12 @@ final class Radio {
         hidef_set_deemphasis(s.deemphasisUs)
         hidef_set_am_bandwidth(s.amBandwidthHz)
         hidef_set_am_deemphasis(s.amDeemphasis)
-        hidef_set_channel_calls("", false)                     // no FCC list on the Mac yet
-        hidef_set_hd_owner("", -1)                             // no saved logos yet
+        // 13b (step 2c): who is licensed on this frequency - the built-in FCC list (Stations.swift),
+        // FM only, as RadioService (Android: in the Americas region only - the Mac always is). nil =
+        // the list can't be read ("", false): the engine then works without it.
+        let calls = Stations.isAm(hz) ? nil : Stations.callsOn(hz)
+        hidef_set_channel_calls(calls ?? "", calls != nil)
+        hidef_set_hd_owner("", -1)                             // no saved logos yet (step 2d)
         // Build 49: with the remembered gain (-1 / -1 = none: the full gain search runs).
         return takeText(hidef_start_stream(Int32(hz), s.gainTenthsDb, Int32(hint.tenths), Int32(hint.quality)))
     }

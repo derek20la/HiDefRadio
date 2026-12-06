@@ -208,8 +208,8 @@ struct DetailsPane: View {
     let radio: Radio
 
     var body: some View {
-        let rows = Details.rows(running: radio.isOn, s: radio.signal, weak: radio.weak, soundMs: radio.soundMs,
-                                watch: radio.gainWatch, nowMs: Radio.nowMs(), rbds: radio.rbds)
+        let rows = Details.rows(running: radio.isOn, s: radio.signal, freqHz: radio.freqHz, weak: radio.weak,
+                                soundMs: radio.soundMs, watch: radio.gainWatch, nowMs: Radio.nowMs(), rbds: radio.rbds)
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
                 Text("Signal details").font(.headline)

@@ -71,6 +71,14 @@ target_link_libraries(hidefradio PRIVATE macaudio)
 # It links macaudio (which brings the engine); Swift's linker adds the C++ library they need.
 get_directory_property(HIDEF_VERSION DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/../core DEFINITION HIDEF_VERSION)
 get_directory_property(HIDEF_BUILD DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/../core DEFINITION HIDEF_BUILD)
+# Step 2c: the built-in FCC station list - the Android app's own two files (so git keeps ONE copy;
+# tools/fcc/make_stations.py makes them), copied into the bundle as
+# Contents/Resources/stations/fm.txt and am.txt, where Stations.swift reads them. Listed below as
+# sources of the app, so CMake copies them again whenever they change.
+set(HIDEF_STATION_FILES
+        ${CMAKE_CURRENT_SOURCE_DIR}/../app/src/main/assets/stations/fm.txt
+        ${CMAKE_CURRENT_SOURCE_DIR}/../app/src/main/assets/stations/am.txt)
+set_source_files_properties(${HIDEF_STATION_FILES} PROPERTIES MACOSX_PACKAGE_LOCATION Resources/stations)
 add_executable(HiDefRadio MACOSX_BUNDLE
         app/HiDefRadioApp.swift
         app/Radio.swift
@@ -78,7 +86,9 @@ add_executable(HiDefRadio MACOSX_BUNDLE
         app/Details.swift
         app/RadioView.swift
         app/SettingsView.swift
-        app/GainMemory.swift)
+        app/GainMemory.swift
+        app/Stations.swift
+        ${HIDEF_STATION_FILES})
 set_target_properties(HiDefRadio PROPERTIES
         Swift_LANGUAGE_VERSION 6
         MACOSX_BUNDLE_INFO_PLIST ${CMAKE_CURRENT_SOURCE_DIR}/app/Info.plist.in
