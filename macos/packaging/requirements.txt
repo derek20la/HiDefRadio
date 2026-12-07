@@ -1,0 +1,18 @@
+# requirements.txt - the Python packages that lay out the Mac DMG's window (macOS port, the first
+# beta's package - build 79). macos/package.sh installs them into its own throwaway venv
+# (macos/build/dmgbuild-venv, ignored by git) with `pip install --require-hashes --only-binary
+# :all:`: exactly these three wheel files, each checked against its sha256 below (from PyPI's own
+# listing, 2026-12-07) - pip refuses anything else, so a changed or swapped file never runs.
+#
+# Derek's choice (2026-12-07): dmgbuild (no macOS question about controlling Finder) in its
+# long-used 1.6.7 (2026-01-15), not the fresh 2.0.0 (2026-11-16) - an upgrade can come on its own.
+# All three are pure Python (py3-none-any), 16-35 KB each; ds_store writes the window's .DS_Store
+# (layout, icon positions, background), mac_alias the background picture's alias inside it.
+# dmgbuild 1.6.7 needs ds_store >= 1.1.0 and mac_alias >= 2.0.1; ds_store 1.3.3 needs
+# mac_alias >= 2.2.2. (dmgbuild's "badge-icons" extra - pyobjc - is not used.)
+dmgbuild==1.6.7 \
+    --hash=sha256:37ee5771c377beb3203d9164aae8046ffed8531c06edf9227f5788b3c599b1bf
+ds_store==1.3.3 \
+    --hash=sha256:b92a371efbf1b4ccce2a04d1ed13fceacc4736c81ba09cf5aefb74c088160a35
+mac_alias==2.2.3 \
+    --hash=sha256:7362b521d2132ef92f606a37abfed5fcd849ceb2f28b6f9743e014b02af92f0d
