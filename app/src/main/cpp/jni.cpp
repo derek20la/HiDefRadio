@@ -252,6 +252,24 @@ JNI_FN(jlongArray, takeIqRecordNative)(JNIEnv *env, jobject) {
     return longPair(env, v);
 }
 
+// T3-pre (build 64): the gain sweep (engine.h hidef_sweep_...). The tick's answer goes to Kotlin as
+// one text, a field per line in THIS order - RadioService.SweepTick reads it by the same order:
+// action, running (1/0), step, steps, gainTenths, phase, secondsLeft, name, message.
+JNI_FN(jlong, sweepBytesNeededNative)(JNIEnv *, jobject) { return (jlong)hidef_sweep_bytes_needed(); }
+JNI_FN(jint, sweepStartNative)(JNIEnv *, jobject) { return (jint)hidef_sweep_start(); }
+JNI_FN(jint, sweepFilesNative)(JNIEnv *, jobject, jint iqFd, jint csvFd) {
+    return (jint)hidef_sweep_files((int)iqFd, (int)csvFd);
+}
+JNI_FN(jstring, sweepTickNative)(JNIEnv *env, jobject) {
+    hidef_sweep_status s;
+    hidef_sweep_tick(&s);
+    char buf[400];
+    snprintf(buf, sizeof buf, "%d\n%d\n%d\n%d\n%d\n%d\n%d\n%s\n%s", s.action, s.running ? 1 : 0, s.step,
+             s.steps, s.gainTenths, s.phase, s.secondsLeft, s.name, s.message);
+    return toJString(env, buf);
+}
+JNI_FN(jboolean, sweepCancelNative)(JNIEnv *, jobject) { return hidef_sweep_cancel() ? JNI_TRUE : JNI_FALSE; }
+
 // the speed test
 JNI_FN(jint, startSpeedTestNative)(JNIEnv *, jobject) { return (jint)hidef_start_speed_test(); }
 JNI_FN(jstring, getSpeedTestNative)(JNIEnv *env, jobject) { return plainText(env, hidef_get_speed_test()); }

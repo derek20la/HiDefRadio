@@ -546,6 +546,25 @@
                     android:layout_height="wrap_content"
                     android:text="@string/speed_test"
                     android:visibility="gone" />
+
+                <!-- T3-pre (build 64): the gain sweep (shown with the debug text) - one tap per station, then it
+                     runs by itself (RadioService.startSweep); while it runs the button cancels it, and the line
+                     under it says where it is ("3 / 8 - 14.4 dB - recording, 12 s left"). -->
+                <Button
+                    android:id="@+id/sweep_button"
+                    style="@style/Widget.MaterialComponents.Button.TextButton"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="@string/sweep_start"
+                    android:visibility="gone" />
+
+                <TextView
+                    android:id="@+id/sweep_status"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="12dp"
+                    android:textAppearance="?attr/textAppearanceBody2"
+                    android:visibility="gone" />
             </LinearLayout>
         </ScrollView>
 

@@ -57,6 +57,15 @@ object GainMemory {
             .apply()
     }
 
+    /**
+     * T3-pre (build 64): forgets [freqHz]'s remembered gain (and its note), so Auto searches afresh
+     * there - the gain sweep's step 0.
+     */
+    fun forget(context: Context, freqHz: Int) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().remove(freqHz.toString()).apply()
+        context.getSharedPreferences(PREFS_QUALITY, Context.MODE_PRIVATE).edit().remove(freqHz.toString()).apply()
+    }
+
     // ---- 13a step 2: Settings > Storage > Clear saved data ----
 
     /** For how many frequencies a gain is remembered. */

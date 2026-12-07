@@ -233,6 +233,55 @@ void hidef_get_iq_record(int64_t out[2]);
 // false = nothing has ended. Frees the recorder for the next one.
 bool hidef_take_iq_record(int64_t out[2]);
 
+// ---- the gain sweep (T3-pre, build 64; core/src/sweep.hpp) ------------------------------------
+//
+// One press per station, then it runs by itself: IQ files of the station at Auto (retuned, a
+// fresh search) and at six fixed gains, then the first gain again - each with a .csv of the
+// radio's figures, one row a second. The plan, the names and the rows: sweep.hpp. The engine sets
+// the gains (live), starts and collects each step's IQ file and writes the rows; the app makes the
+// files and retunes when asked. All calls from the control thread (the one that tunes). With no
+// sweep started, nothing here runs.
+
+// What the app must do now (hidef_sweep_status.action).
+enum {
+    HIDEF_SWEEP_NONE = 0,
+    HIDEF_SWEEP_OPEN_FILES = 1,  // make "<name>.cu8" and "<name>.csv" (name = your recording name +
+                                 // "_" + status.name) and hand them over: hidef_sweep_files()
+    HIDEF_SWEEP_RETUNE_AUTO = 2, // forget this station's remembered gain, restart the stream in Auto
+                                 // (step 0's file starts with that stream)
+    HIDEF_SWEEP_RESTORE = 3      // it's over (status.message says how): restart the stream with
+                                 // your own gain setting, delete files that stayed empty
+};
+// Where the sweep is (hidef_sweep_status.phase).
+enum {
+    HIDEF_SWEEP_IDLE = 0, HIDEF_SWEEP_FILES = 1, HIDEF_SWEEP_RETUNING = 2,
+    HIDEF_SWEEP_RECORDING = 3, HIDEF_SWEEP_SETTLING = 4
+};
+typedef struct hidef_sweep_status {
+    int action;                 // HIDEF_SWEEP_NONE / OPEN_FILES / RETUNE_AUTO / RESTORE
+    bool running;               // a sweep is going on
+    int step, steps;            // the step (0 ... steps - 1) - "3 / 8"
+    int gainTenths;             // its gain, tenths of a dB (-1 = Auto)
+    int phase;                  // HIDEF_SWEEP_...
+    int secondsLeft;            // of this step's recording / settling
+    char name[40];              // OPEN_FILES: the step's part of the name, e.g. "sweep3_14.4dB"
+    char message[200];          // RESTORE: what happened ("Gain sweep done: ...")
+} hidef_sweep_status;
+
+// Free space a sweep of the station playing needs, bytes (FM ~536 MB, AM ~774 MB) - check first.
+int64_t hidef_sweep_bytes_needed(void);
+// Starts a sweep of the station playing. 0 = started (call hidef_sweep_tick() once a second from
+// now on); 1 = not streaming; 2 = a sweep is running; 3 = an IQ recording is going on.
+int hidef_sweep_start(void);
+// The files asked for (OPEN_FILES): open for writing; the engine owns both handles from here on
+// (and closes them, also when it doesn't take them). 0 = taken; 1 = no files were asked for.
+int hidef_sweep_files(int iqFd, int csvFd);
+// Once a second while a sweep runs: moves it on and fills *out (what to do, the progress).
+void hidef_sweep_tick(hidef_sweep_status *out);
+// Ends a sweep now - Cancel, or the app stops / retunes the radio: the step's IQ file is ended and
+// kept; nothing more is asked (the app restores the radio itself). False = none was running.
+bool hidef_sweep_cancel(void);
+
 // ---- the speed test (the app's "Speed test" button) ------------------------------------------
 
 int hidef_start_speed_test(void);           // starts it; what it returns: see engine.cpp

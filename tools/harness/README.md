@@ -748,6 +748,23 @@ byte-identical, real no-matches with cover 1.00 untouched; the 12-04 recordings 
 Mac). On the Mac: `regress.sh check` IDENTICAL (KBRT 12-02 included - it never had a try with
 so little HD), `blendtest` all passed, `drifttest` 52 PASS / 0 failures, `identtest` all 49 passed.
 
+## The gain sweep (build 64, T3-pre): sweeptest
+
+The apps' Gain sweep (with the Speed test under "Show debug info") records one station at Auto and
+at six fixed gains, then the first gain again - each step an IQ file with a .csv of the radio's
+figures, one row a second. Its plan, file names, sequencer and .csv rows are `core/src/sweep.hpp`,
+run by the engine (`hidef_sweep_...` in engine.h); the apps only make the files, retune when asked
+and show the progress. `build/sweeptest` checks `sweep.hpp` alone, second by second in made-up time:
+whole FM and AM sweeps to plan (the gains, lengths and names of all 8 steps, a row per recorded
+second), every way of ending early (the IQ file ending for another reason, the files or the station
+never coming, a file that can't start, Cancel) ending with a message so the app restores the radio,
+and the .csv rows against their header. Not part of `regress.sh` (its output would change the
+baseline); with no sweep started the engine is unchanged - `regress.sh check` IDENTICAL.
+
+    build/sweeptest               # "all 87 passed"
+
+A sweep's IQ files replay like any other: `IQFILE=..._sweep3_14.4dB.cu8 IQPACE=1 build/apptest <Hz> 2 20`.
+
 ## A favorite's program (build 39b): programwishtest.kt
 
 `ProgramWish.kt` is the rule `RadioService` follows when a favorite asks for a program (HD1 at

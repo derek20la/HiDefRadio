@@ -611,6 +611,7 @@ class MainActivity : AppCompatActivity() {
         binding.startButton.visibility = if (service == null) View.VISIBLE else View.GONE
         updatePauseButton(service)
         updateRecordButton(service)                             // 1.3
+        updateSweep(service)                                    // T3-pre: the gain sweep's line
         updateSticky(binding.scroll.scrollY)                    // 9g
     }
 
@@ -1549,13 +1550,38 @@ class MainActivity : AppCompatActivity() {
             if (answer == 2) Toast.makeText(this, R.string.speed_test_no_radio, Toast.LENGTH_SHORT).show()
             showSpeedTestBusy()
         }
+        // T3-pre (build 64): the gain sweep - starts one (or says why not: not playing, no
+        // recordings folder, not enough room), or cancels the one running. RadioService runs it.
+        binding.sweepButton.setOnClickListener {
+            val service = RadioService.instance
+            when {
+                service == null -> Toast.makeText(this, R.string.speed_test_no_radio, Toast.LENGTH_SHORT).show()
+                service.sweepOn -> service.cancelSweep()
+                else -> service.startSweep()?.let { Toast.makeText(this, it, Toast.LENGTH_LONG).show() }
+            }
+            updateSweep(service)
+        }
     }
 
     private fun showDebugOpen() {
         binding.sampleText.visibility = if (debugOpen) View.VISIBLE else View.GONE
         binding.speedTest.visibility = if (debugOpen) View.VISIBLE else View.GONE      // build 12
+        binding.sweepButton.visibility = if (debugOpen) View.VISIBLE else View.GONE    // T3-pre
+        updateSweep(RadioService.instance)
         binding.debugToggle.setText(if (debugOpen) R.string.hide_debug else R.string.show_debug)
         showSpeedTestBusy()
+    }
+
+    /**
+     * T3-pre (build 64): the gain sweep's button (Run / Cancel) and its progress line
+     * ("3 / 8 - 14.4 dB - recording, 12 s left") - only with the debug text.
+     */
+    private fun updateSweep(service: RadioService?) {
+        val text = if (debugOpen) service?.sweepProgress else null
+        binding.sweepStatus.text = text.orEmpty()
+        binding.sweepStatus.visibility = if (text != null) View.VISIBLE else View.GONE
+        if (!debugOpen) return
+        binding.sweepButton.setText(if (service?.sweepOn == true) R.string.sweep_cancel else R.string.sweep_start)
     }
 
     /** Build 12: the speed test's button is grey while a test is under way. */

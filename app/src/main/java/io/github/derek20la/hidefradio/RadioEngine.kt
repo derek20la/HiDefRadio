@@ -255,4 +255,25 @@ object RadioEngine {
      * null = nothing has ended. Frees the recorder for the next one.
      */
     external fun takeIqRecordNative(): LongArray?
+
+    // ---- T3-pre (build 64): the gain sweep - engine.h hidef_sweep_..., core/src/sweep.hpp ----
+    // All on the engine thread (they set the gain, start IQ files). RadioService drives it.
+
+    /** Free space a sweep of the station playing needs, bytes (FM ~536 MB, AM ~774 MB). */
+    external fun sweepBytesNeededNative(): Long
+
+    /** 0 = started; 1 = not streaming; 2 = a sweep runs; 3 = an IQ recording is going on. */
+    external fun sweepStartNative(): Int
+
+    /**
+     * The step's files (asked for by the tick): open for writing, detached - the native side owns
+     * both from here and closes them. 0 = taken; 1 = none were asked for (both closed anyway).
+     */
+    external fun sweepFilesNative(iqFd: Int, csvFd: Int): Int
+
+    /** Once a second while a sweep runs: what to do and the progress (RadioService.SweepTick). */
+    external fun sweepTickNative(): String
+
+    /** Ends a sweep now (Cancel, Stop, another station). False = none was running. */
+    external fun sweepCancelNative(): Boolean
 }

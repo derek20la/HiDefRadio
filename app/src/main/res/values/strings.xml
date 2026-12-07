@@ -30,6 +30,19 @@
     <string name="speed_test">Run speed test</string>
     <string name="details_heading">Signal details</string>          <!-- build 15: title of the tablet details pane -->
     <string name="speed_test_no_radio">Start the radio first</string>
+    <!-- T3-pre (build 64): the gain sweep (with the debug text; RadioService.startSweep) -->
+    <string name="sweep_start">Run gain sweep</string>
+    <string name="sweep_cancel">Cancel gain sweep</string>
+    <string name="sweep_starting">Gain sweep starting…</string>
+    <string name="sweep_progress">%1$d / %2$d - %3$s - %4$s</string>
+    <string name="sweep_auto">Auto</string>
+    <string name="sweep_recording">recording, %1$d s left</string>
+    <string name="sweep_settling">settling, %1$d s</string>
+    <string name="sweep_retuning">retuning in Auto…</string>
+    <string name="sweep_files">making the files…</string>
+    <string name="sweep_cancelled">Gain sweep cancelled. The files made so far are kept.</string>
+    <string name="sweep_no_space">Not enough free space for a gain sweep: it needs about %1$s, and %2$s is free.</string>
+    <string name="sweep_iq_busy">An IQ recording is going on - stop it first.</string>
     <string name="signal_off">Radio off</string>
     <string name="signal_searching">Searching for HD… %1$s</string>
     <string name="signal_lost">HD signal lost</string>
@@ -179,7 +192,7 @@
     <string name="settings_about">About</string>
     <!-- Build 7: the welcome card - shown at the first start, and under Settings > About -->
     <string name="welcome_title">Welcome to HiDef Radio</string>
-    <string name="welcome_text">1. Plug an RTL-SDR dongle into the phone with a USB-OTG adapter, and connect an antenna.\n\n2. Tap the frequency display to type in an FM or AM station, for example 101.1 or 550.\n\n3. The arrows step through the band. The star saves a favorite.\n\n4. The sound starts in analog. On a station with HD Radio it blends to HD automatically, after about ten seconds on FM and about twenty on AM.\n\nYou can read this again under Settings > About > Getting started.</string>
+    <string name="welcome_text">1. Plug an RTL-SDR dongle into the phone with a USB-OTG adapter, and connect an antenna.\n\n2. Tap the frequency display to type in an FM or AM station, for example 101.1 or 550.\n\n3. The arrows step through the band. The star saves a favorite.\n\n4. The sound starts in analog. On a station with HD Radio it blends to HD automatically, after about ten seconds on FM and about twenty on AM.\n\n5. For checking reception: Show debug info, at the bottom of the main screen, has a speed test and a gain sweep. The sweep records the station at Auto and at six fixed gains - IQ files in your recordings folder, each with a .csv of the signal figures (about 540 MB on FM, 775 MB on AM).\n\nYou can read this again under Settings > About > Getting started.</string>
     <string name="welcome_ok">Got it</string>
     <string name="about_welcome">Getting started</string>
     <string name="about_welcome_summary">How to use the radio, in four lines</string>

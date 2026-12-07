@@ -32,6 +32,7 @@
 #include "iqrecord.hpp"         // 1.3 (build 34): IQ recording - the samples, as they come, into a file
 #include "gainscore.hpp"        // build 39: how far the HD sidebands stand out of the noise (the FM auto-gain)
 #include "gainkeeper.hpp"       // macOS port 2a-2: the gain watchdog's rules (was the app's GainKeeper.kt)
+#include "sweep.hpp"            // T3-pre (build 64): the gain sweep - its plan, names, sequencer, .csv rows
 
 // nrsc5.h is a C header without C++ guards, so tell the C++ compiler
 // "these are C functions" (otherwise the linker can't find them).
@@ -2320,6 +2321,67 @@ static void streamThreadMain() {
     g_streaming = false;
 }
 
+// ---- T3-pre (build 64): the gain sweep's engine side (sweep.hpp has the plan and the rules) ----
+// All of it on the control thread (the apps' engine thread / queue), like the tunes. Nothing here
+// runs unless an app started a sweep (hidef_sweep_start): g_sweep stays IDLE, the fds -1.
+static sweep::Sequencer g_sweep;
+static int g_sweepIqFd = -1;            // the next step's files, handed over by the app ...
+static int g_sweepCsvFd = -1;           // ... the .csv stays open while its step records
+static bool g_sweepIqOn = false;        // the IQ recorder is busy with the sweep's file
+static std::string g_watchText = "off"; // what the gain watchdog did last second (the .csv's column)
+
+static int64_t sweepNowMs() {
+    return (int64_t)std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now().time_since_epoch()).count();
+}
+
+// A .csv line; a write that fails closes the .csv (the IQ file matters more - the sweep goes on).
+static void sweepCsv(const std::string &text) {
+    if (g_sweepCsvFd < 0) return;
+    size_t done = 0;
+    while (done < text.size()) {
+        ssize_t n = ::write(g_sweepCsvFd, text.data() + done, text.size() - done);
+        if (n <= 0) { ::close(g_sweepCsvFd); g_sweepCsvFd = -1; return; }
+        done += (size_t)n;
+    }
+}
+
+// One .csv row: the engine's own signal text (what the apps' details show) and the watchdog's
+// last answer, tSeconds into the step's file.
+static void sweepCsvRow(double tSeconds) {
+    if (g_sweepCsvFd < 0) return;
+    char *signal = hidef_get_signal();
+    sweepCsv(sweep::csvRow(signal ? signal : "", g_watchText, sweep::clockNow(), tSeconds, g_sweep.step()));
+    hidef_free(signal);
+}
+
+// The end of a sweep, or of a step: every handle we still hold is closed.
+static void sweepCloseFiles() {
+    if (g_sweepIqFd >= 0) { ::close(g_sweepIqFd); g_sweepIqFd = -1; }
+    if (g_sweepCsvFd >= 0) { ::close(g_sweepCsvFd); g_sweepCsvFd = -1; }
+}
+
+// A step's files start: the IQ recorder takes the .cu8 (and owns it from here), the .csv gets
+// its header. If the recorder refuses, the sweep ends at its next tick.
+static void sweepStartFiles(int seconds) {
+    const int fd = g_sweepIqFd;
+    g_sweepIqFd = -1;
+    const int r = hidef_start_iq_record(fd, seconds);
+    if (r != 0) {
+        g_sweep.failed("its IQ file could not start (" + std::to_string(r) + ")");
+        return;
+    }
+    g_sweepIqOn = true;
+    sweepCsv(sweep::csvHeader());
+    sweepCsvRow(0.0);                        // the file's first second: the row at 0 s
+}
+
+// hidef_start_stream() has just started a stream: the sweep's step 0 (Auto) records from here -
+// "from the moment of tuning" - if the sweep is waiting for exactly that.
+static void sweepStreamStarted() {
+    int seconds = 0;
+    if (g_sweep.streamStarted(sweepNowMs(), &seconds)) sweepStartFiles(seconds);
+}
+
 // Kotlin (RadioEngine): external fun startStreamNative(freqHz: Int, gainTenthsDb: Int, hintTenthsDb: Int, hintQualityTenths: Int): String
 // gainTenthsDb: tuner gain in tenths of a dB (0 = 0.0 dB, 496 = 49.6 dB),
 //               or negative = automatic (doAutoGainFm() on FM; build 42: doAutoGainAm() on AM).
@@ -2497,6 +2559,7 @@ char *hidef_start_stream(int freqHz, int gainTenthsDb, int hintTenthsDb, int hin
     g_level = 0.0f;
     g_streaming = true;
     g_streamThread = std::thread(streamThreadMain);
+    sweepStreamStarted();                    // T3-pre: a gain sweep's step 0 records from here (else nothing)
 
     std::string msg = "Tuned to " + std::to_string(actualFreq / 1000) + " kHz, "
                     + gainText + ", rate " + std::to_string(actualRate) + " samples/s";
@@ -3136,7 +3199,7 @@ static void keeperState(hidef_gain_watch *w) {
     w->berTrying = g_keeper->berTrying();
 }
 
-bool hidef_watch_gain(int64_t nowMs, hidef_gain_watch *out) {
+static bool watchGain(int64_t nowMs, hidef_gain_watch *out) {
     hidef_gain_watch w{};                    // all 0 / false, then the "none"s:
     w.action = HIDEF_WATCH_OFF;
     w.fromTenths = w.toTenths = -1;
@@ -3246,6 +3309,118 @@ bool hidef_watch_gain(int64_t nowMs, hidef_gain_watch *out) {
     keeperState(&w);
     *out = w;
     return false;
+}
+
+// What one watchdog call did, in a word or two - the gain sweep's .csv column "watchdog".
+static std::string watchText(const hidef_gain_watch &w) {
+    char b[64];
+    switch (w.action) {
+    case HIDEF_WATCH_RESTARTED: return "restarted";
+    case HIDEF_WATCH_STEADY:
+        if (w.tryingToTenths < 0) return "steady";
+        snprintf(b, sizeof b, "trying %.1f", w.tryingToTenths / 10.0);
+        return b;
+    case HIDEF_WATCH_CHANGED:
+        snprintf(b, sizeof b, "%.1f->%.1f%s", w.fromTenths / 10.0, w.toTenths / 10.0,
+                 w.why == HIDEF_WHY_TRYING ? " trying" : w.why == HIDEF_WHY_WALKING ? " walking"
+                 : w.why == HIDEF_WHY_BER ? " ber" : "");
+        return b;
+    default: return "off";
+    }
+}
+
+// The watchdog, once a second (engine.h). T3-pre: the body is watchGain() above, unchanged; this
+// only notes what it did for the gain sweep's .csv.
+bool hidef_watch_gain(int64_t nowMs, hidef_gain_watch *out) {
+    const bool changed = watchGain(nowMs, out);
+    g_watchText = watchText(*out);
+    return changed;
+}
+
+// ---- the gain sweep (T3-pre, build 64; engine.h, sweep.hpp) ----
+
+int64_t hidef_sweep_bytes_needed(void) {
+    return (int64_t)sweep::bytesNeeded(g_mode == NRSC5_MODE_AM);
+}
+
+int hidef_sweep_start(void) {
+    if (!g_streaming.load()) return 1;
+    if (g_sweep.running()) return 2;
+    if (g_iqRec.state() != iqrec::IDLE) return 3;
+    sweepCloseFiles();
+    g_sweepIqOn = false;
+    g_sweep.start(g_mode == NRSC5_MODE_AM, sweepNowMs());
+    LOGI("Gain sweep started (%s)", g_mode == NRSC5_MODE_AM ? "AM" : "FM");
+    return 0;
+}
+
+int hidef_sweep_files(int iqFd, int csvFd) {
+    if (!g_sweep.wantsFiles() || g_sweepIqFd >= 0) {
+        if (iqFd >= 0) ::close(iqFd);
+        if (csvFd >= 0) ::close(csvFd);
+        return 1;
+    }
+    g_sweepIqFd = iqFd;
+    g_sweepCsvFd = csvFd;
+    g_sweep.filesReady();
+    return 0;
+}
+
+void hidef_sweep_tick(hidef_sweep_status *out) {
+    std::memset(out, 0, sizeof *out);
+    sweep::In in;
+    in.nowMs = sweepNowMs();
+    // The step's IQ file ended (its length - or something else): collected, its .csv closed.
+    if (g_sweepIqOn) {
+        int64_t state[2];
+        hidef_get_iq_record(state);
+        if (state[0] == iqrec::ENDED) {
+            int64_t r[2] = {0, 0};
+            hidef_take_iq_record(r);
+            in.iqEnded = true;
+            in.iqReason = (int)r[1];
+            g_sweepIqOn = false;
+            if (g_sweepCsvFd >= 0) { ::close(g_sweepCsvFd); g_sweepCsvFd = -1; }
+        }
+    }
+    sweep::Out o;
+    if (!g_sweep.takeFailure(o)) o = g_sweep.tick(in);
+    if (o.stopIq && g_sweepIqOn) {                       // stopped while recording: end the file now
+        hidef_stop_iq_record();
+        int64_t r[2];
+        hidef_take_iq_record(r);
+        g_sweepIqOn = false;
+    }
+    if (o.action == sweep::RESTORE) {
+        sweepCloseFiles();
+        LOGI("%s", o.message.c_str());
+    }
+    if (o.setGainTenths >= 0) hidef_set_gain(o.setGainTenths);   // live - the recording isn't cut
+    if (o.startIq) sweepStartFiles(o.iqSeconds);
+    if (o.writeRow) sweepCsvRow(o.rowT);
+    out->action = (int)o.action;
+    out->running = g_sweep.running();
+    out->step = g_sweep.step();
+    out->steps = g_sweep.steps();
+    out->gainTenths = g_sweep.gainTenths();
+    out->phase = (int)g_sweep.phase();
+    out->secondsLeft = g_sweep.secondsLeft(in.nowMs);
+    snprintf(out->name, sizeof out->name, "%s", o.name.c_str());
+    snprintf(out->message, sizeof out->message, "%s", o.message.c_str());
+}
+
+bool hidef_sweep_cancel(void) {
+    const bool was = g_sweep.running() || g_sweepIqOn;
+    g_sweep.cancel();
+    if (g_sweepIqOn) {
+        hidef_stop_iq_record();
+        int64_t r[2];
+        hidef_take_iq_record(r);
+        g_sweepIqOn = false;
+    }
+    sweepCloseFiles();
+    if (was) LOGI("Gain sweep cancelled");
+    return was;
 }
 
 // ======================= Milestone 9d step 3: pictures =======================

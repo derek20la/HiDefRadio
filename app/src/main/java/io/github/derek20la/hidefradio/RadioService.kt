@@ -30,16 +30,22 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.ParcelFileDescriptor     // T3-pre
 import android.os.PowerManager
 import android.os.SystemClock
 import android.net.ConnectivityManager
+import android.net.Uri                    // T3-pre: the gain sweep's files
 import android.net.NetworkCapabilities
 import android.net.wifi.WifiManager
+import android.provider.OpenableColumns    // T3-pre: a file's size
+import android.system.Os                   // T3-pre: free space (fstatvfs)
+import android.text.format.Formatter       // T3-pre
 import android.util.Log
 import android.widget.Toast
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import androidx.core.content.IntentCompat
+import java.util.Date                      // T3-pre
 import java.util.Locale
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -410,10 +416,11 @@ class RadioService : Service() {
      * Tunes to [hz]: gain, sample rate, a new nrsc5 decoder, streaming thread.
      * M10b: runs on the engine thread (auto-gain alone can take a moment).
      */
-    private fun startStream(hz: Int) {
+    private fun startStream(hz: Int, autoGain: Boolean = false) {
         // 9e: the gain comes from the settings (-1 = auto, the default).
         // M10c: on auto, the gain remembered for this frequency is tried first.
-        val gain = Settings.gainTenths(this)
+        // T3-pre: autoGain = Auto whatever the setting says (the gain sweep's step 0).
+        val gain = if (autoGain) -1 else Settings.gainTenths(this)
         val hint = if (gain < 0) GainMemory.get(this, hz) else -1
         sourceOverride = -1                     // M12 step 2: a new station = the setting again
         RadioEngine.setAudioSourceNative(Settings.audioSourceFor(this, hz))   // M11: digital, analog or auto (11d); build 19: AM too
@@ -462,6 +469,7 @@ class RadioService : Service() {
         if (!radioOn) return
 
         if (!sameStation) {
+            cancelSweep(restore = false)        // T3-pre: a sweep is one station (the tune restores the radio)
             Log.i(TAG, "Tuning to $newFreqHz Hz")
             restartStream(program)
         }
@@ -480,7 +488,7 @@ class RadioService : Service() {
      * announce their programs at slightly different times - KKGO's HD4 comes
      * about half a second after HD1-3 - and HD1's sound could win that race.)
      */
-    private fun restartStream(program: Int = 0) {
+    private fun restartStream(program: Int = 0, autoGain: Boolean = false) {
         recorder.stop()                         // 1.3: a recording is one station - saved now
         val seq = retuneSeq.incrementAndGet()
         val hz = freqHz
@@ -491,7 +499,7 @@ class RadioService : Service() {
             audioPlayer.stop()                  // 1. stop playing the old station
             RadioEngine.stopStreamNative()      // 2. stop USB streaming (+ close nrsc5)
             if (seq != retuneSeq.get()) return@execute   // (asked again meanwhile, or stopping)
-            startStream(hz)                     // 3. new frequency: auto-gain, new nrsc5, stream
+            startStream(hz, autoGain)           // 3. new frequency: auto-gain, new nrsc5, stream
             if (program > 0) RadioEngine.setProgramNative(program)   // 10b step 2 (native starts on HD1)
             audioPlayer.start()                 // 4. pre-buffers 0.25 s of the new station, then plays
             if (seq == retuneSeq.get()) {
@@ -563,6 +571,7 @@ class RadioService : Service() {
      */
     private fun applyGain() {
         if (!radioOn) return
+        cancelSweep(restore = false)            // T3-pre: your gain wins over a sweep's
         val gain = Settings.gainTenths(this)
         if (gain >= 0) {
             // M10b: on the engine thread, so it can't collide with an auto-gain in progress.
@@ -668,6 +677,7 @@ class RadioService : Service() {
     private val gainWatcher = object : Runnable {
         override fun run() {
             watchGain()
+            sweepTick()                                 // T3-pre: a gain sweep, if one runs
             sampleBattery()                             // build 12 (the same once-a-second tick)
             handler.postDelayed(this, GAIN_TICK_MS)
         }
@@ -836,6 +846,7 @@ class RadioService : Service() {
 
     /** Shuts everything down in the safe order. Safe to call twice. */
     private fun stopRadio() {
+        cancelSweep(restore = false)            // T3-pre: a gain sweep going on ends (its files are kept)
         recorder.stop()                         // 1.3: a recording going on is saved
         handler.removeCallbacks(notificationUpdater)
         handler.removeCallbacks(gainWatcher)    // M10c
@@ -992,6 +1003,211 @@ class RadioService : Service() {
         if (!radioOn || retuning || !RadioEngine.isStreamingNative()) return getString(R.string.rec_not_playing)
         return recorder.start(Settings.recWhat(this), freqHz, signal().station, currentProgram().coerceAtLeast(0))
     }
+
+    // ------------------------------------------------------------------ the gain sweep (T3-pre)
+    //
+    // Build 64: one press per station (the Gain sweep button, with the Speed test under "Show debug
+    // info"), then it runs by itself - IQ files of this station at Auto (a fresh search) and at six
+    // fixed gains, then the first gain again, each with a .csv of the radio's figures, one row a
+    // second. core/src/sweep.hpp has the plan, the names and the rows; the engine sets the gains and
+    // writes the files. This service makes the files in the recordings folder (Recordings), retunes
+    // when asked, and puts the radio back at the end. It runs on the once-a-second tick
+    // (gainWatcher), so it goes on with the screen off.
+
+    /** What a sweep shows on screen ("3 / 8 - 14.4 dB - recording, 12 s left"); null = none. */
+    @Volatile var sweepProgress: String? = null
+        private set
+    /** A gain sweep is going on (main thread). */
+    var sweepOn = false
+        private set
+    private var sweepBusy = false                   // a tick waits or runs on the engine thread
+    private var sweepBase = ""                      // its files' names start with this (Recorder.baseName)
+    private val sweepFiles = mutableListOf<Uri>()   // every file it made - the empty ones go at the end
+    // Build 40's rule (Recorder.start): our own handle of each file stays open until the native side
+    // has finished writing its copy - closing ours is what makes Android note the file's real size.
+    private val sweepPfds = mutableListOf<ParcelFileDescriptor>()
+
+    /**
+     * The Gain sweep button. null = started (the progress comes with the next ticks); else the
+     * message to show: not playing, no recordings folder, or not enough room for the files.
+     */
+    fun startSweep(): String? {
+        if (sweepOn) return null
+        if (!radioOn || retuning || !RadioEngine.isStreamingNative()) return getString(R.string.rec_not_playing)
+        val folder = Recordings.folder(this) ?: return getString(R.string.rec_no_folder)
+        // Room for the whole sweep first (FM ~536 MB, AM ~774 MB) - it refuses rather than run out.
+        val need = RadioEngine.sweepBytesNeededNative()
+        val free = freeSpace(folder) ?: return getString(R.string.rec_folder_gone)
+        if (free < need) return getString(R.string.sweep_no_space, fileSize(need), fileSize(free))
+        sweepBase = Recorder.baseName(freqHz, signal().station, 0, Date())
+        sweepFiles.clear()
+        closeSweepPfds()
+        sweepOn = true
+        sweepProgress = getString(R.string.sweep_starting)
+        Log.i(TAG, "Gain sweep: $sweepBase, needs $need bytes, $free free")
+        engine.execute {
+            val r = RadioEngine.sweepStartNative()
+            if (r != 0) handler.post {
+                sweepOn = false
+                sweepProgress = null
+                Toast.makeText(this, getString(if (r == 3) R.string.sweep_iq_busy else R.string.rec_not_playing),
+                               Toast.LENGTH_LONG).show()
+            }
+        }
+        return null
+    }
+
+    /**
+     * Cancel (the button) - or the radio stops, goes to another station, gets a gain from you: the
+     * sweep ends now. The step's IQ file is ended and kept. restore = put the radio back on your
+     * gain setting (not when it stops or retunes anyway). message = what to say.
+     */
+    fun cancelSweep(restore: Boolean = true, message: String? = null) {
+        if (!sweepOn) return
+        sweepOn = false
+        sweepProgress = null
+        val text = message ?: getString(R.string.sweep_cancelled)
+        engine.execute {
+            RadioEngine.sweepCancelNative()             // ends the step's IQ file - waits a moment
+            handler.post { endSweep(text, restore) }
+        }
+    }
+
+    /** Once a second (gainWatcher): the sweep's tick on the engine thread, its answer back here. */
+    private fun sweepTick() {
+        if (!sweepOn || sweepBusy) return
+        sweepBusy = true
+        engine.execute {
+            val t = SweepTick(RadioEngine.sweepTickNative())
+            handler.post {
+                sweepBusy = false
+                if (sweepOn) sweepTicked(t)             // (not if it was cancelled meanwhile)
+            }
+        }
+    }
+
+    /** What the tick asks for (engine.h HIDEF_SWEEP_...), and the progress line. */
+    private fun sweepTicked(t: SweepTick) {
+        sweepProgress = if (t.running) sweepText(t) else null
+        when (t.action) {
+            SweepTick.OPEN_FILES -> openSweepFiles(t.name)
+            SweepTick.RETUNE_AUTO -> {
+                // Step 0: a fresh Auto search - this station's remembered gain forgotten first.
+                GainMemory.forget(this, freqHz)
+                val program = currentProgram().coerceAtLeast(0)
+                restartStream(program, autoGain = true)
+                wantProgram(program)
+            }
+            SweepTick.RESTORE -> {                      // done, or stopped (the message says which)
+                sweepOn = false
+                endSweep(t.message, restore = true)
+            }
+        }
+    }
+
+    /** "3 / 8 - 14.4 dB - recording, 12 s left". */
+    private fun sweepText(t: SweepTick): String {
+        val gain = if (t.gainTenths < 0) getString(R.string.sweep_auto)
+                   else String.format(Locale.US, "%.1f dB", t.gainTenths / 10.0)
+        val doing = when (t.phase) {
+            SweepTick.PHASE_RECORDING -> getString(R.string.sweep_recording, t.secondsLeft)
+            SweepTick.PHASE_SETTLING -> getString(R.string.sweep_settling, t.secondsLeft)
+            SweepTick.PHASE_RETUNING -> getString(R.string.sweep_retuning)
+            else -> getString(R.string.sweep_files)
+        }
+        return getString(R.string.sweep_progress, t.step, t.steps, gain, doing)
+    }
+
+    /**
+     * The next step's files: "<base>_<name>.cu8" and ".csv" in the recordings folder, handed to
+     * the engine (it owns its copies of both handles; we keep ours open until it's done with them).
+     */
+    private fun openSweepFiles(name: String) {
+        closeSweepPfds()                                // the last step's files are complete now
+        val folder = Recordings.folder(this)
+        val iq = folder?.let { Recordings.create(this, it, "${sweepBase}_$name.cu8", SWEEP_MIME_IQ) }
+        val csv = folder?.let { Recordings.create(this, it, "${sweepBase}_$name.csv", SWEEP_MIME_CSV) }
+        iq?.let { sweepFiles += it }
+        csv?.let { sweepFiles += it }
+        val iqPfd = iq?.let { openForWriting(it) }
+        val csvPfd = csv?.let { openForWriting(it) }
+        iqPfd?.let { sweepPfds += it }
+        csvPfd?.let { sweepPfds += it }
+        val iqFd = iqPfd?.let { detachedCopy(it) } ?: -1
+        val csvFd = csvPfd?.let { detachedCopy(it) } ?: -1
+        if (iqFd < 0 || csvFd < 0) {
+            if (iqFd >= 0) ParcelFileDescriptor.adoptFd(iqFd).close()
+            if (csvFd >= 0) ParcelFileDescriptor.adoptFd(csvFd).close()
+            cancelSweep(restore = true, message = getString(R.string.rec_folder_gone))
+            return
+        }
+        engine.execute { RadioEngine.sweepFilesNative(iqFd, csvFd) }
+    }
+
+    /** The end: our handles closed, files that stayed empty deleted, the radio back, a message. */
+    private fun endSweep(message: String, restore: Boolean) {
+        sweepProgress = null
+        closeSweepPfds()
+        for (uri in sweepFiles) if (sizeOf(uri) == 0L) Recordings.delete(this, uri)   // made, never written
+        sweepFiles.clear()
+        if (restore && radioOn) {
+            val program = currentProgram().coerceAtLeast(0)
+            restartStream(program)                      // your gain setting again (Auto)
+            wantProgram(program)
+        }
+        Log.i(TAG, message)
+        Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+    }
+
+    private fun closeSweepPfds() {
+        for (pfd in sweepPfds) try { pfd.close() } catch (e: Exception) { Log.e(TAG, "Sweep file close", e) }
+        sweepPfds.clear()
+    }
+
+    private fun openForWriting(uri: Uri): ParcelFileDescriptor? = try {
+        contentResolver.openFileDescriptor(uri, "w")
+    } catch (e: Exception) {
+        Log.e(TAG, "Sweep file", e)
+        null
+    }
+
+    /** A copy of the handle for the native side, detached (it closes it). -1 = failed. */
+    private fun detachedCopy(pfd: ParcelFileDescriptor): Int = try {
+        pfd.dup().detachFd()
+    } catch (e: Exception) {
+        Log.e(TAG, "Sweep file dup", e)
+        -1
+    }
+
+    /** A file's size as Android lists it, or -1 if it can't say. */
+    private fun sizeOf(uri: Uri): Long = try {
+        contentResolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { c ->
+            if (c.moveToFirst() && !c.isNull(0)) c.getLong(0) else -1L
+        } ?: -1L
+    } catch (e: Exception) {
+        -1L
+    }
+
+    /**
+     * Free space where the recordings folder is: a small probe file is made there, its storage
+     * asked (fstatvfs - works for any folder Android lets us write to), and deleted. null = failed.
+     */
+    private fun freeSpace(folder: Uri): Long? {
+        val probe = Recordings.create(this, folder, "HiDefRadio-space-check.tmp", SWEEP_MIME_IQ) ?: return null
+        return try {
+            contentResolver.openFileDescriptor(probe, "w")?.use { pfd ->
+                val st = Os.fstatvfs(pfd.fileDescriptor)
+                st.f_bavail * st.f_frsize
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Free space", e)
+            null
+        } finally {
+            Recordings.delete(this, probe)
+        }
+    }
+
+    private fun fileSize(bytes: Long): String = Formatter.formatShortFileSize(this, bytes)
 
     /**
      * ⏸: silence the radio but keep the tuner running, so ▶ is instantly live.
@@ -1582,6 +1798,9 @@ class RadioService : Service() {
         private const val MAX_PICTURE_PX = 720            // M10a: notification picture size limit
         private const val PICTURE_NONE = "none"           // M12 step 2: nowPlaying() wants no picture
         private const val GAIN_TICK_MS = 1_000L           // M10c: gain watchdog, once a second
+        // T3-pre: the gain sweep's files (as Recorder.kt's: with these, Android keeps the names).
+        private const val SWEEP_MIME_IQ = "application/octet-stream"
+        private const val SWEEP_MIME_CSV = "text/csv"
         private const val ALIGN_TICK_MS = 2_000L          // 11c: ask the aligner every 2 s
         // (M10c's REMEMBER_GAIN_AFTER_MS, 20 s: in engine.cpp since build 46, with the watchdog)
         private const val USB_WAIT_MS = 30_000L           // build 35: wait this long for "allow the dongle"
@@ -1656,5 +1875,34 @@ class RadioService : Service() {
         /** The running service, or null. MainActivity uses this to show status. */
         @Volatile var instance: RadioService? = null
             private set
+    }
+}
+
+/**
+ * T3-pre (build 64): one answer of the gain sweep's once-a-second tick - jni.cpp's sweepTickNative
+ * gives it as one text, a field per line, in THIS order (engine.h hidef_sweep_status).
+ */
+class SweepTick(text: String) {
+    private val f = text.split('\n')
+    private fun int(i: Int) = f.getOrNull(i)?.toIntOrNull() ?: 0
+
+    val action = int(0)             // NONE / OPEN_FILES / RETUNE_AUTO / RESTORE
+    val running = int(1) == 1
+    val step = int(2)               // 0 ... steps - 1: "3 / 8"
+    val steps = int(3)
+    val gainTenths = f.getOrNull(4)?.toIntOrNull() ?: -1     // -1 = Auto
+    val phase = int(5)
+    val secondsLeft = int(6)
+    val name = f.getOrNull(7).orEmpty()                      // OPEN_FILES: "sweep3_14.4dB"
+    val message = f.getOrNull(8).orEmpty()                   // RESTORE: what happened
+
+    companion object {
+        // engine.h HIDEF_SWEEP_... (actions, then phases)
+        const val OPEN_FILES = 1
+        const val RETUNE_AUTO = 2
+        const val RESTORE = 3
+        const val PHASE_RETUNING = 2
+        const val PHASE_RECORDING = 3
+        const val PHASE_SETTLING = 4
     }
 }
