@@ -445,3 +445,40 @@ enum SignalLine {
         return "HD \(s.mode) " + f("MER %.1f / %.1f", s.merLower, s.merUpper)
     }
 }
+
+/// Build 67: the "other station's HD" notice under the signal line - MainActivity's M12 step 2
+/// (updateSignal, binding.otherHdNotice; strings.xml other_hd_listen / other_analog_listen /
+/// other_analog_listen_unnamed, build 13's two_stations_tap_hd / _analog). A frequency is not a
+/// station: with a distant station coming in over a local one, the HD can be one station's and the
+/// analog another's - the engine says so (Signal.otherHd: the analog's RDS code against the HD's
+/// call sign, confirmed by the audio). Android's line ends "- tap to listen"; on the Mac the
+/// action is a button of its own (RadioView), which says what a click does.
+struct OtherStationNotice: Equatable {
+    /// "The HD here is KSOF (another station)."
+    let text: String
+    /// "Listen to the HD" / "Listen to the Analog" (Radio.listenToOtherStation plays the other one).
+    let button: String
+
+    /// nil = no notice (the radio off, or the HD and the analog are one station's).
+    static func make(running: Bool, s: Signal) -> OtherStationNotice? {
+        guard running && s.otherHd else { return nil }
+        let hdName = s.hdOtherName.isEmpty ? s.station : s.hdOtherName
+        // Build 13: the analog is the HD station's own again, but the other station was heard less
+        // than a minute ago - "another station" would contradict the RDS row.
+        if s.ownAnalogBack {
+            let hd = hdName.isEmpty ? "Listen to the HD" : "Listen to the HD (\(hdName))"
+            return OtherStationNotice(text: "Two stations share this frequency.",
+                                      button: s.analog ? hd : "Listen to the Analog")
+        }
+        // Hearing the analog: the HD is the other station's.
+        if s.analog {
+            return OtherStationNotice(text: hdName.isEmpty ? "The HD here is another station's."
+                                                           : "The HD here is \(hdName) (another station).",
+                                      button: "Listen to the HD")
+        }
+        // Hearing the HD: the analog is the other station's (named by its RDS code, if known).
+        return OtherStationNotice(text: s.hdSameCall.isEmpty ? "The analog here is another station."
+                                                             : "The analog here is \(s.hdSameCall) (another station).",
+                                  button: "Listen to the Analog")
+    }
+}

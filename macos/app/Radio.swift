@@ -1187,6 +1187,21 @@ final class Radio {
         engine.async { hidef_set_audio_source(source) }
     }
 
+    /// Build 67: the "other station's HD" notice's button (OtherStationNotice; Android's
+    /// RadioService.listenToOtherStation, M12 step 2): the HD here is another station's than the
+    /// analog - play the OTHER one of the two: its HD alone (as Digital only) while you hear the
+    /// analog, else the analog alone (as Analog only). Live, faded in by the engine. A click on
+    /// the notice's next button switches back. It lasts until the next stream start (startStream
+    /// sets "HD Radio" from Settings again: another station, the Automatic gain, a sweep's
+    /// retune) or a change of "HD Radio" in Settings (hdRadioChanged). (Android also keeps the
+    /// choice in sourceOverride, but never reads it - not needed here.)
+    func listenToOtherStation() {
+        guard isOn, !retuning else { return }
+        let source: Int32 = signal.analog ? 0 : 1               // 0 = digital only (the HD), 1 = analog only
+        log.info("Other station's HD: now playing the \(source == 0 ? "HD" : "analog", privacy: .public)")
+        engine.async { hidef_set_audio_source(source) }
+    }
+
     /// Settings: the gain changed (RadioService.applyGain). A manual gain is set live, no gap
     /// (hidef_set_gain). Back to Automatic: the auto-gain measures before the stream starts
     /// (engine.cpp), so the stream restarts on the same station - about 3 s of silence - and

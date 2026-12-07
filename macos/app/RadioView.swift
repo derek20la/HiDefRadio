@@ -4,8 +4,8 @@
 //
 // Done since: favorites, logos and album art, recording (⏺); the gain sweep (build 65) and the
 // debug text with the speed test (build 66) have windows of their own (SweepWindow.swift,
-// DebugWindow.swift). Still to come: Android's "other station's HD" notice ("⚠ The HD here is
-// KXYZ (another station) - tap to listen", strings.xml other_hd_listen / other_analog_listen).
+// DebugWindow.swift); and build 67 brought Android's "other station's HD" notice, under the
+// signal line (OtherStationNotice in Details.swift). The tablet's left pane is complete.
 
 import AppKit
 import SwiftUI
@@ -296,6 +296,11 @@ struct RadioPane: View {
             picture(scrolls: scrolls)
             nowPlaying
             signalBox
+            // Build 67: the HD here is another station's (Android's other_hd_notice, under the
+            // signal line).
+            if let other = OtherStationNotice.make(running: radio.isOn, s: radio.signal) {
+                otherStation(other)
+            }
             if let problem = radio.problem {
                 Text(problem).foregroundStyle(.red)
             }
@@ -386,6 +391,20 @@ struct RadioPane: View {
             Text("●").foregroundStyle(RadioPane.color(line.tone))
             Text(line.text).font(.callout.monospacedDigit())
         }
+    }
+
+    /// Build 67: the "other station's HD" notice (OtherStationNotice) - the signal line's amber ⚠
+    /// (Android: the whole line in signal_holding), the sentence in the normal colour so it reads
+    /// easily, and the action as a small button (Radio.listenToOtherStation).
+    private func otherStation(_ notice: OtherStationNotice) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundStyle(RadioPane.color(.holding))
+            Text(notice.text)
+            Button(notice.button) { radio.listenToOtherStation() }
+                .controlSize(.small)
+        }
+        .font(.callout)
     }
 
     static func color(_ tone: SignalLine.Tone) -> Color {
