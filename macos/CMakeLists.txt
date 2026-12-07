@@ -85,7 +85,15 @@ set_source_files_properties(${HIDEF_STATION_FILES} PROPERTIES MACOSX_PACKAGE_LOC
 # Open Font License, which must travel with the font, into Contents/Resources/licenses/.
 set(HIDEF_FONT_FILES ${CMAKE_CURRENT_SOURCE_DIR}/../app/src/main/res/font/dseg7_classic_bold.ttf)
 set_source_files_properties(${HIDEF_FONT_FILES} PROPERTIES MACOSX_PACKAGE_LOCATION Resources/fonts)
-set(HIDEF_LICENSE_FILES ${CMAKE_CURRENT_SOURCE_DIR}/../app/src/main/assets/licenses/DSEG-LICENSE.txt)
+# Build 73: and the rest of Settings > About's license texts - Android's own GPL v3 / v2 and LGPL
+# v2.1 files (one copy in git), and the Mac's own credits and notices (app/NOTICES.txt: Android's
+# without the Android libraries). Settings reads them from Contents/Resources/licenses/.
+set(HIDEF_LICENSE_FILES
+        ${CMAKE_CURRENT_SOURCE_DIR}/../app/src/main/assets/licenses/DSEG-LICENSE.txt
+        ${CMAKE_CURRENT_SOURCE_DIR}/../app/src/main/assets/licenses/GPL-3.0.txt
+        ${CMAKE_CURRENT_SOURCE_DIR}/../app/src/main/assets/licenses/GPL-2.0.txt
+        ${CMAKE_CURRENT_SOURCE_DIR}/../app/src/main/assets/licenses/LGPL-2.1.txt
+        ${CMAKE_CURRENT_SOURCE_DIR}/app/NOTICES.txt)
 set_source_files_properties(${HIDEF_LICENSE_FILES} PROPERTIES MACOSX_PACKAGE_LOCATION Resources/licenses)
 # Build 62: the app icon - Android's, as an Icon Composer document (app/AppIcon.icon, made from
 # Android's vector drawables by tools/icon/make_mac_icon.py). Xcode's asset compiler, actool,
@@ -131,6 +139,7 @@ add_executable(HiDefRadio MACOSX_BUNDLE
         app/SweepWindow.swift
         app/DebugWindow.swift
         app/ProgramNames.swift
+        app/AboutView.swift
         ${HIDEF_STATION_FILES}
         ${HIDEF_FONT_FILES}
         ${HIDEF_LICENSE_FILES}

@@ -33,6 +33,13 @@ enum Prefs {
     static let programNames = "programNames"  // build 68: your program names, "95500000_1" -> "Deep Tracks"
     static let appearance = "appearance"    // build 68: "system" (default) / "light" / "dark" (Appearance)
     static let detailsOpen = "detailsOpen"  // build 70: the signal details panel is out (Android's details_open)
+    // Build 73: Android's settings the Mac lacked (Settings.kt's keys and values; defaults as there).
+    static let hdMismatch = "hdMismatch"    // "hd" (default) / "analog": the HD is another station's (11d)
+    static let fmStereo = "fmStereo"        // "auto" (default) / "mono" / "stereo" (11b; C-QUAM AM too)
+    static let amBandwidth = "amBandwidth"  // the analog AM audio bandwidth, Hz: 3000 / 5000 (default) / 8000 / 10000
+    static let amDeemph = "amDeemph"        // NRSC-1 de-emphasis on analog AM, on by default (build 21)
+    static let pauseStop = "pauseStop"      // stop after paused for this many minutes, 5 (default); 0 = never
+    static let mediaButtons = "mediaButtons"  // "all" (default) / "playpause" / "none" (Android 9j)
     static let defaultSource = "usb"
     static let defaultGainTenths = 297      // 29.7 dB, one of the R820T / R828D steps
     static let defaultHdRadio = 2
@@ -67,6 +74,15 @@ struct SettingsView: View {
     @AppStorage(Prefs.gainTenths) private var gainTenths = Prefs.defaultGainTenths
     @AppStorage(Prefs.hdRadio) private var hdRadio = Prefs.defaultHdRadio
     @AppStorage(Prefs.appearance) private var appearance = "system"     // build 68
+    // Build 73: Android's settings the Mac lacked (defaults as Settings.kt's).
+    @AppStorage(Prefs.hdMismatch) private var hdMismatch = "hd"
+    @AppStorage(Prefs.fmStereo) private var fmStereo = "auto"
+    @AppStorage(Prefs.amBandwidth) private var amBandwidth = 5000
+    @AppStorage(Prefs.amDeemph) private var amDeemph = true
+    @AppStorage(Prefs.pauseStop) private var pauseStop = 5
+    @AppStorage(Prefs.mediaButtons) private var mediaButtons = "all"
+    /// Build 73: About's texts shown in a sheet (nil = none).
+    @State private var aboutPage: AboutPage?
     @AppStorage(Prefs.recWhat) private var recWhat = Recorder.What.audio.rawValue      // 2f
     @AppStorage(Prefs.recFolder) private var recFolder = ""                           // 2f
     @AppStorage(Prefs.recIqLimit) private var recIqLimit = Prefs.defaultRecIqLimit     // 2f
@@ -233,6 +249,47 @@ struct SettingsView: View {
                 .pickerStyle(.radioGroup)
                 .labelsHidden()
                 .onChange(of: hdRadio) { Radio.shared.hdRadioChanged() }
+                // Build 73: Android's 11d setting - only Auto blends, so only Auto asks it.
+                Picker("If the HD signal is another station's", selection: $hdMismatch) {
+                    Text("Play the HD anyway").tag("hd")
+                    Text("Stay on analog FM").tag("analog")
+                }
+                .disabled(hdRadio != 2)
+                .onChange(of: hdMismatch) { Radio.shared.soundSettingsChanged() }
+            }
+
+            // Build 73: Android's stereo and AM audio settings (its "Reception" section), with its
+            // texts; live, as there.
+            Section {
+                Picker("Stereo", selection: $fmStereo) {
+                    Text("Auto (mono when noisy)").tag("auto")
+                    Text("Always mono").tag("mono")
+                    Text("Always stereo").tag("stereo")
+                }
+                .onChange(of: fmStereo) { Radio.shared.soundSettingsChanged() }
+                Picker("AM audio bandwidth", selection: $amBandwidth) {
+                    Text("3 kHz (narrow)").tag(3000)
+                    Text("5 kHz").tag(5000)
+                    Text("8 kHz").tag(8000)
+                    Text("10 kHz (wide)").tag(10000)
+                }
+                .onChange(of: amBandwidth) { Radio.shared.soundSettingsChanged() }
+                Toggle("AM de-emphasis (NRSC)", isOn: $amDeemph)
+                    .onChange(of: amDeemph) { Radio.shared.soundSettingsChanged() }
+            } header: {
+                Text("Sound")
+            } footer: {
+                // Android's setting_fm_stereo_help, setting_am_bandwidth_help, setting_am_deemph_help.
+                Text("Stereo: FM stereo and C-QUAM AM stereo. Auto blends to mono as the signal gets noisy, like a " +
+                     "car radio (ST on the signal line = stereo). Always mono cuts the hiss of weak DX stations.\n\n" +
+                     "AM audio bandwidth: how much of the AM audio is let through. 5 kHz suits most stations, and HD " +
+                     "stations send no more on analog. Wider sounds fuller on a strong station without HD, but lets " +
+                     "in more whistles from the stations next door.\n\n" +
+                     "AM de-emphasis takes out the treble boost AM stations add before they transmit, like an AM " +
+                     "radio built to the NRSC standard: less hiss, and closer to the HD sound when the blend moves. " +
+                     "Turn it off for flat audio (some DXers like the extra treble on weak voices).")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
 
             // 2f: Settings > Recording (Android's, with its texts; the folder is a Mac difference -
@@ -295,8 +352,68 @@ struct SettingsView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
+
+            // Build 73: Android's "Audio" section - the parts a Mac has (its audio focus has no Mac
+            // counterpart).
+            Section {
+                Picker("Stop the radio after pausing for", selection: $pauseStop) {
+                    Text("5 minutes").tag(5)
+                    Text("15 minutes").tag(15)
+                    Text("30 minutes").tag(30)
+                    Text("1 hour").tag(60)
+                    Text("Never").tag(0)
+                }
+                .onChange(of: pauseStop) { Radio.shared.updatePauseTimer() }
+                Picker("Media keys", selection: $mediaButtons) {
+                    Text("Control the radio").tag("all")
+                    Text("Play / pause only (no station changes)").tag("playpause")
+                    Text("Ignore them").tag("none")
+                }
+                .onChange(of: mediaButtons) { NowPlaying.shared.applyMediaButtons() }
+            } header: {
+                Text("Pause and media keys")
+            } footer: {
+                Text("While paused, the tuner keeps running, so ▶ plays at once; after the time above the radio " +
+                     "stops and lets go of the dongle.\n\nMedia keys: the keyboard's ⏯ ⏮ ⏭ keys, headphone " +
+                     "buttons, and Control Center's Now Playing. The buttons in the radio's window always work.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            // Build 73: Android's About (9f, 13b, 14c, build 7) - the GPL asks a program to show its
+            // license and that it comes with no warranty.
+            Section("About") {
+                LabeledContent("HiDef Radio", value: About.version)
+                Button("Getting Started…") { aboutPage = .gettingStarted }
+                LabeledContent("Free software (GNU GPL v3 or later)") {
+                    Button("License…") { aboutPage = .license }
+                }
+                Text("Comes with ABSOLUTELY NO WARRANTY.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                LabeledContent("Source code") {
+                    Link("github.com/derek20la/HiDefRadio", destination: About.sourceURL)
+                }
+                LabeledContent("Open-source licenses") {
+                    Button("Show…") { aboutPage = .licenses }
+                }
+                Text("nrsc5, librtlsdr, libusb, FFTW, FAAD2, DSEG font")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                LabeledContent("Privacy policy") {
+                    Button("Show…") { aboutPage = .privacy }
+                }
+                Text("Collects nothing.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                LabeledContent("Station list", value: About.stationList)
+                Text("US, Canada, Mexico. Built in - names stations without going online.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
         }
         .formStyle(.grouped)
+        .sheet(item: $aboutPage) { page in AboutSheet(page: page) }
         .frame(width: 480)
         .task { await look() }
     }

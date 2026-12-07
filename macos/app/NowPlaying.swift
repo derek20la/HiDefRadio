@@ -79,6 +79,25 @@ final class NowPlaying {
         keys.skipBackwardCommand.isEnabled = false
         keys.seekForwardCommand.isEnabled = false
         keys.seekBackwardCommand.isEnabled = false
+        applyMediaButtons()                                     // build 73
+    }
+
+    /// Build 73: Settings' "Media keys" (Android 9j, "Physical media buttons", RadioService's
+    /// onMediaButtonEvent): "all" - the radio answers them all; "playpause" - only ⏯ (no station
+    /// changes, no Stop); "none" - none, so they go to the next app that wants them (e.g. Music).
+    /// On a Mac the same commands also drive Control Center's Now Playing buttons (on Android the
+    /// notification's buttons always work) - the setting's help says so. The radio window's own
+    /// buttons and menus always work.
+    func applyMediaButtons() {
+        let mode = UserDefaults.standard.string(forKey: Prefs.mediaButtons) ?? "all"
+        let keys = MPRemoteCommandCenter.shared()
+        let playPause = mode != "none", all = mode == "all"
+        keys.playCommand.isEnabled = playPause
+        keys.pauseCommand.isEnabled = playPause
+        keys.togglePlayPauseCommand.isEnabled = playPause
+        keys.stopCommand.isEnabled = all
+        keys.nextTrackCommand.isEnabled = all
+        keys.previousTrackCommand.isEnabled = all
     }
 
     /// Quitting: Now Playing is given up (AppDelegate.applicationWillTerminate).

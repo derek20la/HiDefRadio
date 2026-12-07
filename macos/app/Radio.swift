@@ -1150,6 +1150,27 @@ final class Radio {
     private func setPaused(_ on: Bool) {
         paused = on
         hidef_mac_audio_set_paused(on ? 1 : 0)
+        updatePauseTimer()                                      // build 73
+    }
+
+    /// Build 73: Settings' "Stop the radio after pausing for" (Android M10a, RadioService's
+    /// updatePauseTimer / pauseStopper): while paused the tuner keeps running (so ▶ is live at
+    /// once) - after this long the radio stops and lets go of the dongle. Started at ⏸, cancelled
+    /// by ▶ or Stop; a change of the setting counts again from that moment.
+    @ObservationIgnored private var pauseTimer: Timer?
+
+    func updatePauseTimer() {
+        pauseTimer?.invalidate()
+        pauseTimer = nil
+        let minutes = UserDefaults.standard.object(forKey: Prefs.pauseStop) as? Int ?? 5
+        guard isOn, paused, minutes > 0 else { return }
+        // On the main run loop, so its block runs on the main thread (as startTimer's).
+        pauseTimer = Timer.scheduledTimer(withTimeInterval: Double(minutes) * 60, repeats: false) { _ in
+            MainActor.assumeIsolated {
+                Radio.shared.log.info("Paused for \(minutes) min - stopping the radio")
+                Radio.shared.turnOff()
+            }
+        }
     }
 
     /// The wait is over: tune to where the presses led (RadioService's skipTuner).
@@ -1215,6 +1236,20 @@ final class Radio {
         guard isOn else { return }
         let source = TuneSettings.current().source
         engine.async { hidef_set_audio_source(source) }
+    }
+
+    /// Build 73: Settings - the HD mismatch choice, stereo, the AM bandwidth or the AM de-emphasis
+    /// changed: all four sent again, live, no restart (RadioService's onSharedPreferenceChanged
+    /// sends each on its own; an unchanged value is harmless there too).
+    func soundSettingsChanged() {
+        guard isOn else { return }
+        let s = TuneSettings.current()
+        engine.async {
+            hidef_set_blend_unmatched(s.unmatchedPlaysHd)
+            hidef_set_stereo_mode(s.stereoMode)
+            hidef_set_am_bandwidth(s.amBandwidthHz)
+            hidef_set_am_deemphasis(s.amDeemphasis)
+        }
     }
 
     /// Build 67: the "other station's HD" notice's button (OtherStationNotice; Android's
@@ -1296,11 +1331,21 @@ struct TuneSettings: Sendable {
         if !(d.object(forKey: Prefs.gainAuto) as? Bool ?? true) {
             t.gainTenthsDb = Int32(d.object(forKey: Prefs.gainTenths) as? Int ?? Prefs.defaultGainTenths)
         }
+        // Build 73: Android's Settings.unmatchedPlaysHd / stereoMode / amBandwidthHz / amDeemphasis -
+        // until now the Mac always used their defaults.
+        t.unmatchedPlaysHd = d.string(forKey: Prefs.hdMismatch) != "analog"
+        switch d.string(forKey: Prefs.fmStereo) {
+        case "mono": t.stereoMode = 1
+        case "stereo": t.stereoMode = 2
+        default: t.stereoMode = 0
+        }
+        t.amBandwidthHz = Int32(d.object(forKey: Prefs.amBandwidth) as? Int ?? 5000)
+        t.amDeemphasis = d.object(forKey: Prefs.amDeemph) as? Bool ?? true
         return t
     }
 
     var unmatchedPlaysHd = true         // Settings.unmatchedPlaysHd: default "play the HD"
-    var stereoMode: Int32 = 0           // FM stereo: auto (blend to mono when noisy)
+    var stereoMode: Int32 = 0           // 0 = auto (blend to mono when noisy), 1 = mono, 2 = stereo
     var deemphasisUs: Int32 = 75        // FmBand.AMERICAS
     var amBandwidthHz: Int32 = 5000     // Settings.amBandwidthHz: default
     var amDeemphasis = true             // Settings.amDeemphasis: default on

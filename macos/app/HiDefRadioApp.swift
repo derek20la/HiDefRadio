@@ -24,7 +24,8 @@
 //                          sweep itself runs in Radio.swift, the plan in core/src/sweep.hpp);
 //   - DebugWindow.swift    the Debug Info window, Radio > Debug Info: Android's debug text and
 //                          its speed test (build 66);
-//   - ProgramNames.swift   names you give to HD programs (Android's ProgramNames.kt; build 68).
+//   - ProgramNames.swift   names you give to HD programs (Android's ProgramNames.kt; build 68);
+//   - AboutView.swift      Settings > About's texts and their sheet - license, notices (build 73).
 
 import AppKit
 import SwiftUI
