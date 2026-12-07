@@ -55,6 +55,22 @@ enum GainMemory {
         return true
     }
 
+    /// T3-pre (build 65): forgets freqHz's gain and its quality note, so the next Auto tune there
+    /// searches afresh - the gain sweep's step 0 (Android: GainMemory.forget). Returns true if a
+    /// gain was remembered.
+    @discardableResult
+    static func forget(_ freqHz: Int) -> Bool {
+        let key = String(freqHz)
+        var notes = stored(Prefs.gainQuality)
+        if notes.removeValue(forKey: key) != nil {
+            UserDefaults.standard.set(notes, forKey: Prefs.gainQuality)
+        }
+        var gains = stored(Prefs.gainMemory)
+        guard gains.removeValue(forKey: key) != nil else { return false }
+        UserDefaults.standard.set(gains, forKey: Prefs.gainMemory)
+        return true
+    }
+
     /// For how many frequencies a gain is remembered.
     static func count() -> Int {
         stored(Prefs.gainMemory).count

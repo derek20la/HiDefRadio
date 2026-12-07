@@ -19,7 +19,9 @@
 //   - NowPlaying.swift     Control Center's Now Playing and the media keys (Android's media
 //                          notification and MediaSession; step 2e-3);
 //   - Recorder.swift       recording - ⏺: audio (.aac) and / or IQ (.cu8) (Android's Recorder.kt;
-//                          step 2f; the AAC writer is macos/audio/aacwriter.cpp).
+//                          step 2f; the AAC writer is macos/audio/aacwriter.cpp);
+//   - SweepWindow.swift    the gain sweep's window, Radio > Gain Sweep… (T3-pre, build 65; the
+//                          sweep itself runs in Radio.swift, the plan in core/src/sweep.hpp).
 
 import AppKit
 import SwiftUI
@@ -30,6 +32,8 @@ import SwiftUI
 /// "start / end of line"). Greyed while the radio is off - Android ignores ⏮ ⏭ then.
 struct RadioCommands: Commands {
     let radio: Radio
+    /// Build 65: opens (or brings forward) the Gain Sweep window.
+    @Environment(\.openWindow) private var openWindow
 
     var body: some Commands {
         CommandMenu("Radio") {
@@ -45,9 +49,15 @@ struct RadioCommands: Commands {
                 .disabled(!radio.isOn)
             Divider()
             // 2f: ⏺ (the window's button) - ⌘R; greyed while off (no recording on a radio that is off).
+            // Build 65: Start greyed during a gain sweep too (Radio.toggleRecording says why);
+            // Stop never - a recording from before the sweep can always be ended.
             Button(radio.recorder.recording ? "Stop Recording" : "Start Recording") { radio.toggleRecording() }
                 .keyboardShortcut("r", modifiers: .command)
-                .disabled(!radio.isOn)
+                .disabled(!radio.isOn || (radio.sweeping && !radio.recorder.recording))
+            Divider()
+            // T3-pre (build 65): the gain sweep's own window (SweepWindow.swift) - always there;
+            // the window says when it can't run (the radio off, tuning). "…": it opens a window.
+            Button("Gain Sweep…") { openWindow(id: "sweep") }
         }
     }
 }
@@ -66,6 +76,15 @@ struct HiDefRadioApp: App {
         // so on a large screen it can't grow into mostly empty space (it was .contentMinSize).
         .windowResizability(.contentSize)
         .commands { RadioCommands(radio: Radio.shared) }       // 2e-2: the Radio menu
+
+        // T3-pre (build 65): the gain sweep in a window of its own (Radio > Gain Sweep…), so the
+        // radio window's layout isn't touched. Not opened at launch (only the first scene is); its
+        // content sets its size (.contentSize: no resizing). Closing the radio window closes this
+        // one too (RadioWindow), so the app still quits with the radio window.
+        Window("Gain Sweep", id: "sweep") {
+            SweepWindow(radio: Radio.shared)
+        }
+        .windowResizability(.contentSize)
 
         // 2b-3: HiDef Radio > Settings… (⌘,) and the ⚙ beside the HD buttons.
         Settings {

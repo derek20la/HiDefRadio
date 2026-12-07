@@ -1001,6 +1001,12 @@ class RadioService : Service() {
      */
     fun startRecording(): String? {
         if (!radioOn || retuning || !RadioEngine.isStreamingNative()) return getString(R.string.rec_not_playing)
+        // Build 65: no new recording during a gain sweep (the Mac too). The sweep uses the engine's
+        // IQ recorder: Recorder.start frees an IQ recording that has ended (takeIqRecordNative) -
+        // it could take a sweep step's finished file before the sweep collects it - and an IQ
+        // recording started while the sweep lets a gain settle would block the next step's file.
+        // (Audio alone too: its start does the same freeing, and the sweep's retunes end it anyway.)
+        if (sweepOn) return getString(R.string.sweep_rec_busy)
         return recorder.start(Settings.recWhat(this), freqHz, signal().station, currentProgram().coerceAtLeast(0))
     }
 

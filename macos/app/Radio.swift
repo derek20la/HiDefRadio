@@ -31,6 +31,25 @@ final class Radio {
     private(set) var isOn = false
     /// 2f: recording - ⏺ (Recorder.kt; RadioService.recorder).
     let recorder = Recorder()
+    /// T3-pre (build 65): the gain sweep - the Gain Sweep window (SweepWindow.swift) shows these.
+    /// Going on (RadioService.sweepOn: false again the moment it is cancelled or over) ...
+    private(set) var sweepOn = false
+    /// ... ending: cancelled or over, but the engine's last word and the clean-up (empty files
+    /// deleted, the radio back on your gain) haven't come yet - no new sweep and no ⏺ until then ...
+    private(set) var sweepEnding = false
+    /// ... its last tick - the step, the gain, what it's doing (nil = none yet: "starting") ...
+    private(set) var sweepStatus: SweepStatus?
+    /// ... the station it sweeps ("101.1 FM · KRTH"), taken at the start ...
+    private(set) var sweepStation = ""
+    /// ... and how the last one ended, or why it couldn't start (nil = no sweep yet).
+    private(set) var sweepResult: SweepResult?
+    /// A tick waits for or runs on the engine queue: no second one meanwhile (RadioService.sweepBusy).
+    @ObservationIgnored private var sweepBusy = false
+    /// Its files' names start with this (Recorder.baseName at the start), in this folder ...
+    @ObservationIgnored private var sweepBase = ""
+    @ObservationIgnored private var sweepFolder: URL?
+    /// ... and these are every file it made so far - the empty ones are deleted at the end.
+    @ObservationIgnored private var sweepFiles: [URL] = []
     /// 2e-3: ⏸ - on, but silent: the station keeps running, so ▶ is live at once (Android:
     /// RadioService.paused, AudioPlayer.paused; the audio side is hidef_mac_audio_set_paused).
     private(set) var paused = false
@@ -229,6 +248,8 @@ final class Radio {
     /// Stops the stream and the audio and closes the dongle (RadioService.stopRadio()).
     func turnOff() {
         guard isOn else { return }
+        cancelSweep(restore: false)             // T3-pre: a gain sweep ends (its files are kept) - queued
+                                                // before closeAll below, so its IQ file is complete first
         isOn = false
         retuning = false
         stopTimer()
@@ -253,7 +274,15 @@ final class Radio {
         recorder.stopForQuit()                  // 2f: the files complete before the dongle closes
         stopTimer()
         seq.withLock { $0 += 1 }
-        engine.sync { Radio.closeAll() }
+        // T3-pre: a gain sweep going on (or ending) - its files as they are now; the engine ends
+        // the step's IQ file (hidef_sweep_cancel waits until it is complete) before the dongle closes.
+        let sweptFiles = sweepOn || sweepEnding ? sweepFiles : []
+        sweepOn = false
+        engine.sync {
+            _ = hidef_sweep_cancel()            // (nothing happens when no sweep runs)
+            Radio.closeAll()
+        }
+        Radio.deleteEmpty(sweptFiles)           // no endSweep() now - the app is going
     }
 
     /// The engine queue: everything closed, in the safe order (the audio first, the dongle last).
@@ -290,6 +319,8 @@ final class Radio {
             updatePictures()
             return
         }
+        cancelSweep(restore: false)                             // T3-pre: a sweep is one station (this
+                                                                // tune restores the radio anyway)
         restartStream(program: wanted)
         wantProgram(wanted)
     }
@@ -300,7 +331,9 @@ final class Radio {
     /// alone since 2e-1 (only its program changes), so gainChanged() - which needs exactly that
     /// restart, on the same station - calling tune(freqHz) did nothing (build 57's test).
     /// wanted = the program selected right after the tune; the caller then calls wantProgram().
-    private func restartStream(program wanted: Int) {
+    /// T3-pre (build 65): autoGain = Auto for this one tune, whatever Settings says - the gain
+    /// sweep's step 0 (RadioService.startStream(hz, autoGain)); the next tune follows Settings again.
+    private func restartStream(program wanted: Int, autoGain: Bool = false) {
         let hz = freqHz
         recorder.stop()                                         // 2f: a recording is one station - saved now
         retuning = true
@@ -310,7 +343,10 @@ final class Radio {
         savedOwnerKey = ""                                      // 2d-2: as RadioService.startStream()
         updatePictures()                                        // 2d: the old station's pictures go (2d-2:
                                                                 // the new one's saved logo comes at once)
-        let settings = TuneSettings.current()
+        var chosen = TuneSettings.current()
+        if autoGain { chosen.gainTenthsDb = -1 }                // T3-pre: -1 = Auto (and the hint below
+                                                                // asks GainMemory - just forgotten: none)
+        let settings = chosen                                   // (a let: the engine job below takes it)
         let hint = Radio.gainHint(hz, settings)                 // build 49: the remembered gain
         tuneStartMs = Radio.nowMs()
         let my = seq.withLock { $0 += 1; return $0 }
@@ -445,6 +481,10 @@ final class Radio {
         guard isOn else { return }
         ticks += 1
         gaps = hidef_mac_audio_gaps()
+        // T3-pre: a gain sweep's tick - also while tuning (as Android's gainWatcher): on the engine
+        // queue it simply waits behind the tune (its own step-0 retune, too); the sweep keeps time
+        // with the engine's clock, so a late tick only moves it on a little later.
+        if sweepOn { sweepTick() }
         if !retuning {                                          // (Signal.none until it's tuned)
             readSignal()
             watchGain()
@@ -821,11 +861,214 @@ final class Radio {
             recorder.stop()                                     // "Saved ..." comes when the file is done
             return
         }
+        // Build 65: no new recording during a gain sweep (Android too, same build). The sweep uses
+        // the engine's IQ recorder: starting ⏺ frees an IQ recording that has ended
+        // (Recorder.start's hidef_take_iq_record) - it could take a sweep step's finished file
+        // before the sweep collects it - and an IQ recording started while the sweep lets a gain
+        // settle would block the next step's file. (Even audio alone: its start does the same
+        // freeing, and the sweep's own retunes would end it anyway.)
+        if sweeping {
+            showNotice(FavoriteNotice(text: SweepStatus.Texts.recordingWaits))
+            return
+        }
         let what = Recorder.what()
         let problem = recorder.start(what, hz: freqHz, station: signal.station, program: max(program, 0),
                                      playing: !retuning && hidef_is_streaming())
         showNotice(FavoriteNotice(text: problem ?? Recorder.startedText(what, Recorder.iqLimitS()),
                                   seconds: problem != nil ? 8 : 4))
+    }
+
+    // ============================ the gain sweep (T3-pre, build 65) ============================
+    //
+    // RadioService's sweep driver (startSweep / cancelSweep / sweepTick / sweepTicked /
+    // openSweepFiles / endSweep), ported. One press per station - Run Sweep in the Gain Sweep window
+    // (Radio > Gain Sweep…, SweepWindow.swift) - then it runs by itself: IQ files of this station at
+    // Auto (a fresh search) and at six fixed gains, then the first gain again, each with a .csv of
+    // the radio's figures, one row a second. core/src/sweep.hpp has the plan, the names and the rows;
+    // the engine sets the gains (live), starts and ends each step's IQ file and writes the rows. This
+    // app makes the files in the recordings folder, retunes when asked and puts the radio back at
+    // the end - all from the once-a-second tick (everySecond), every engine call on the engine queue
+    // as engine.h asks. It ends by itself, or on Cancel Sweep, another station (not HD1 -> HD2),
+    // Stop, your own gain change (Settings), or Quit (shutDown).
+
+    /// Running, or still ending: the window's Run / Cancel button, and ⏺ waits (toggleRecording).
+    var sweeping: Bool { sweepOn || sweepEnding }
+
+    /// Run Sweep (RadioService.startSweep): what can be checked here first - the station playing,
+    /// the folder, room for every file (FM ~536 MB, AM ~774 MB: it refuses rather than run out of
+    /// space halfway) - then the engine starts it, and the progress comes with the next ticks. A
+    /// refusal goes into sweepResult (the window shows it).
+    func startSweep() {
+        guard !sweeping else { return }
+        // (The window's button is greyed then too; this is for a click that beat a tune.)
+        guard isOn, !retuning, hidef_is_streaming() else {
+            sweepResult = SweepResult(text: Recorder.Texts.notPlaying, problem: true)
+            return
+        }
+        // The recordings folder - made at the first recording, or now - and its free space.
+        let folder = Recorder.folder()
+        do {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        } catch {
+            sweepResult = SweepResult(text: Recorder.Texts.folderGone, problem: true)
+            return
+        }
+        guard let free = Recorder.freeBytes(folder) else {
+            sweepResult = SweepResult(text: Recorder.Texts.folderGone, problem: true)
+            return
+        }
+        // The files' names start with the recording name of this moment (no "_HD2": IQ holds every
+        // program): "105.3FM_KIOZ_12-07_1422" + "_sweep3_14.4dB.cu8" (sweep.hpp).
+        sweepBase = Recorder.baseName(freqHz, signal.station, 0, Date())
+        sweepFolder = folder
+        sweepFiles = []
+        sweepStation = Radio.stationText(freqHz, signal.station)
+        sweepStatus = nil                                       // the window: "Gain sweep starting…"
+        sweepResult = nil
+        sweepOn = true
+        let base = sweepBase
+        engine.async { [self] in
+            // What the station playing needs (engine.h: a control call, so here on its queue); then
+            // the start, unless there isn't room (-1). The ticks queue up behind this job.
+            let need = hidef_sweep_bytes_needed()
+            let r = free < need ? -1 : Int(hidef_sweep_start())
+            Task { @MainActor in self.sweepStarted(r, need: need, free: free, base: base) }
+        }
+    }
+
+    /// The engine's answer to the start (hidef_sweep_start): 0 = started; 1 = not streaming,
+    /// 3 = an IQ recording is going on (2 = a sweep runs: can't be, `sweeping` was checked); -1 =
+    /// not enough room. A refusal is shown in the window (Android: a Toast).
+    private func sweepStarted(_ r: Int, need: Int64, free: Int64, base: String) {
+        log.info("Gain sweep: \(base, privacy: .public), needs \(need) bytes, \(free) free - \(r == 0 ? "started" : "refused (\(r))", privacy: .public)")
+        guard r != 0, sweepOn else { return }                   // started - or cancelled meanwhile
+        sweepOn = false
+        sweepStatus = nil
+        let text = r == -1 ? SweepStatus.Texts.noSpace(need, free)
+                 : r == 3 ? SweepStatus.Texts.iqBusy : Recorder.Texts.notPlaying
+        sweepResult = SweepResult(text: text, problem: true)
+    }
+
+    /// Cancel Sweep - or the radio stops, goes to another station, gets a gain from you
+    /// (RadioService.cancelSweep): the sweep ends now, and the step's IQ file is ended and kept.
+    /// restore = put the radio back on your gain setting (not when it stops or retunes anyway);
+    /// message = what to say (nil: "Gain sweep cancelled. ...").
+    func cancelSweep(restore: Bool = true, message: String? = nil) {
+        guard sweepOn else { return }
+        sweepOn = false
+        sweepEnding = true                                      // (the window: "Stopping…")
+        let text = message ?? SweepStatus.Texts.cancelled
+        let files = sweepFiles
+        engine.async { [self] in
+            _ = hidef_sweep_cancel()                            // ends the step's IQ file - waits a moment
+            Task { @MainActor in self.endSweep(text, files: files, restore: restore) }
+        }
+    }
+
+    /// Once a second (everySecond): the sweep's tick on the engine queue - it moves the sweep on
+    /// and says what to do - and its answer back here (RadioService.sweepTick). No `seq` check (as
+    /// watchGain has): the sweep's own step-0 retune bumps it, and the tick must still come.
+    private func sweepTick() {
+        guard sweepOn, !sweepBusy else { return }
+        sweepBusy = true
+        engine.async { [self] in
+            var s = hidef_sweep_status()
+            hidef_sweep_tick(&s)
+            let status = SweepStatus(s)
+            Task { @MainActor in
+                self.sweepBusy = false
+                if self.sweepOn { self.sweepTicked(status) }    // (not if it was cancelled meanwhile)
+            }
+        }
+    }
+
+    /// What the tick asks for (engine.h HIDEF_SWEEP_...), and the progress (RadioService.sweepTicked).
+    private func sweepTicked(_ s: SweepStatus) {
+        if s.running { sweepStatus = s }
+        switch s.action {
+        case Int(HIDEF_SWEEP_OPEN_FILES):
+            openSweepFiles(s.name)
+        case Int(HIDEF_SWEEP_RETUNE_AUTO):
+            // Step 0: a fresh Auto search - this station's remembered gain forgotten first (and
+            // Settings' count with it), then the stream again, in Auto, on the program you're on.
+            if GainMemory.forget(freqHz) { rememberedGains = GainMemory.count() }
+            let keep = program
+            restartStream(program: keep, autoGain: true)
+            wantProgram(keep)
+        case Int(HIDEF_SWEEP_RESTORE):                          // done, or stopped (the message says which)
+            sweepOn = false
+            sweepEnding = true
+            endSweep(s.message, files: sweepFiles, restore: true)
+        default:
+            break
+        }
+    }
+
+    /// The next step's files (RadioService.openSweepFiles): "<base>_<name>.cu8" and a ".csv" of
+    /// the same name, made here (O_EXCL: never over another file - " (1)" if a cancelled sweep in
+    /// the same minute left one, Recorder.freeURL) and handed to the engine on its queue; it owns
+    /// both handles from then on and closes them. (No copies kept open here: Android keeps its own
+    /// until the engine is done, because only closing those makes Android note the file's size - a
+    /// Mac file's size is right as soon as the engine closes its handle.)
+    private func openSweepFiles(_ name: String) {
+        guard let folder = sweepFolder else { return }
+        let iq = Recorder.freeURL(folder, "\(sweepBase)_\(name)", "cu8")
+        let csv = iq.deletingPathExtension().appendingPathExtension("csv")
+        let iqFd = open(iq.path, O_WRONLY | O_CREAT | O_EXCL, 0o644)
+        if iqFd >= 0 { sweepFiles.append(iq) }
+        let csvFd = iqFd >= 0 ? open(csv.path, O_WRONLY | O_CREAT | O_EXCL, 0o644) : -1
+        if csvFd >= 0 { sweepFiles.append(csv) }
+        guard iqFd >= 0, csvFd >= 0 else {
+            // The folder is gone or full (or a .csv of that name is in the way): end it here.
+            let err = errno                                     // (before close() can change it)
+            if iqFd >= 0 { close(iqFd) }
+            log.error("Gain sweep: couldn't create \(iq.lastPathComponent, privacy: .public) / .csv (errno \(err))")
+            cancelSweep(message: Recorder.Texts.folderGone)
+            return
+        }
+        engine.async { _ = hidef_sweep_files(iqFd, csvFd) }
+    }
+
+    /// The end (RadioService.endSweep): files that stayed empty deleted, the radio back on your own
+    /// gain setting (restore), and the message - in the Gain Sweep window and, for when that is
+    /// closed, the radio window's notice line (8 s, with Show in Finder for the files kept).
+    private func endSweep(_ message: String, files: [URL], restore: Bool) {
+        let kept = Radio.deleteEmpty(files)
+        sweepFiles = []
+        sweepStatus = nil
+        sweepEnding = false
+        if restore && isOn {
+            let keep = program
+            restartStream(program: keep)                        // TuneSettings.current(): your setting
+            wantProgram(keep)
+        }
+        log.info("\(message, privacy: .public)")
+        sweepResult = SweepResult(text: message, files: kept)
+        showNotice(FavoriteNotice(text: message, files: kept, seconds: 8))
+    }
+
+    /// Deletes the files that stayed empty (made, but the sweep ended before they were written);
+    /// returns the others.
+    @discardableResult
+    private static func deleteEmpty(_ files: [URL]) -> [URL] {
+        files.filter { url in
+            guard Recorder.fileSize(url) == 0 else { return true }
+            try? FileManager.default.removeItem(at: url)
+            return false
+        }
+    }
+
+    /// The Gain Sweep window's Space line: what a sweep of the station playing needs, bytes
+    /// (engine.h - asked on the engine queue, in line with the tunes; right only while one plays).
+    func sweepBytesNeeded() async -> Int64 {
+        await withCheckedContinuation { done in
+            engine.async { done.resume(returning: hidef_sweep_bytes_needed()) }
+        }
+    }
+
+    /// "101.1 FM · KRTH" ("101.1 FM" before the name is known) - the Gain Sweep window's station.
+    static func stationText(_ hz: Int, _ station: String) -> String {
+        Details.bandText(hz) + (station.isEmpty ? "" : " · \(station)")
     }
 
     // ================================ ⏸ / ▶ (2e-3) ================================
@@ -935,6 +1178,7 @@ final class Radio {
     /// since 2e-1 does nothing on the same station - so Automatic never took effect while playing.
     func gainChanged() {
         guard isOn else { return }
+        cancelSweep(restore: false)                             // T3-pre: your gain wins over a sweep's
         let gain = TuneSettings.current().gainTenthsDb
         if gain >= 0 {
             engine.async { _ = hidef_set_gain(gain) }
@@ -1092,6 +1336,70 @@ struct GainWatch: Sendable {
         return String(format: "peak %.1f dBFS, MER %.1f / %.1f, BER %.2f %% -> %.1f dB", peakDbfs, merLower,
                       merUpper, ber * 100, Double(toTenths) / 10) + reason
     }
+}
+
+/// T3-pre (build 65): one tick of the gain sweep (hidef_sweep_status in engine.h, which explains
+/// each value), copied into a Swift value - Android's SweepTick.
+struct SweepStatus: Sendable {
+    let action: Int                     // HIDEF_SWEEP_NONE / OPEN_FILES / RETUNE_AUTO / RESTORE
+    let running: Bool
+    let step: Int, steps: Int           // 0 ... steps - 1, as the files' "sweep0" ... "sweep7"
+    let gainTenths: Int                 // the step's gain, tenths of a dB (-1 = Auto)
+    let phase: Int                      // HIDEF_SWEEP_IDLE / FILES / RETUNING / RECORDING / SETTLING
+    let secondsLeft: Int                // of this step's recording / settling
+    let name: String                    // OPEN_FILES: the step's part of the names, "sweep3_14.4dB"
+    let message: String                 // RESTORE: what happened ("Gain sweep done: ...")
+
+    init(_ s: hidef_sweep_status) {
+        action = Int(s.action)
+        running = s.running
+        step = Int(s.step)
+        steps = Int(s.steps)
+        gainTenths = Int(s.gainTenths)
+        phase = Int(s.phase)
+        secondsLeft = Int(s.secondsLeft)
+        name = SweepStatus.text(s.name)
+        message = SweepStatus.text(s.message)
+    }
+
+    /// A C char array (Swift sees a tuple of CChars) up to its 0, as a String.
+    private static func text<T>(_ chars: T) -> String {
+        withUnsafeBytes(of: chars) { raw in String(decoding: raw.prefix { $0 != 0 }, as: UTF8.self) }
+    }
+
+    /// The progress line, "3 / 8 - 14.4 dB - recording, 12 s left" (RadioService.sweepText,
+    /// strings.xml sweep_*): the step counts as the file names do, from sweep0.
+    var text: String {
+        let gain = gainTenths < 0 ? "Auto" : String(format: "%.1f dB", Double(gainTenths) / 10)
+        let doing: String
+        switch phase {
+        case Int(HIDEF_SWEEP_RECORDING): doing = "recording, \(secondsLeft) s left"
+        case Int(HIDEF_SWEEP_SETTLING): doing = "settling, \(secondsLeft) s"
+        case Int(HIDEF_SWEEP_RETUNING): doing = "retuning in Auto…"
+        default: doing = "making the files…"
+        }
+        return "\(step) / \(steps) - \(gain) - \(doing)"
+    }
+
+    /// Android's texts (strings.xml sweep_*; recordingWaits is build 65's, on both).
+    enum Texts {
+        static let starting = "Gain sweep starting…"
+        static let stopping = "Stopping the gain sweep…"
+        static let cancelled = "Gain sweep cancelled. The files made so far are kept."
+        static let iqBusy = "An IQ recording is going on - stop it first."
+        static let recordingWaits = "Recording waits until the gain sweep is over."
+        @MainActor static func noSpace(_ need: Int64, _ free: Int64) -> String {
+            "Not enough free space for a gain sweep: it needs about \(Recorder.size(need)), and \(Recorder.size(free)) is free."
+        }
+    }
+}
+
+/// T3-pre (build 65): how the last gain sweep ended - or why it couldn't start (problem) - with
+/// the files it kept (the Gain Sweep window's Show in Finder).
+struct SweepResult: Equatable {
+    let text: String
+    var files: [URL] = []
+    var problem = false
 }
 
 /// The engine hands out text it allocated (engine.h): take it as a String and free the engine's copy.

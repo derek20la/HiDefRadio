@@ -340,6 +340,20 @@ final class Recorder {
         ((try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? NSNumber)?.int64Value ?? 0
     }
 
+    /// T3-pre (build 65, the gain sweep): the free space where `folder` is - or would be (its
+    /// nearest folder that exists: the recordings folder is only made at the first recording), in
+    /// bytes; nil = it can't be read. The figure Finder calls "available": it counts what macOS
+    /// clears by itself when an app needs the room (caches ...) - the one Apple asks an app to
+    /// check before a big file the user asked for (volumeAvailableCapacityForImportantUsage).
+    static func freeBytes(_ folder: URL) -> Int64? {
+        var url = folder
+        while !FileManager.default.fileExists(atPath: url.path) && url.pathComponents.count > 1 {
+            url = url.deletingLastPathComponent()
+        }
+        return (try? url.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]))?
+            .volumeAvailableCapacityForImportantUsage
+    }
+
     /// The default folder: ~/Music/HiDef Radio.
     static var defaultFolder: URL { URL.musicDirectory.appending(path: "HiDef Radio", directoryHint: .isDirectory) }
 

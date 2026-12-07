@@ -11,6 +11,8 @@ import SwiftUI
 struct RadioWindow: View {
     /// The radio (@Observable): SwiftUI redraws whatever reads a value that changed.
     let radio: Radio
+    /// Build 65: for closing the Gain Sweep window along with this one (below).
+    @Environment(\.dismissWindow) private var dismissWindow
 
     var body: some View {
         // Build 56: limits as well as minimums - on a large screen a maximized (zoomed) window
@@ -24,6 +26,9 @@ struct RadioWindow: View {
                 .frame(minWidth: 420, maxWidth: 600, maxHeight: .infinity)
         }
         .frame(minWidth: 920, minHeight: 560, maxHeight: 920)
+        // Build 65: closing the radio window quits the app (AppDelegate: after the LAST window) -
+        // so an open Gain Sweep window goes with it, or it would keep the app (and the radio) on.
+        .onDisappear { dismissWindow(id: "sweep") }
     }
 }
 

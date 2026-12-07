@@ -43,6 +43,8 @@
     <string name="sweep_cancelled">Gain sweep cancelled. The files made so far are kept.</string>
     <string name="sweep_no_space">Not enough free space for a gain sweep: it needs about %1$s, and %2$s is free.</string>
     <string name="sweep_iq_busy">An IQ recording is going on - stop it first.</string>
+    <!-- Build 65: ⏺ during a gain sweep (RadioService.startRecording) -->
+    <string name="sweep_rec_busy">Recording waits until the gain sweep is over.</string>
     <string name="signal_off">Radio off</string>
     <string name="signal_searching">Searching for HD… %1$s</string>
     <string name="signal_lost">HD signal lost</string>
