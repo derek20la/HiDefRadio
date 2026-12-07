@@ -159,8 +159,9 @@ final class Radio {
     private static let weakHoldMs: Int64 = 5_000
     private static let weakNoAudioMs = 5_000
     private static let weakNoAudioAmMs = 10_000            // 9c: AM's first audio comes ~6-7 s after sync
-    /// RDS program-type names: North America's (RBDS) - the Mac uses the Americas' settings so far.
-    let rbds = true
+    /// RDS program-type names: North America's (RBDS) in the Americas, else Europe's (RDS) -
+    /// MainActivity.rbds(). Build 74: the region's (FmBand); it was always RBDS.
+    var rbds: Bool { FmBand.current() == .americas }
     // = engine.cpp: below this the engine plays AM. nonisolated: a constant, read from any thread
     // (frequencyText / parseFrequency).
     nonisolated static let amBelowHz = 30_000_000
@@ -400,18 +401,10 @@ final class Radio {
     }
 
     /// One channel down / up from hz (FmBand.step; 2e-2: also Previous / Next Favorite with no
-    /// favorites): 200 kHz on FM (the Americas' odd tenths, 87.9 ... 107.9 MHz), 10 kHz on AM
-    /// (530 ... 1700 kHz); round the dial at the ends.
+    /// favorites); round the dial at the ends. Build 74: the region's channels (FmBand) - it was the
+    /// Americas' alone, 87.9 ... 107.9 MHz in 0.2 and 530 ... 1700 kHz in 10, without 9i's 87.75.
     nonisolated static func stepped(_ hz: Int, _ forward: Bool) -> Int {
-        let direction = forward ? 1 : -1
-        if hz < amBelowHz {
-            var next = hz + direction * 10_000
-            if next > 1_700_000 { next = 530_000 } else if next < 530_000 { next = 1_700_000 }
-            return next
-        }
-        var next = hz + direction * 200_000
-        if next > 107_900_000 { next = 87_900_000 } else if next < 87_900_000 { next = 107_900_000 }
-        return next
+        FmBand.current().step(hz, up: forward)
     }
 
     /// HD1 ... HD8 (0 ... 7). The engine fades over. (2e-1, RadioService.selectProgram: a click
@@ -462,7 +455,8 @@ final class Radio {
         // 13b (step 2c): who is licensed on this frequency - the built-in FCC list (Stations.swift),
         // FM only, as RadioService (Android: in the Americas region only - the Mac always is). nil =
         // the list can't be read ("", false): the engine then works without it.
-        let calls = Stations.isAm(hz) ? nil : Stations.callsOn(hz)
+        // Build 74: and, as Android, in the Americas region only (FmBand) - the list is the FCC's.
+        let calls = Stations.isAm(hz) || FmBand.current() != .americas ? nil : Stations.callsOn(hz)
         hidef_set_channel_calls(calls ?? "", calls != nil)
         // Build 10 (step 2d-2): and whose HD the saved logo of this frequency belongs to (its file
         // name carries the station's name and its own RDS code) - so a different RDS code here is
@@ -1252,6 +1246,15 @@ final class Radio {
         }
     }
 
+    /// Build 74: Settings' band region changed - the FM de-emphasis follows at once (RadioService:
+    /// KEY_BAND -> setDeemphasisNative); the steps, the typing and RBDS / RDS read it as they go;
+    /// the FCC list (Americas only) at the next tune. The station stays (as Android).
+    func bandChanged() {
+        guard isOn else { return }
+        let us = Int32(FmBand.current().deemphasisUs)
+        engine.async { hidef_set_deemphasis(us) }
+    }
+
     /// Build 67: the "other station's HD" notice's button (OtherStationNotice; Android's
     /// RadioService.listenToOtherStation, M12 step 2): the HD here is another station's than the
     /// analog - play the OTHER one of the two: its HD alone (as Digital only) while you hear the
@@ -1302,18 +1305,21 @@ final class Radio {
 
     /// 95500000 -> "95.5 MHz", 1260000 -> "1260 kHz".
     nonisolated static func frequencyText(_ hz: Int) -> String {
-        hz < amBelowHz ? "\(hz / 1000) kHz" : String(format: "%.1f MHz", Double(hz) / 1e6)
+        // Build 74: Details.mhzText - two decimals where needed (87.75); "%.1f" said "87.8 MHz".
+        hz < amBelowHz ? "\(hz / 1000) kHz" : Details.mhzText(hz) + " MHz"
     }
 
-    /// What you type: "95.5" = MHz (FM), "1260" or "1260k" = kHz (AM). nil = not a station.
+    /// What you type: "95.5" = MHz (FM), "1260" = kHz (AM); "95.5 MHz", "1260k" and "1260 kHz"
+    /// work too (the Mac's own). nil = not a station of the region. Build 74: Android's
+    /// FmBand.parseTyped - the region's band, typed FM rounded to 0.05 MHz, AM on its grid, a comma
+    /// as the decimal point; it was the Americas' 87.5 ... 108 / 520 ... 1710.
     nonisolated static func parseFrequency(_ text: String) -> Int? {
         var t = text.trimmingCharacters(in: .whitespaces).lowercased()
-        let saysKhz = t.hasSuffix("k") || t.hasSuffix("khz")
-        if t.hasSuffix("khz") { t.removeLast(3) } else if t.hasSuffix("mhz") { t.removeLast(3) } else if t.hasSuffix("k") { t.removeLast() }
-        guard let v = Double(t.trimmingCharacters(in: .whitespaces)), v > 0 else { return nil }
-        if !saysKhz && v >= 87.5 && v <= 108 { return Int((v * 1e6).rounded()) }        // FM
-        if v >= 520 && v <= 1710 { return Int((v * 1e3).rounded()) }                    // AM
-        return nil
+        for unit in ["khz", "mhz", "k"] where t.hasSuffix(unit) {
+            t.removeLast(unit.count)
+            break
+        }
+        return FmBand.current().parseTyped(t)
     }
 }
 
@@ -1341,6 +1347,7 @@ struct TuneSettings: Sendable {
         }
         t.amBandwidthHz = Int32(d.object(forKey: Prefs.amBandwidth) as? Int ?? 5000)
         t.amDeemphasis = d.object(forKey: Prefs.amDeemph) as? Bool ?? true
+        t.deemphasisUs = Int32(FmBand.current().deemphasisUs)              // build 74: the region's
         return t
     }
 

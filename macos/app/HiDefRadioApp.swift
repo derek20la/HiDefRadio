@@ -25,7 +25,8 @@
 //   - DebugWindow.swift    the Debug Info window, Radio > Debug Info: Android's debug text and
 //                          its speed test (build 66);
 //   - ProgramNames.swift   names you give to HD programs (Android's ProgramNames.kt; build 68);
-//   - AboutView.swift      Settings > About's texts and their sheet - license, notices (build 73).
+//   - AboutView.swift      Settings > About's texts and their sheet - license, notices (build 73);
+//   - FmBand.swift         the band of your region: channels, typing, de-emphasis (Android's FmBand.kt; 74).
 
 import AppKit
 import SwiftUI

@@ -40,6 +40,7 @@ enum Prefs {
     static let amDeemph = "amDeemph"        // NRSC-1 de-emphasis on analog AM, on by default (build 21)
     static let pauseStop = "pauseStop"      // stop after paused for this many minutes, 5 (default); 0 = never
     static let mediaButtons = "mediaButtons"  // "all" (default) / "playpause" / "none" (Android 9j)
+    static let band = "band"                // build 74: FmBand's rawValue - "americas" (default) / "world" / "japan" / "brazil"
     static let defaultSource = "usb"
     static let defaultGainTenths = 297      // 29.7 dB, one of the R820T / R828D steps
     static let defaultHdRadio = 2
@@ -81,6 +82,7 @@ struct SettingsView: View {
     @AppStorage(Prefs.amDeemph) private var amDeemph = true
     @AppStorage(Prefs.pauseStop) private var pauseStop = 5
     @AppStorage(Prefs.mediaButtons) private var mediaButtons = "all"
+    @AppStorage(Prefs.band) private var band = FmBand.americas.rawValue     // build 74
     /// Build 73: About's texts shown in a sheet (nil = none).
     @State private var aboutPage: AboutPage?
     @AppStorage(Prefs.recWhat) private var recWhat = Recorder.What.audio.rawValue      // 2f
@@ -126,6 +128,23 @@ struct SettingsView: View {
                 Text("Source")
             } footer: {
                 Text("Takes effect at the next Start.").font(.caption).foregroundStyle(.secondary)
+            }
+
+            // Build 74: Android's "Band (region)" (FmBand.swift) - live: the FM de-emphasis at once,
+            // the steps and the typing as they are used, the FCC list at the next tune.
+            Section {
+                Picker("Band (region)", selection: $band) {
+                    ForEach(FmBand.allCases, id: \.self) { Text($0.name).tag($0.rawValue) }
+                }
+                .onChange(of: band) { Radio.shared.bandChanged() }
+            } header: {
+                Text("Band")
+            } footer: {
+                Text("The channels ❮ ❯ step through, the frequencies you can type, the FM de-emphasis (75 µs in " +
+                     "the Americas and Brazil, 50 elsewhere) and the program-type names (North America's RBDS or " +
+                     "RDS). The built-in station list, the FCC's, is used in the Americas only.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
 
             Section("Gain") {

@@ -676,14 +676,26 @@ struct StationEntry: View {
     let radio: Radio
     @FocusState private var focused: Bool
     @State private var text = ""
+    /// Build 74: why the last try wasn't a station of the region (Android's bad_frequency Toast).
+    @State private var problem: String?
 
     var body: some View {
-        HStack(spacing: 8) {
-            TextField("95.5 or 1260", text: $text)
-                .frame(width: 140)
-                .focused($focused)
-                .onSubmit(tune)                     // Return (not also a default button: it would tune twice)
-            Button("Tune", action: tune)
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                TextField("95.5 or 1260", text: $text)
+                    .frame(width: 140)
+                    .focused($focused)
+                    .onSubmit(tune)                 // Return (not also a default button: it would tune twice)
+                    .onChange(of: text) { problem = nil }
+                Button("Tune", action: tune)
+            }
+            if let problem {
+                Text(problem)
+                    .font(.caption)
+                    .foregroundStyle(.red)
+                    .frame(width: 210, alignment: .leading)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
         .padding(12)
         .onAppear {
@@ -700,7 +712,11 @@ struct StationEntry: View {
     }
 
     private func tune() {
-        guard let hz = Radio.parseFrequency(text) else { NSSound.beep(); return }
+        guard let hz = Radio.parseFrequency(text) else {
+            NSSound.beep()
+            problem = FmBand.current().badFrequencyText       // "Enter FM 87.75–107.9 MHz, or AM ..."
+            return
+        }
         radio.stationEntry = nil                    // closes the popup
         radio.tune(hz)
     }
