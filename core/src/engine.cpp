@@ -17,6 +17,10 @@
 #include <cstdio>          // fopen / fscanf (build 12: reading the core's clock speed)
 #include <time.h>          // clock_gettime (build 12: the thread's own processor time)
 #include <sched.h>         // sched_getcpu (build 12: which core is this thread on?)
+#if defined(__APPLE__)
+#include <mach/mach.h>     // thread_info (macOS port: the thread's processor time - threadCpuMs)
+#include <pthread.h>       // pthread_mach_thread_np
+#endif
 #include "log.hpp"          // 0b-3: Logcat on Android, stderr elsewhere (was <android/log.h>)
 
 #include "iqsource.hpp"        // build 17: where the samples come from (the "source split")
@@ -436,9 +440,25 @@ static std::atomic<int> g_hdLoadPct{0};                   // 11d: nrsc5's own de
 // To compare two builds, use the SPEED TEST further down: it runs the same work flat out,
 // which makes the phone use a fast core at full speed, and so gives the same figure every time.
 static double threadCpuMs() {
+#if defined(__APPLE__)
+    // macOS port (the Intel Mac build, before the first Mac beta): asked from the kernel with
+    // thread_info - the same figure clock_gettime gives natively, to the microsecond. Not
+    // clock_gettime(CLOCK_THREAD_CPUTIME_ID): an Intel build running on Apple silicon through
+    // Rosetta 2 got ~1/42 of the real time from it (Apple silicon's 24 MHz timer ticks read as
+    // nanoseconds: 500 ms of work measured as 12 ms), so its window said "demod 0 % CPU, HD
+    // decode 0 %" while it played. thread_info measured the 500 ms right both natively and under
+    // Rosetta (tried 2026-12-07); on a real Intel Mac both are right. Android keeps clock_gettime.
+    thread_basic_info_data_t info;
+    mach_msg_type_number_t count = THREAD_BASIC_INFO_COUNT;
+    if (thread_info(pthread_mach_thread_np(pthread_self()), THREAD_BASIC_INFO,
+                    (thread_info_t)&info, &count) != KERN_SUCCESS) return 0;
+    return (double)(info.user_time.seconds + info.system_time.seconds) * 1000.0
+         + (double)(info.user_time.microseconds + info.system_time.microseconds) / 1000.0;
+#else
     struct timespec ts;
     if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts) != 0) return 0;
     return (double)ts.tv_sec * 1000.0 + (double)ts.tv_nsec / 1e6;
+#endif
 }
 
 // One number from a file under /sys/devices/system/cpu/ (kHz for the cpufreq files);
