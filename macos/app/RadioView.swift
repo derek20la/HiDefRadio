@@ -2,8 +2,10 @@
 // panes (layout-sw600dp-w720dp/activity_main.xml) - left the radio, right the signal details,
 // always open, with a thin line between them.
 //
-// Still to come (PLAN.md, "later"): presets, logos and album art, recording, the "other
-// station's HD" notice, the debug text and the speed test.
+// Done since: favorites, logos and album art, recording (⏺); the gain sweep (build 65) and the
+// debug text with the speed test (build 66) have windows of their own (SweepWindow.swift,
+// DebugWindow.swift). Still to come: Android's "other station's HD" notice ("⚠ The HD here is
+// KXYZ (another station) - tap to listen", strings.xml other_hd_listen / other_analog_listen).
 
 import AppKit
 import SwiftUI
@@ -11,7 +13,7 @@ import SwiftUI
 struct RadioWindow: View {
     /// The radio (@Observable): SwiftUI redraws whatever reads a value that changed.
     let radio: Radio
-    /// Build 65: for closing the Gain Sweep window along with this one (below).
+    /// Build 65: for closing the Gain Sweep window (66: and Debug Info) along with this one (below).
     @Environment(\.dismissWindow) private var dismissWindow
 
     var body: some View {
@@ -28,7 +30,11 @@ struct RadioWindow: View {
         .frame(minWidth: 920, minHeight: 560, maxHeight: 920)
         // Build 65: closing the radio window quits the app (AppDelegate: after the LAST window) -
         // so an open Gain Sweep window goes with it, or it would keep the app (and the radio) on.
-        .onDisappear { dismissWindow(id: "sweep") }
+        // Build 66: the Debug Info window too.
+        .onDisappear {
+            dismissWindow(id: "sweep")
+            dismissWindow(id: "debug")
+        }
     }
 }
 

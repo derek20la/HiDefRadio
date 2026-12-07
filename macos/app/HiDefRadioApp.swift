@@ -21,7 +21,9 @@
 //   - Recorder.swift       recording - ⏺: audio (.aac) and / or IQ (.cu8) (Android's Recorder.kt;
 //                          step 2f; the AAC writer is macos/audio/aacwriter.cpp);
 //   - SweepWindow.swift    the gain sweep's window, Radio > Gain Sweep… (T3-pre, build 65; the
-//                          sweep itself runs in Radio.swift, the plan in core/src/sweep.hpp).
+//                          sweep itself runs in Radio.swift, the plan in core/src/sweep.hpp);
+//   - DebugWindow.swift    the Debug Info window, Radio > Debug Info: Android's debug text and
+//                          its speed test (build 66).
 
 import AppKit
 import SwiftUI
@@ -58,6 +60,10 @@ struct RadioCommands: Commands {
             // T3-pre (build 65): the gain sweep's own window (SweepWindow.swift) - always there;
             // the window says when it can't run (the radio off, tuning). "…": it opens a window.
             Button("Gain Sweep…") { openWindow(id: "sweep") }
+            // Build 66: Android's "Show debug info" (DebugWindow.swift) - no "…": it only shows
+            // information. ⌥⌘I, the Mac's usual keys for an inspector-like window.
+            Button("Debug Info") { openWindow(id: "debug") }
+                .keyboardShortcut("i", modifiers: [.command, .option])
         }
     }
 }
@@ -85,6 +91,14 @@ struct HiDefRadioApp: App {
             SweepWindow(radio: Radio.shared)
         }
         .windowResizability(.contentSize)
+
+        // Build 66: Android's debug text and speed test, in a window of its own (Radio > Debug
+        // Info) - resizable (the text can be long), from its content's least size up; it opens at
+        // the content's ideal size. Closed with the radio window, as the Gain Sweep's (RadioWindow).
+        Window("Debug Info", id: "debug") {
+            DebugWindow(radio: Radio.shared)
+        }
+        .windowResizability(.contentMinSize)
 
         // 2b-3: HiDef Radio > Settings… (⌘,) and the ⚙ beside the HD buttons.
         Settings {

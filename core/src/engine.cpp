@@ -2164,8 +2164,15 @@ static void benchMain() {
                  mhz * 10 >= top * 9 ? "." : " - NOT at full speed: is the phone hot or in battery saver? Run it again.");
         out += line;
     } else {
+#if defined(__APPLE__)
+        // Build 66 (the Mac's Debug Info window): macOS tells neither the core a thread runs on
+        // nor the cores' clock speeds (whereAmI: core -1, no MHz), so the phone's line below read
+        // "Ran on core -1 (this phone ...)" there. Android and Linux are compiled as before.
+        out += "Ran on this Mac (macOS doesn't say which core or its clock speed).";
+#else
         snprintf(line, sizeof(line), "Ran on core %d (this phone does not tell its clock speed).", core);
         out += line;
+#endif
     }
     LOGI("%s", out.c_str());
     {

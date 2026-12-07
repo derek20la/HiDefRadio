@@ -69,6 +69,10 @@ final class Radio {
     /// What opening the dongle reported, and the last tune's one-line report.
     private(set) var sourceReport = ""
     private(set) var tuneReport = ""
+    /// Build 66: when the stream last started (Radio.nowMs()) - the Debug Info window's average
+    /// sample rate counts from here, as the engine's byte count starts again with every stream
+    /// (RadioService.streamStartMs). Read once a second by that window, not watched.
+    @ObservationIgnored private(set) var streamStartMs: Int64 = 0
     /// Why the radio isn't playing (nil = nothing wrong).
     private(set) var problem: String?
     /// The gain watchdog's last answer (for the details' Watchdog row, 2b-3). nil until the first.
@@ -367,6 +371,7 @@ final class Radio {
         guard seq.withLock({ $0 }) == my else { return }       // another tune came meanwhile: still tuning
         retuning = false
         tuneReport = report
+        streamStartMs = Radio.nowMs()                           // build 66 (Debug Info's average rate)
         if !report.isEmpty { log.info("\(report, privacy: .public)") }
         // Build 50: the first reading at once - not up to a second later, with "Tuning…" meanwhile.
         if isOn { readSignal() }
@@ -1069,6 +1074,19 @@ final class Radio {
     /// "101.1 FM · KRTH" ("101.1 FM" before the name is known) - the Gain Sweep window's station.
     static func stationText(_ hz: Int, _ station: String) -> String {
         Details.bandText(hz) + (station.isEmpty ? "" : " · \(station)")
+    }
+
+    // ============================ the speed test (build 66) ============================
+
+    /// Run Speed Test in the Debug Info window (Android: MainActivity's Speed test button ->
+    /// startSpeedTestNative, build 12). The engine records 10 s of the station, then works through
+    /// it flat out on a thread of its own while the radio plays on; the progress and the result
+    /// come with hidef_get_speed_test() (a reading: any thread). Started on the engine queue, in
+    /// line with the tunes. Returns 0 = started, 1 = one is under way, 2 = the radio isn't playing.
+    func startSpeedTest() async -> Int {
+        await withCheckedContinuation { done in
+            engine.async { done.resume(returning: Int(hidef_start_speed_test())) }
+        }
     }
 
     // ================================ ⏸ / ▶ (2e-3) ================================
