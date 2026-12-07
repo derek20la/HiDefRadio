@@ -624,27 +624,67 @@ final class Radio {
     /// IOKit to tell it when a USB device goes - Android's way - but the stream's end says the
     /// same, and it covers rtl_tcp and a dongle that hangs too.)
     ///
+    /// Build 76 (Derek's build 75 test: the V4 pulled out, and nothing happened until he tuned to
+    /// another station): on the Mac an unplugged dongle does NOT end librtlsdr's stream - its
+    /// samples simply stop coming, and rtlsdr_read_async() goes on waiting. Only the next tune
+    /// stopped the stream (its restart then failed: "Stream: set_sample_rate FAILED"), and only
+    /// then did the ended stream show. So the second sign: the stream runs, but no samples have
+    /// come for a while - the engine's byte count (hidef_get_stream_bytes(), the samples received
+    /// since this stream started) hasn't grown. A dongle sends ~3 MB a second without a break,
+    /// so 3 s of nothing = gone (or hung). rtl_tcp gets 10 s: Wi-Fi can stall for a few seconds
+    /// and recover, and a server that went away without closing the connection (switched off,
+    /// Wi-Fi gone) is caught this way too - the rtl_tcp source itself only notices a closed one.
+    ///
     /// Asked once a second, between tunes, on the engine queue: a tune stops the old stream and
     /// starts the new one within ONE job (restartStream, turnOn), so a job here never lands in
-    /// the middle of one; and a job queued before a tune or a Stop skips itself (seq).
+    /// the middle of one; and a job queued before a tune or a Stop skips itself (seq). The byte
+    /// count is watched there too (streamWatch), when the job runs - so a long job before it (a
+    /// gain sweep's step, the gain search at a tune) can't look like a stall: meanwhile the stream
+    /// restarted, its count started again from 0, and that counts as "grew".
     private func checkSource() {
         let my = seq.withLock { $0 }
-        engine.async { [seq, self] in
-            guard seq.withLock({ $0 }) == my, hidef_is_dongle_open(), !hidef_is_streaming() else { return }
-            Task { @MainActor in self.sourceGone(seq: my) }
+        let quietLimitMs: Int64 = startedSource.tcp ? Radio.tcpQuietMs : Radio.usbQuietMs
+        engine.async { [seq, streamWatch, self] in
+            guard seq.withLock({ $0 }) == my, hidef_is_dongle_open() else { return }
+            let bytes = hidef_get_stream_bytes()
+            let now = Radio.nowMs()
+            let quietMs = streamWatch.withLock { w -> Int64 in
+                if bytes != w.bytes { w.bytes = bytes; w.grewMs = now }
+                return now - w.grewMs
+            }
+            let ended = !hidef_is_streaming()
+            guard ended || quietMs >= quietLimitMs else { return }
+            Task { @MainActor in self.sourceGone(seq: my, ended: ended, quietMs: quietMs) }
         }
     }
 
-    /// checkSource() found the stream ended: Stop (it closes the source and Core Audio, saves a
-    /// recording going on) and say why - the red line, as the failures at Start. Start or ▶ tries
-    /// again (and clears the line).
-    private func sourceGone(seq my: Int) {
+    /// Build 76: no samples for this long = the source is gone (checkSource; Radio.nowMs()'s clock,
+    /// which doesn't count the Mac's sleep - a wake starts no false alarm by itself).
+    private static let usbQuietMs: Int64 = 3_000
+    private static let tcpQuietMs: Int64 = 10_000
+
+    /// The engine queue's: the stream's byte count at the last check, and when it last grew.
+    private struct StreamWatch: Sendable {
+        var bytes: Int64 = -1                                   // -1: no check yet - the first one "grew"
+        var grewMs: Int64 = 0
+    }
+    @ObservationIgnored private let streamWatch = OSAllocatedUnfairLock(initialState: StreamWatch())
+
+    /// checkSource() found the stream ended, or silent: Stop (it closes the source and Core Audio,
+    /// saves a recording going on) and say why - the red line, as the failures at Start. Start or
+    /// ▶ tries again (and clears the line).
+    private func sourceGone(seq my: Int, ended: Bool, quietMs: Int64) {
         guard isOn, !retuning, seq.withLock({ $0 }) == my else { return }   // stopped or retuned meanwhile
         let s = startedSource
-        let text = s.tcp
-            ? "Lost the connection to the rtl_tcp server at \(s.host):\(s.port) - the radio stopped."
-            : "Lost the RTL-SDR (unplugged, or it stopped answering) - the radio stopped."
-        log.error("Source lost: \(text, privacy: .public)")
+        let text: String
+        if !s.tcp {
+            text = "Lost the RTL-SDR (unplugged, or it stopped answering) - the radio stopped."
+        } else if ended {
+            text = "Lost the connection to the rtl_tcp server at \(s.host):\(s.port) - the radio stopped."
+        } else {
+            text = "The rtl_tcp server at \(s.host):\(s.port) stopped sending - the radio stopped."
+        }
+        log.error("Source lost (\(ended ? "stream ended" : "no samples for \(quietMs) ms", privacy: .public)): \(text, privacy: .public)")
         turnOff()
         problem = text                                          // (turnOff leaves the red line alone)
     }
