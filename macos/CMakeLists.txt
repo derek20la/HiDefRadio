@@ -12,14 +12,21 @@
 cmake_minimum_required(VERSION 3.22.1)
 
 # Apple Silicon (arm64) first: the NEON paths in core/ switch on by themselves for arm64. Must be
-# set before project(). (-DCMAKE_OSX_ARCHITECTURES=x86_64 on the command line would override it -
-# not tried yet.)
+# set before project(). Build 79: -DCMAKE_OSX_ARCHITECTURES=x86_64 on the command line builds the
+# Intel half (core/CMakeLists.txt then leaves NEON out and gives FFTW its SSE2 codelets); the beta's
+# universal app is the two builds joined (macos/build/ stays the everyday Apple silicon build).
 set(CMAKE_OSX_ARCHITECTURES arm64 CACHE STRING "The Mac's processor type to build for")
 # Step 2b-2: the oldest macOS the app (and so everything here) is built for - 14 (Sonoma), for
 # SwiftUI's @Observable. Also set before project(); "if not set", because CMake keeps an empty
 # one in an existing build folder's cache - and -D... on the command line still wins.
 if (NOT CMAKE_OSX_DEPLOYMENT_TARGET)
     set(CMAKE_OSX_DEPLOYMENT_TARGET 14.0 CACHE STRING "The oldest macOS to run on" FORCE)
+endif()
+# Build 79: CMake passes CMAKE_OSX_ARCHITECTURES to C and C++ (-arch) but not to Swift, which went on
+# building for this Mac (arm64) - the Intel app's link then found every engine file "x86_64, required
+# arm64". So for the Intel half, Swift's target is named here (before project(), which looks at it).
+if (CMAKE_OSX_ARCHITECTURES STREQUAL "x86_64" AND NOT CMAKE_Swift_COMPILER_TARGET)
+    set(CMAKE_Swift_COMPILER_TARGET x86_64-apple-macosx${CMAKE_OSX_DEPLOYMENT_TARGET})
 endif()
 
 # Swift (step 2b-2): the SwiftUI app. CMake builds it only with the Ninja generator (2b-0).

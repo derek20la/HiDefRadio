@@ -36,13 +36,29 @@
 # over one missing instruction). No -ffast-math anywhere - results must stay
 # reproducible against the survey recordings.
 # (Apple Silicon is arm64 too: CMAKE_SYSTEM_PROCESSOR "arm64" switches it on there.)
+#
+# macOS port, build 79 (Intel Macs, for the first Mac beta): on the Mac, the processor being
+# built FOR decides - the Mac build's CMAKE_OSX_ARCHITECTURES (macos/CMakeLists.txt: arm64, or
+# x86_64 for the Intel half of the universal app). CMAKE_SYSTEM_PROCESSOR is the BUILDING Mac's:
+# "arm64" on Apple silicon even while it builds for Intel - and then FFTW's and nrsc5's NEON code
+# went to the Intel compiler and the build failed (the only thing that failed: every other part
+# compiled for x86_64 as it is). A build that names no architecture (a native one) goes by the
+# processor, as before; Android takes the same branches as before (its ABI, or its processor).
 # ---------------------------------------------------------------------------
-if (ANDROID_ABI STREQUAL "arm64-v8a" OR CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|arm64")
+if (ANDROID_ABI STREQUAL "arm64-v8a")
+    set(HIDEF_NEON ON)
+elseif (APPLE AND CMAKE_OSX_ARCHITECTURES)
+    if (CMAKE_OSX_ARCHITECTURES STREQUAL "arm64")
+        set(HIDEF_NEON ON)
+    else ()
+        set(HIDEF_NEON OFF)     # x86_64 (both at once isn't used: the universal app is two builds)
+    endif ()
+elseif (CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|arm64")
     set(HIDEF_NEON ON)
 else ()
     set(HIDEF_NEON OFF)
 endif ()
-message(STATUS "HiDef Radio: NEON ${HIDEF_NEON} (ABI ${ANDROID_ABI}, processor ${CMAKE_SYSTEM_PROCESSOR})")
+message(STATUS "HiDef Radio: NEON ${HIDEF_NEON} (ABI ${ANDROID_ABI}, processor ${CMAKE_SYSTEM_PROCESSOR}, Mac architectures ${CMAKE_OSX_ARCHITECTURES})")
 
 # This folder (core/): the engine, nrsc5-config/ and every library under external/.
 set(HIDEF_CORE ${CMAKE_CURRENT_SOURCE_DIR})
@@ -155,6 +171,18 @@ target_link_libraries(rtlsdr PUBLIC usb-1.0)
 set(ENABLE_FLOAT      ON  CACHE BOOL "FFTW: single precision (fftw3f)" FORCE)
 set(BUILD_TESTS       OFF CACHE BOOL "FFTW: don't build test programs" FORCE)
 set(BUILD_SHARED_LIBS OFF CACHE BOOL "Build static libraries"          FORCE)
+# macOS port, build 79: an Intel Mac gets FFTW's SSE2 codelets - the Intel counterpart of the NEON
+# ones below. SSE2 is part of every x86_64 processor (the compiler assumes it anyway), so no Mac is
+# left out. Not AVX: FFTW's build then compiles its WHOLE library with -mavx, not only its AVX
+# codelets; and nrsc5's FFTs are small (2048 points) - SSE2 does most of the good. Set both ways
+# (FORCE), so a build folder used for one architecture and then the other gets it right; Mac only.
+if (APPLE)
+    if (CMAKE_OSX_ARCHITECTURES STREQUAL "x86_64")
+        set(ENABLE_SSE2 ON  CACHE BOOL "FFTW: SSE2 codelets (Intel Macs)" FORCE)
+    else ()
+        set(ENABLE_SSE2 OFF CACHE BOOL "FFTW: SSE2 codelets (Intel Macs)" FORCE)
+    endif ()
+endif ()
 
 # macOS port, step 1a: CMake 4 refuses projects whose cmake_minimum_required is below 3.5 -
 # FFTW asks for 3.0 - unless told which policies to assume. Android's CMake (3.22) doesn't
