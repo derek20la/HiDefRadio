@@ -4,18 +4,24 @@
 //   swift macos/packaging/make_background.swift <output folder> [<HiDefRadio.app> for previews]
 //
 // Writes into the output folder:
-//   background.png / background@2x.png  the background at 600 x 400 points, 1x and 2x pixels;
+//   background.png / background@2x.png  the background at 900 x 700 points, 1x and 2x pixels;
 //                                       macos/package.sh joins them into one HiDPI TIFF
 //                                       (`tiffutil -cathidpicheck`), which Finder shows sharp on
 //                                       both kinds of screen
-//   preview-light.png / preview-dark.png  (only with the app given) the background with the two
-//                                       icons and their names as Finder draws them in Light and in
-//                                       Dark Mode - to look at, not packaged
+//   preview-light.png / preview-dark.png  (only with the app given) the window's content as a
+//                                       tester with Finder's default settings sees it (600 x 490:
+//                                       the 520-pt window minus its title bar), with the two icons
+//                                       and their names as Finder draws them in Light and in Dark
+//                                       Mode - to look at, not packaged
 // and prints the contrast of both kinds of icon name against the drawn background.
 //
-// The window (the numbers dmgbuild's settings use too - macos/packaging/dmg_settings.py): 600 x 400
-// points; 128-point icons, the app's centre at (150, 190), Applications' at (450, 190), measured
-// from the window's top left. Between them an arrow in the VFD's colour (#73F2D9, RadioView.swift's
+// The drawing (the numbers dmgbuild's settings use too - macos/packaging/dmg_settings.py): 600 x 400
+// points at the picture's top left; 128-point icons, the app's centre at (150, 190), Applications'
+// at (450, 190), measured from the top left. The picture itself is 900 x 700 (build 80): the window
+// is 600 x 520 so that the drawing shows whole even under all of Finder's bars (build 79's 600 x 400
+// cut the hint off - Derek's test), which leaves ~90 pt below the drawing with Finder's defaults,
+// and a window enlarged by hand grows further - the picture's gradient carries on there, where
+// Finder would otherwise show white. Between them an arrow in the VFD's colour (#73F2D9, RadioView.swift's
 // vfdOn); above, "Drag HiDef Radio to Applications"; at the bottom the first-open hint for an app
 // without a Developer ID (Derek's decision for the beta): "Open Anyway" in Privacy & Security - on
 // macOS 14 as on 15 and later, so one hint fits every Mac the app runs on.
@@ -36,15 +42,19 @@ let outDir = URL(fileURLWithPath: args[1], isDirectory: true)
 let appPath: String? = args.count == 3 ? args[2] : nil
 try FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
 
-// ---- The window's geometry, in points from the top left (as Finder and dmgbuild count). ----
-let W: CGFloat = 600, H: CGFloat = 400
+// ---- The geometry, in points from the top left (as Finder and dmgbuild count). ----
+let W: CGFloat = 600, H: CGFloat = 400                 // the drawing
+let canvasW: CGFloat = 900, canvasH: CGFloat = 700     // the whole picture (the gradient carries on)
+let previewW: CGFloat = 600, previewH: CGFloat = 490   // the window's content with Finder's defaults
 let iconSize: CGFloat = 128
 let appCentre = CGPoint(x: 150, y: 190)
 let applicationsCentre = CGPoint(x: 450, y: 190)
 let labelY: CGFloat = 270            // the middle of the names' line under the icons (checked below)
 
-// AppKit draws from the bottom left; every position here is given from the top left, as above.
-func fromTop(_ y: CGFloat) -> CGFloat { H - y }
+// AppKit draws from the bottom left; every position here is given from the top left, as above -
+// so it needs the height of the bitmap being drawn (the picture, or a preview), set by render().
+var bitmapHeight: CGFloat = canvasH
+func fromTop(_ y: CGFloat) -> CGFloat { bitmapHeight - y }
 
 // ---- Colours (sRGB). ----
 func srgb(_ r: CGFloat, _ g: CGFloat, _ b: CGFloat, _ a: CGFloat = 1) -> NSColor {
@@ -59,15 +69,15 @@ let vfdOn = srgb(0.45, 0.95, 0.85)                 // the VFD's lit colour, #73F
 let text = srgb(1, 1, 1)                           // the instructions: white
 let hintText = srgb(1, 1, 1, 0.88)                 // the first-open hint: a little quieter
 
-// ---- Drawing one background at a given scale (1 = 600 x 400 pixels, 2 = 1200 x 800). ----
+// ---- A bitmap of width x height points at a given scale (1 = a pixel per point, 2 = Retina). ----
 // The bitmap's size is set in points, so everything below draws in points and AppKit scales it.
-func newBitmap(scale: CGFloat) -> NSBitmapImageRep {
+func newBitmap(scale: CGFloat, width: CGFloat, height: CGFloat) -> NSBitmapImageRep {
     let rep = NSBitmapImageRep(bitmapDataPlanes: nil,
-                               pixelsWide: Int(W * scale), pixelsHigh: Int(H * scale),
+                               pixelsWide: Int(width * scale), pixelsHigh: Int(height * scale),
                                bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
                                colorSpaceName: .calibratedRGB, bytesPerRow: 0, bitsPerPixel: 0)!
         .retagging(with: .sRGB)!
-    rep.size = NSSize(width: W, height: H)
+    rep.size = NSSize(width: width, height: height)
     return rep
 }
 
@@ -81,9 +91,13 @@ func drawCentred(_ string: String, font: NSFont, colour: NSColor, top: CGFloat, 
 }
 
 func drawBackground() {
-    // The gradient, top to bottom (angle -90: from the rectangle's top edge down).
+    // The gradient, top to bottom over the drawing's 400 points (angle -90: from the rectangle's
+    // top edge down), as wide as the whole picture; below it the gradient's last colour to the
+    // picture's bottom - no seam, and the names' row keeps the luminance measured below.
     NSGradient(starting: topColour, ending: bottomColour)!
-        .draw(in: NSRect(x: 0, y: 0, width: W, height: H), angle: -90)
+        .draw(in: NSRect(x: 0, y: fromTop(H), width: canvasW, height: H), angle: -90)
+    bottomColour.setFill()
+    NSRect(x: 0, y: fromTop(canvasH), width: canvasW, height: canvasH - H).fill()
 
     // The instruction, above the icons.
     drawCentred("Drag HiDef Radio to Applications",
@@ -123,9 +137,12 @@ func drawBackground() {
                 font: .systemFont(ofSize: 12.5), colour: hintText, top: 330, height: 40)
 }
 
-// Renders `draw` into a bitmap at `scale` and returns it.
-func render(scale: CGFloat, _ draw: () -> Void) -> NSBitmapImageRep {
-    let rep = newBitmap(scale: scale)
+// Renders `draw` into a width x height-point bitmap at `scale` and returns it. (A preview is the
+// picture's top-left part: drawn the same, on a smaller bitmap - what lies beyond is cut.)
+func render(scale: CGFloat, width: CGFloat = canvasW, height: CGFloat = canvasH,
+            _ draw: () -> Void) -> NSBitmapImageRep {
+    bitmapHeight = height
+    let rep = newBitmap(scale: scale, width: width, height: height)
     NSGraphicsContext.saveGraphicsState()
     NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
     draw()
@@ -183,7 +200,7 @@ if let appPath {
     let appIcon = NSImage(contentsOf: icns) ?? NSWorkspace.shared.icon(forFile: appPath)
     let applicationsIcon = NSWorkspace.shared.icon(forFile: "/Applications")
     for (mode, label) in [("light", srgb(0, 0, 0, 0.85)), ("dark", srgb(1, 1, 1, 0.85))] {
-        let rep = render(scale: 2) {
+        let rep = render(scale: 2, width: previewW, height: previewH) {
             drawBackground()
             for (icon, name, centre) in [(appIcon, "HiDef Radio", appCentre),
                                          (applicationsIcon, "Applications", applicationsCentre)] {

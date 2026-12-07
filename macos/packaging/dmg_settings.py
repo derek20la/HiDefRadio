@@ -8,9 +8,9 @@
 # name ("HiDef Radio 1.4.2 beta 1") and the file name come from package.sh, which reads the version
 # from the app's Info.plist.
 #
-# The window's numbers are make_background.swift's (the picture is drawn for them): 600 x 400
-# points, 128-point icons, the app's centre at (150, 190), Applications' at (450, 190), from the
-# window's top left. Change them in both files together.
+# The window's numbers are make_background.swift's (the picture is drawn for them): the drawing
+# 600 x 400 points, 128-point icons, the app's centre at (150, 190), Applications' at (450, 190),
+# from the top left of the window's content. Change them in both files together.
 import os.path
 
 app = defines["app"]                    # noqa: F821 - `defines` is dmgbuild's
@@ -36,8 +36,15 @@ size = None
 
 # ---- The window ----
 background = defines["background"]      # noqa: F821 - the HiDPI TIFF (1x + 2x)
-# Where the window opens on the screen and how big: 600 x 400, the background's size in points.
-window_rect = ((200, 120), (600, 400))
+# Where the window opens on the screen and how big. This is Finder's whole window frame - the title
+# bar and whatever bars Finder shows are inside it, not added to it. Build 79 had 600 x 400 (the
+# drawing's size) and cut the first-open hint off (Derek's test, 2026-12-07): his Finder showed the
+# title bar (~30 pt), the tab bar (~30), the path bar (~28) and the status bar (~28) - ~116 pt in
+# all, and the "show_..." settings below cannot hide the last three (they are Finder-wide View
+# settings on current macOS). So 520 high: with every bar the whole 400-pt drawing shows; with
+# Finder's defaults (the title bar only) ~90 pt of the background's continuation show below it
+# (make_background.swift draws the picture 900 x 700, the drawing in its top-left 600 x 400).
+window_rect = ((200, 120), (600, 520))
 default_view = "icon-view"
 # A plain window: no toolbar, sidebar, path bar, status bar or tabs - only the picture and the two
 # icons.
