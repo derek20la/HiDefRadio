@@ -87,6 +87,32 @@ set(HIDEF_FONT_FILES ${CMAKE_CURRENT_SOURCE_DIR}/../app/src/main/res/font/dseg7_
 set_source_files_properties(${HIDEF_FONT_FILES} PROPERTIES MACOSX_PACKAGE_LOCATION Resources/fonts)
 set(HIDEF_LICENSE_FILES ${CMAKE_CURRENT_SOURCE_DIR}/../app/src/main/assets/licenses/DSEG-LICENSE.txt)
 set_source_files_properties(${HIDEF_LICENSE_FILES} PROPERTIES MACOSX_PACKAGE_LOCATION Resources/licenses)
+# Build 62: the app icon - Android's, as an Icon Composer document (app/AppIcon.icon, made from
+# Android's vector drawables by tools/icon/make_mac_icon.py). Xcode's asset compiler, actool,
+# turns it into BOTH formats: Assets.car (macOS 26 and later - the glass edge, the dark and the
+# tinted looks) and AppIcon.icns (its own flat copy for macOS 14 and 15, which can't read the new
+# format); Info.plist names both (CFBundleIconName / CFBundleIconFile = AppIcon). actool reads
+# .icon documents from Xcode 26 on - checked here, so an older Xcode stops with a clear message.
+execute_process(COMMAND xcrun actool --version OUTPUT_VARIABLE HIDEF_ACTOOL_VERSION ERROR_QUIET)
+string(REGEX MATCH "<key>short-bundle-version</key>[^<]*<string>([0-9]+)" _ "${HIDEF_ACTOOL_VERSION}")
+if (NOT CMAKE_MATCH_1 OR CMAKE_MATCH_1 LESS 26)
+    message(FATAL_ERROR "The app icon (app/AppIcon.icon) needs Xcode 26 or later's actool "
+                        "(found: '${CMAKE_MATCH_1}'). Install a newer Xcode, or xcode-select it.")
+endif()
+set(HIDEF_ICON_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/app/AppIcon.icon)
+set(HIDEF_ICON_DIR ${CMAKE_CURRENT_BINARY_DIR}/appicon)
+set(HIDEF_ICON_FILES ${HIDEF_ICON_DIR}/Assets.car ${HIDEF_ICON_DIR}/AppIcon.icns)
+add_custom_command(
+        OUTPUT ${HIDEF_ICON_FILES}
+        COMMAND ${CMAKE_COMMAND} -E make_directory ${HIDEF_ICON_DIR}
+        COMMAND xcrun actool ${HIDEF_ICON_SOURCE} --compile ${HIDEF_ICON_DIR}
+                --platform macosx --minimum-deployment-target ${CMAKE_OSX_DEPLOYMENT_TARGET}
+                --app-icon AppIcon --output-partial-info-plist ${HIDEF_ICON_DIR}/partial.plist
+                --output-format human-readable-text --warnings --errors
+        DEPENDS ${HIDEF_ICON_SOURCE}/icon.json ${HIDEF_ICON_SOURCE}/Assets/hd.svg
+        COMMENT "actool: the app icon (Assets.car + AppIcon.icns)"
+        VERBATIM)
+set_source_files_properties(${HIDEF_ICON_FILES} PROPERTIES GENERATED TRUE MACOSX_PACKAGE_LOCATION Resources)
 add_executable(HiDefRadio MACOSX_BUNDLE
         app/HiDefRadioApp.swift
         app/Radio.swift
@@ -104,7 +130,8 @@ add_executable(HiDefRadio MACOSX_BUNDLE
         app/Recorder.swift
         ${HIDEF_STATION_FILES}
         ${HIDEF_FONT_FILES}
-        ${HIDEF_LICENSE_FILES})
+        ${HIDEF_LICENSE_FILES}
+        ${HIDEF_ICON_FILES})
 set_target_properties(HiDefRadio PROPERTIES
         Swift_LANGUAGE_VERSION 6
         MACOSX_BUNDLE_INFO_PLIST ${CMAKE_CURRENT_SOURCE_DIR}/app/Info.plist.in

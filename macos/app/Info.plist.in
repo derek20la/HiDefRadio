@@ -25,6 +25,12 @@
     <string>${MACOSX_BUNDLE_BUNDLE_VERSION}</string>
     <key>LSMinimumSystemVersion</key>
     <string>14.0</string>
+    <!-- Build 62: the app icon - Assets.car's AppIcon on macOS 26+, AppIcon.icns before that
+         (both made by actool from app/AppIcon.icon; macos/CMakeLists.txt). -->
+    <key>CFBundleIconName</key>
+    <string>AppIcon</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon</string>
     <key>LSApplicationCategoryType</key>
     <string>public.app-category.music</string>
     <key>NSHighResolutionCapable</key>
