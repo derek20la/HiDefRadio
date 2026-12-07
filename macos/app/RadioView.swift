@@ -21,8 +21,11 @@ struct RadioWindow: View {
         // would otherwise be mostly empty space. The window follows them (HiDefRadioApp:
         // .windowResizability(.contentSize)), so the green button zooms to at most this.
         HStack(spacing: 0) {
+            // Build 69: at least 560 wide (was 470) - build 68's VFD row (the VFD ~266 pt, the four
+            // large buttons ~185, the gaps) needs ~550 with the padding; at 505 the VFD's digits
+            // wrapped onto two lines (Derek's screenshot, the window at its least width).
             RadioPane(radio: radio)
-                .frame(minWidth: 470, maxWidth: 640, maxHeight: .infinity, alignment: .topLeading)
+                .frame(minWidth: 560, maxWidth: 640, maxHeight: .infinity, alignment: .topLeading)
             Divider()
             DetailsPane(radio: radio)
                 .frame(minWidth: 420, maxWidth: 600, maxHeight: .infinity)
@@ -35,7 +38,9 @@ struct RadioWindow: View {
         // are small, ~200-300 px, larger would only blur), and a taller window would only add an
         // empty band. (Was 560 ... 920.) The first launch opens at the least height
         // (HiDefRadioApp: .defaultSize).
-        .frame(minWidth: 920, minHeight: 640, maxHeight: 820)
+        // Build 69: 990 wide at least (was 920) - the two panes' least widths, 560 + 420, and the
+        // line; still well inside the smallest Mac's 1280.
+        .frame(minWidth: 990, minHeight: 640, maxHeight: 820)
         .background(WindowReader { TypeToTune.window = $0 })   // build 68: type a digit to tune
         .onAppear { TypeToTune.install() }
         // Build 65: closing the radio window quits the app (AppDelegate: after the LAST window) -
@@ -206,6 +211,9 @@ struct RadioPane: View {
         .padding(.horizontal, 6)
         .padding(.vertical, 12)
         .background(RoundedRectangle(cornerRadius: 10).fill(Color(white: 0.06)))
+        // Build 69: always its own size - never squeezed by a row that is short of room (build 68's
+        // least window width made SwiftUI wrap "105.1" into "10" over "5.1").
+        .fixedSize()
     }
 
     /// Build 56: the PostScript name of the Android app's dseg7_classic_bold.ttf - bundled in
