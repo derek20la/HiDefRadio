@@ -1,0 +1,20 @@
+# .gitattributes - how git handles line endings in this repository (added 2026-12-07, before
+# macos-port was merged into main).
+#
+# Why: app/build.gradle.kts came back from an edit on the other computer (Windows) with CRLF line endings
+# (build 42, 2026-11-28) and a last line ending in a lone CR - git then took the whole file for
+# binary, and its diffs could not be read. These rules keep that from happening again, on every
+# machine, whatever the editor or git's own settings (core.autocrlf) do.
+#
+# Every file git recognises as text (it looks for NUL bytes; pictures, PDFs, the font, the jar stay
+# binary and untouched) is stored in the repository with LF, and checked out with LF - on the
+# Mac and on the other computer alike: a Windows editor that writes CRLF is turned back into LF by
+# `git add`. Android Studio, Gradle, CMake and the compilers all read LF on Windows.
+* text=auto eol=lf
+
+# Gradle's own rules for its wrapper scripts (as `gradle init` writes them): the shell script must
+# have LF to run on the Mac and Linux, the Windows batch file CRLF for Windows' command interpreter
+# (cmd.exe can misread labels in an LF batch file). In the repository both stay LF.
+/gradlew        text eol=lf
+*.bat           text eol=crlf
+*.jar           binary
