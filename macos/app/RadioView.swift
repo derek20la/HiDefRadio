@@ -664,17 +664,22 @@ struct ProgramButtonStyle: ButtonStyle {
 
 /// The VFD's popup (build 68; it replaces the station field row): type a station - 95.5 (MHz) or
 /// 1260 (kHz) - and Return or Tune; one that isn't a station beeps and stays (as the field did).
-/// Esc or a click elsewhere closes it. What is typed lives in Radio.stationEntry, so the digit
-/// that opened it (TypeToTune) is already there - with the cursor after it, not selected (or the
-/// next digit would replace it).
+/// Esc or a click elsewhere closes it. The digit that opened it (TypeToTune) comes in
+/// Radio.stationEntry and is already there - with the cursor after it, not selected (or the next
+/// digit would replace it).
+/// Build 74 (Derek: after Return it stayed open; a click elsewhere closed it for a moment, then it
+/// came back): the field wrote straight into Radio.stationEntry - which also means "open" - and a
+/// text field writes its text once more when it stops being edited, as the popup closes: so it
+/// opened itself again. The text is the popup's own now; stationEntry only opens it (with its first
+/// character) and is set to nil to close it.
 struct StationEntry: View {
     let radio: Radio
     @FocusState private var focused: Bool
+    @State private var text = ""
 
     var body: some View {
         HStack(spacing: 8) {
-            TextField("95.5 or 1260", text: Binding(get: { radio.stationEntry ?? "" },
-                                                    set: { radio.stationEntry = $0 }))
+            TextField("95.5 or 1260", text: $text)
                 .frame(width: 140)
                 .focused($focused)
                 .onSubmit(tune)                     // Return (not also a default button: it would tune twice)
@@ -682,6 +687,7 @@ struct StationEntry: View {
         }
         .padding(12)
         .onAppear {
+            text = radio.stationEntry ?? ""         // "" - or the digit typed into the window
             focused = true
             // Focusing selects the whole text; put the cursor at its end instead (a moment later,
             // once the field editor has it).
@@ -694,8 +700,8 @@ struct StationEntry: View {
     }
 
     private func tune() {
-        guard let hz = Radio.parseFrequency(radio.stationEntry ?? "") else { NSSound.beep(); return }
-        radio.stationEntry = nil
+        guard let hz = Radio.parseFrequency(text) else { NSSound.beep(); return }
+        radio.stationEntry = nil                    // closes the popup
         radio.tune(hz)
     }
 }
