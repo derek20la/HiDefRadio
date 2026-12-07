@@ -21,6 +21,10 @@ struct RadioWindow: View {
     /// Build 70: the signal details panel is out - remembered (Android: KEY_DETAILS_OPEN); out the
     /// first time, as the details always were. The signal line and the View menu share it.
     @AppStorage(Prefs.detailsOpen) private var detailsOpen = true
+    /// Build 71: the radio pane's and the details panel's widths as laid out now - so the window
+    /// can grow or shrink by exactly the panel when it comes or goes (PanelResize).
+    @State private var paneWidth: CGFloat = 0
+    @State private var panelWidth: CGFloat = 460                // (the panel's ideal until measured)
 
     var body: some View {
         // Build 56: limits as well as minimums - on a large screen a maximized (zoomed) window
@@ -35,9 +39,18 @@ struct RadioWindow: View {
         // for the panel when the screen has room, else the panel takes it from the window.
         RadioPane(radio: radio)
             .frame(minWidth: 560, maxWidth: 640, maxHeight: .infinity, alignment: .topLeading)
+            .background(WidthReader { paneWidth = $0 })
             .inspector(isPresented: $detailsOpen) {
                 DetailsPane(radio: radio)
                     .inspectorColumnWidth(min: 420, ideal: 460, max: 600)
+                    .background(WidthReader { if $0 > 0 { panelWidth = $0 } })
+            }
+            // Build 71 (Derek: with the panel in, the window kept its width - the radio pane, at
+            // most 640, sat in the middle of empty space): macOS lowers the window's largest width
+            // when the panel goes, but doesn't shrink a window that is already wider. So the window
+            // is resized here - by the panel's width, the radio pane keeping its own (PanelResize).
+            .onChange(of: detailsOpen) { _, open in
+                PanelResize.resize(open: open, paneWidth: paneWidth, panelWidth: panelWidth)
             }
         // Build 68 (Derek's polish notes: plan around the smallest screen, and the largest window):
         // at least 640 pt of content (668 with the title bar) - the smallest Mac macOS 14 runs on
@@ -641,6 +654,40 @@ enum TypeToTune {
               Radio.shared.stationEntry == nil else { return false }
         Radio.shared.stationEntry = typed
         return true
+    }
+}
+
+/// Build 71: the radio window follows the details panel - narrower by the panel's width when it
+/// slides in (closes), wider by it when it slides out, so the radio pane keeps its width and there
+/// is no empty space round it. The left edge stays put; a window that would run past the screen's
+/// right edge moves left instead. Not in full screen (the screen decides the size there).
+@MainActor
+enum PanelResize {
+    static func resize(open: Bool, paneWidth: CGFloat, panelWidth: CGFloat) {
+        guard let window = TypeToTune.window, paneWidth > 0,
+              !window.styleMask.contains(.fullScreen) else { return }
+        let content = window.contentRect(forFrameRect: window.frame)
+        let target = open ? paneWidth + panelWidth : paneWidth
+        guard abs(content.width - target) > 1 else { return }
+        var frame = window.frameRect(forContentRect: NSRect(x: content.minX, y: content.minY,
+                                                            width: target, height: content.height))
+        if let screen = window.screen?.visibleFrame, frame.maxX > screen.maxX {
+            frame.origin.x = max(screen.minX, screen.maxX - frame.width)
+        }
+        window.setFrame(frame, display: true, animate: true)
+    }
+}
+
+/// Build 71: hands over a view's width whenever it changes (for PanelResize).
+struct WidthReader: View {
+    let found: (CGFloat) -> Void
+
+    var body: some View {
+        GeometryReader { geometry in
+            Color.clear
+                .onAppear { found(geometry.size.width) }
+                .onChange(of: geometry.size.width) { _, width in found(width) }
+        }
     }
 }
 
