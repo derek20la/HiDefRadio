@@ -11,11 +11,16 @@
 // signal line (OtherStationNotice in Details.swift). The tablet's left pane is complete.
 
 import AppKit
+import os                                   // build 72: PanelResize's log
 import SwiftUI
 
 struct RadioWindow: View {
     /// The radio (@Observable): SwiftUI redraws whatever reads a value that changed.
     let radio: Radio
+    /// Build 72: the radio pane's largest width and the window's largest content height (the
+    /// frames below; PanelResize keeps the window within them too).
+    static let paneMaxWidth: CGFloat = 640
+    static let maxHeight: CGFloat = 820
     /// Build 65: for closing the Gain Sweep window (66: and Debug Info) along with this one (below).
     @Environment(\.dismissWindow) private var dismissWindow
     /// Build 70: the signal details panel is out - remembered (Android: KEY_DETAILS_OPEN); out the
@@ -25,6 +30,9 @@ struct RadioWindow: View {
     /// can grow or shrink by exactly the panel when it comes or goes (PanelResize).
     @State private var paneWidth: CGFloat = 0
     @State private var panelWidth: CGFloat = 460                // (the panel's ideal until measured)
+    /// Build 72: the window was fitted to the panel once at launch (macOS reopens it at the size it
+    /// was left at - with the panel in, maybe much too wide: Derek's build 71 test).
+    @State private var fittedAtLaunch = false
 
     var body: some View {
         // Build 56: limits as well as minimums - on a large screen a maximized (zoomed) window
@@ -38,19 +46,41 @@ struct RadioWindow: View {
         // the panel's width, 420 ... 600 (the details' widths since 2b-3). macOS widens the window
         // for the panel when the screen has room, else the panel takes it from the window.
         RadioPane(radio: radio)
-            .frame(minWidth: 560, maxWidth: 640, maxHeight: .infinity, alignment: .topLeading)
-            .background(WidthReader { paneWidth = $0 })
+            .frame(minWidth: 560, maxWidth: RadioWindow.paneMaxWidth, maxHeight: .infinity, alignment: .topLeading)
+            .background(WidthReader { width in
+                paneWidth = width
+                if !fittedAtLaunch && width > 0 {
+                    fittedAtLaunch = true
+                    let open = detailsOpen, panel = panelWidth
+                    Task { @MainActor in
+                        PanelResize.resize(open: open, paneWidth: width, panelWidth: panel, why: "launch")
+                    }
+                }
+            })
             .inspector(isPresented: $detailsOpen) {
                 DetailsPane(radio: radio)
                     .inspectorColumnWidth(min: 420, ideal: 460, max: 600)
-                    .background(WidthReader { if $0 > 0 { panelWidth = $0 } })
+                    .background(WidthReader { width in
+                        guard width > 0 else { return }
+                        panelWidth = width
+                        // Build 72: dragged wider or narrower - the window's largest size follows.
+                        if detailsOpen { PanelResize.limit(open: true, panelWidth: width, clamping: false) }
+                    })
             }
             // Build 71 (Derek: with the panel in, the window kept its width - the radio pane, at
             // most 640, sat in the middle of empty space): macOS lowers the window's largest width
             // when the panel goes, but doesn't shrink a window that is already wider. So the window
             // is resized here - by the panel's width, the radio pane keeping its own (PanelResize).
             .onChange(of: detailsOpen) { _, open in
-                PanelResize.resize(open: open, paneWidth: paneWidth, panelWidth: panelWidth)
+                // Build 72: closing waits until the panel has slid away - while it is still in the
+                // layout, the window's least width is the pane's + the panel's (560 + 460 = 1020),
+                // and macOS put the window straight back to that (the log: 640 asked, 1020 a
+                // second later). Opening goes at once (it only widens).
+                let pane = paneWidth, panel = panelWidth
+                Task { @MainActor in
+                    if !open { try? await Task.sleep(for: .milliseconds(450)) }
+                    PanelResize.resize(open: open, paneWidth: pane, panelWidth: panel)
+                }
             }
         // Build 68 (Derek's polish notes: plan around the smallest screen, and the largest window):
         // at least 640 pt of content (668 with the title bar) - the smallest Mac macOS 14 runs on
@@ -63,7 +93,7 @@ struct RadioWindow: View {
         // Build 69: 990 wide at least (was 920) - the two panes' least widths, 560 + 420, and the
         // line; still well inside the smallest Mac's 1280. Build 70: the widths come from the two
         // parts above now (the panel in or out); only the heights are set here.
-        .frame(minHeight: 640, maxHeight: 820)
+        .frame(minHeight: 640, maxHeight: RadioWindow.maxHeight)
         .background(WindowReader { TypeToTune.window = $0 })   // build 68: type a digit to tune
         .onAppear { TypeToTune.install() }
         // Build 65: closing the radio window quits the app (AppDelegate: after the LAST window) -
@@ -150,18 +180,31 @@ struct RadioPane: View {
             Spacer(minLength: 0)
             // 2e-3: ⏸ / ▶ (Android 9h: in the VFD row) - ⏸ while the sound plays, ▶ while paused
             // or off (▶ then starts the radio). Pause keeps the station running; Stop lets go.
-            let playing = radio.isOn && !radio.paused
-            Button { radio.togglePause() } label: {
-                Image(systemName: playing ? "pause.fill" : "play.fill")
+            // Build 72 (Derek: line ⏸ Stop up over ⏺ ⚙): two columns - ⏸ over ⏺ and Stop over ⚙,
+            // each column one width (RadioPane.narrowButton / wideButton), the same gap in both
+            // rows (buttonGap) and the same large size, so the edges line up exactly.
+            HStack(spacing: RadioPane.buttonGap) {
+                let playing = radio.isOn && !radio.paused
+                Button { radio.togglePause() } label: {
+                    Image(systemName: playing ? "pause.fill" : "play.fill")
+                        .frame(width: RadioPane.narrowButton)
+                }
+                .help(playing ? "Pause" : "Play")
+                Button { if radio.isOn { radio.turnOff() } else { radio.turnOn() } } label: {
+                    Text(radio.isOn ? "Stop" : "Start")
+                        .frame(width: RadioPane.wideButton)
+                }
+                .keyboardShortcut(.space, modifiers: [])
             }
-            .help(playing ? "Pause" : "Play")
-            Button(radio.isOn ? "Stop" : "Start") {
-                if radio.isOn { radio.turnOff() } else { radio.turnOn() }
-            }
-            .keyboardShortcut(.space, modifiers: [])
         }
         .controlSize(.large)
     }
+
+    // Build 72: the two button columns at the right of the VFD row and the HD row - ⏸ over ⏺, Stop
+    // over ⚙ - their labels' widths ("Start" is the widest word) and the gap between them.
+    static let narrowButton: CGFloat = 20
+    static let wideButton: CGFloat = 36
+    static let buttonGap: CGFloat = 8
 
     /// Build 68: the VFD is how you type a station - Android's "tap the frequency display to type
     /// in a station" (the field row under it is gone: ~40 pt more for the album art at the smallest
@@ -260,9 +303,19 @@ struct RadioPane: View {
                 programButtons(labels, named: false)
             }
             Spacer(minLength: 0)
-            recordButton
-            SettingsLink { Image(systemName: "gearshape").imageScale(.large) }
+            recordTimer
+            // Build 72: ⏺ under ⏸ and ⚙ under Stop - the VFD row's two columns (header): the same
+            // widths, gap and large size. (Off: no ⏺, and ⚙ stays under Start.)
+            HStack(spacing: RadioPane.buttonGap) {
+                recordButton
+                SettingsLink {
+                    Image(systemName: "gearshape")
+                        .imageScale(.large)
+                        .frame(width: RadioPane.wideButton)
+                }
                 .help("Settings")
+            }
+            .controlSize(.large)
         }
         .frame(minHeight: 24)
     }
@@ -300,26 +353,35 @@ struct RadioPane: View {
     /// off). Always red, so it reads as "record"; while recording a red ■ (click = stop) with the
     /// time beside it - "0:42", or "0:42 / 1:00" while only IQ records with a limit
     /// (MainActivity.updateRecordButton). The time ticks on its own (TimelineView, once a second).
+    /// Build 72: the time is recordTimer, outside ⏺'s column, so the columns stay put.
     @ViewBuilder private var recordButton: some View {
         if radio.isOn {
             let recorder = radio.recorder
-            if recorder.recording {
-                TimelineView(.periodic(from: .now, by: 1)) { _ in
-                    let elapsed = Recorder.clock(max(0, Radio.nowMs() - recorder.startMs) / 1000)
-                    let limit = recorder.iqLimit
-                    Text(recorder.iqOnly && limit > 0 ? "\(elapsed) / \(Recorder.clock(Int64(limit)))" : elapsed)
-                        .font(.callout.monospacedDigit())
-                        .foregroundStyle(.red)
-                }
-            }
             // Build 68 (polish note 1: "a tad bigger"): an ordinary button like ⚙ beside it, the
             // symbol large - it was a bare symbol at text size, a dot next to ⚙'s button.
+            // Build 72: as wide as ⏸ above it (RadioPane.narrowButton).
             Button { radio.toggleRecording() } label: {
                 Image(systemName: recorder.recording ? "stop.fill" : "record.circle.fill")
                     .imageScale(.large)
                     .foregroundStyle(.red)
+                    .frame(width: RadioPane.narrowButton)
             }
             .help(recorder.recording ? "Stop recording" : "Record")
+        }
+    }
+
+    /// 2f: while recording, the time before ⏺ - "0:42", or "0:42 / 1:00" while only IQ records with
+    /// a limit.
+    @ViewBuilder private var recordTimer: some View {
+        let recorder = radio.recorder
+        if radio.isOn && recorder.recording {
+            TimelineView(.periodic(from: .now, by: 1)) { _ in
+                let elapsed = Recorder.clock(max(0, Radio.nowMs() - recorder.startMs) / 1000)
+                let limit = recorder.iqLimit
+                Text(recorder.iqOnly && limit > 0 ? "\(elapsed) / \(Recorder.clock(Int64(limit)))" : elapsed)
+                    .font(.callout.monospacedDigit())
+                    .foregroundStyle(.red)
+            }
         }
     }
 
@@ -527,11 +589,15 @@ struct RadioPane: View {
 
     /// The HD station's name, or the analog's from RDS: its call letters, or its PS while that
     /// isn't scrolling text.
+    /// Build 72: and with neither, the frequency - "99.1 FM", "1260 AM" - as Android
+    /// (updateNowPlaying: FmBand.bandText): while the radio is off, and until a name arrives. It was
+    /// empty, and ★ stood alone under the logo (Derek's screenshots).
     private var stationName: String {
         let s = radio.signal
         if !s.station.isEmpty { return s.station }
         if !s.rdsCall.isEmpty { return s.rdsCall }
-        return s.rdsPsChanges < Signal.PS_SCROLLING_CHANGES ? s.rdsPs : ""
+        if s.rdsPsChanges < Signal.PS_SCROLLING_CHANGES && !s.rdsPs.isEmpty { return s.rdsPs }
+        return Details.bandText(radio.freqHz)
     }
 
     /// "HD1 · Top 40" while the HD plays; "FM · Religious talk" from RDS while the analog plays.
@@ -558,9 +624,21 @@ struct RadioPane: View {
     }
 
     /// What opening the source reported, and the audio gaps (the command-line radio's "gaps").
+    /// Build 72: shortened to the dongle (or the rtl_tcp server) and its tuner - "RTLSDRBlog Blog
+    /// V4  ·  Rafael Micro R828D" - which fits at the least width; it was cut off at every width.
+    /// The rest (librtlsdr's "opened OK", the serial number, the gain steps, the audio gaps) is in
+    /// Debug Info. A report that is a problem ("No dongle open ...") shows as it is.
     private var footer: String {
-        let report = radio.sourceReport.replacingOccurrences(of: "\n", with: "  ·  ")
-        return radio.isOn ? "\(report)  ·  audio gaps \(radio.gaps)" : (report.isEmpty ? " " : report)
+        let parts = radio.sourceReport.split(separator: "\n").compactMap { piece -> String? in
+            var line = String(piece).trimmingCharacters(in: .whitespaces)
+            if line.hasPrefix("librtlsdr:") || line.hasPrefix("Gain steps") { return nil }
+            if line.hasPrefix("Tuner: ") { line.removeFirst("Tuner: ".count) }
+            if line.hasPrefix("rtl_tcp: connected to ") { line = "rtl_tcp " + line.dropFirst("rtl_tcp: connected to ".count) }
+            line = line.replacingOccurrences(of: #"\s*\((serial [^)]*|as the server reports it)\)"#, with: "",
+                                             options: .regularExpression)
+            return line.isEmpty ? nil : line
+        }
+        return parts.isEmpty ? " " : parts.joined(separator: "  ·  ")
     }
 }
 
@@ -663,18 +741,90 @@ enum TypeToTune {
 /// right edge moves left instead. Not in full screen (the screen decides the size there).
 @MainActor
 enum PanelResize {
-    static func resize(open: Bool, paneWidth: CGFloat, panelWidth: CGFloat) {
-        guard let window = TypeToTune.window, paneWidth > 0,
-              !window.styleMask.contains(.fullScreen) else { return }
+    private static let log = Logger(subsystem: "io.github.derek20la.hidefradio.mac", category: "window")
+
+    /// The radio window - TypeToTune's, else found by its title.
+    private static var window: NSWindow? {
+        TypeToTune.window ?? NSApp.windows.first { $0.title == "HiDef Radio" }
+    }
+
+    /// try = this call's attempt: if the window isn't at the width a moment later (something still
+    /// held it - see RadioWindow), one more try.
+    static func resize(open: Bool, paneWidth: CGFloat, panelWidth: CGFloat, why: String = "panel", try attempt: Int = 1) {
+        guard let window else {
+            log.error("PanelResize (\(why, privacy: .public)): no window")
+            return
+        }
         let content = window.contentRect(forFrameRect: window.frame)
         let target = open ? paneWidth + panelWidth : paneWidth
-        guard abs(content.width - target) > 1 else { return }
+        // Build 72's check: what it sees, and the width a second later (did something put it back?).
+        log.info("PanelResize (\(why, privacy: .public)): open \(open), pane \(Int(paneWidth)), panel \(Int(panelWidth)), content \(Int(content.width)) -> \(Int(target)), full screen \(window.styleMask.contains(.fullScreen))")
+        limit(open: open, panelWidth: panelWidth, clamping: false)     // build 72: its largest size
+        guard paneWidth > 0, !window.styleMask.contains(.fullScreen), abs(content.width - target) > 1 else { return }
         var frame = window.frameRect(forContentRect: NSRect(x: content.minX, y: content.minY,
                                                             width: target, height: content.height))
         if let screen = window.screen?.visibleFrame, frame.maxX > screen.maxX {
             frame.origin.x = max(screen.minX, screen.maxX - frame.width)
         }
+        resizing = true                                         // (clamp() keeps out of the animation)
         window.setFrame(frame, display: true, animate: true)
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(600))
+            resizing = false
+            guard let w = PanelResize.window else { return }
+            let now = w.contentRect(forFrameRect: w.frame).width
+            log.info("PanelResize (\(why, privacy: .public)): try \(attempt), 0.6 s later content \(Int(now))")
+            if abs(now - target) > 1 && attempt < 2 {
+                resize(open: open, paneWidth: paneWidth, panelWidth: panelWidth, why: why, try: attempt + 1)
+            }
+        }
+    }
+
+    // ---- build 72: the window's largest size ----
+    //
+    // With the panel, macOS forgot how large the window may get (the frames in RadioWindow): the green
+    // button / a double-click on the title bar zoomed it across the whole screen, the radio pane in
+    // the middle of empty bands (Derek's screenshot). So it is set here - the radio pane's largest,
+    // plus the panel's width while it is out; the height's 820 - and a window that got larger anyway
+    // is brought back.
+
+    /// The largest content width now.
+    private static var maxWidth: CGFloat = RadioWindow.paneMaxWidth
+    /// A resize of ours is animating (clamp() waits for it).
+    private static var resizing = false
+    private static var watching = false
+
+    /// Sets the window's largest size for the panel in / out (open) - also from RadioWindow when the
+    /// panel is dragged wider or narrower; clamping = bring the window within it now.
+    static func limit(open: Bool, panelWidth: CGFloat, clamping: Bool = true) {
+        maxWidth = RadioWindow.paneMaxWidth + (open ? panelWidth : 0)
+        guard let window else { return }
+        window.contentMaxSize = NSSize(width: maxWidth, height: RadioWindow.maxHeight)
+        if !watching {
+            watching = true
+            // A zoom (or anything else that resizes it): checked after each resize, and at the end
+            // of a drag of its edge.
+            for name in [NSWindow.didResizeNotification, NSWindow.didEndLiveResizeNotification] {
+                NotificationCenter.default.addObserver(forName: name, object: window, queue: .main) { _ in
+                    MainActor.assumeIsolated { PanelResize.clamp() }
+                }
+            }
+        }
+        if clamping { clamp() }
+    }
+
+    /// A window larger than its largest - after a zoom - back to it, the top-left corner staying.
+    /// Not during a drag of its edge (at its end), our own animation, or full screen.
+    private static func clamp() {
+        guard let window, !resizing, !window.inLiveResize, !window.styleMask.contains(.fullScreen) else { return }
+        let content = window.contentRect(forFrameRect: window.frame)
+        guard content.width > maxWidth + 1 || content.height > RadioWindow.maxHeight + 1 else { return }
+        let size = NSSize(width: min(content.width, maxWidth), height: min(content.height, RadioWindow.maxHeight))
+        // (AppKit's y goes up: keeping the top means moving the bottom up by what the height loses.)
+        let kept = NSRect(x: content.minX, y: content.minY + (content.height - size.height),
+                          width: size.width, height: size.height)
+        log.info("PanelResize: \(Int(content.width)) x \(Int(content.height)) is larger than the layout - back to \(Int(size.width)) x \(Int(size.height))")
+        window.setFrame(window.frameRect(forContentRect: kept), display: true, animate: false)
     }
 }
 
