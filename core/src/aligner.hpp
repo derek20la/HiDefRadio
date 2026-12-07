@@ -93,6 +93,14 @@ static const int    KEEP_RESULTS = 9;                  // median over the last a
 static const int    AGREE_FRAMES = 3;                  // two results this close = "ok" (3 frames = 0.07 ms)
 static const int    JUMP_FRAMES  = 200;                // a result this far from the median = the alignment changed
 static const int    NO_MATCH_AFTER = 3;                // failed attempts before we say "no match"
+// Build 63 (the T2 IQ analysis, 2026-12-06): only a try that really had the HD to compare counts
+// as a failure towards NO_MATCH_AFTER - at least this much of its HD stretch there (Result::hdCover),
+// the same 0.5 as stationid.hpp's HD_COVER_NEEDED. On weak HD (BER 9-17 %) tries with 0-43 % of
+// the HD there gave r 0.0-0.3; three of them made "no match", and 20 s later the blend called the
+// HD another station's while stationid said "same station" (107.9 KWVE, 97.3 KWFN, 740 KBRT) - with
+// "play it anyway" it then faded to broken, unaligned HD (740, 12-04 11:20). A try with little HD
+// audio is no evidence of a mismatch: it still counts as an attempt and is retried 2 s later.
+static const float  NO_MATCH_MIN_COVER = 0.5f;
 // ---- Stations whose HD and analog are processed very differently (build 32, FM only) ----
 // KKLQ 100.3 (2026-09-28 / 10-25, downtown LA): the same programme, but the analog goes through
 // a different audio processor, so the waveforms correlate at r 0.3-0.55 only, and the peak the
@@ -621,7 +629,7 @@ private:
             hintFailed_ = false; failures_ = 0;
         } else {
             if (usedHint) hintFailed_ = true;                        // next time: the full search
-            failures_++;
+            if (cover >= NO_MATCH_MIN_COVER) failures_++;            // build 63: little HD = no evidence
             if (status_.state != 2) status_.state = (results_.empty() && failures_ >= NO_MATCH_AFTER) ? 3 : 1;
             nextTryFrame_ = aNext_ + 2 * FRAME_RATE;                 // keep trying every 2 s
         }

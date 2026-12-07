@@ -733,6 +733,21 @@ build 42's keeper). Traces: `IQFILE=... IQSTEP=1 HDREST=off FMTRACE=1 PRINT=1000
 
 (5 minutes x 8 starts each; "good HD" = BER under 5 %.)
 
+## "No match" needs the HD to be there (build 63, the T2 IQ analysis)
+
+`aligner.hpp`, `finish()`: a failed try counts towards `NO_MATCH_AFTER` (3 = "no match") only when
+at least `NO_MATCH_MIN_COVER` = 0.5 of its HD stretch was really there (`Result::hdCover` - the same
+0.5 as `stationid.hpp`'s `HD_COVER_NEEDED`); `attempts`, `hintFailed_` and the retry 2 s later are
+unchanged. Why: on weak HD (BER 9-17 %) tries with 0-43 % of the HD there gave r 0.0-0.3, three of
+them made "no match", and 20 s later the blend called the HD another station's ("the HD is another
+station's" / "HD ≠ analog") while `stationid` said "same station" - 107.9 KWVE, 97.3 KWFN, 740 KBRT;
+with "play it anyway" it then faded to broken, unaligned HD (740, 12-04 11:20, twice at 24 s). A try
+with little HD audio is no evidence of a mismatch. Found and first tested on the other computer (a
+harness-only copy of 395723e, 31 recordings - as reported there: only those 4 files changed, 30 WAVs
+byte-identical, real no-matches with cover 1.00 untouched; the 12-04 recordings are not on the
+Mac). On the Mac: `regress.sh check` IDENTICAL (KBRT 12-02 included - it never had a try with
+so little HD), `blendtest` all passed, `drifttest` 52 PASS / 0 failures, `identtest` all 49 passed.
+
 ## A favorite's program (build 39b): programwishtest.kt
 
 `ProgramWish.kt` is the rule `RadioService` follows when a favorite asks for a program (HD1 at
