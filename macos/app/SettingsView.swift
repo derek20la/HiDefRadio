@@ -462,7 +462,12 @@ struct SettingsView: View {
         }
         .formStyle(.grouped)
         .sheet(item: $aboutPage) { page in AboutSheet(page: page) }
-        .frame(width: 480)
+        // Build 78 (Derek: "can we enlarge the settings window?"): it was 480 wide, and as short
+        // as the system made it (~450), so the long form - Source to About - scrolled most of the
+        // way. Now it opens 560 x 640 (the height still fits the smallest Mac macOS 14 runs on, as
+        // the radio window's 640), and it can be dragged larger - taller to see more at once,
+        // wider for the help texts - or smaller down to 480 x 400 (HiDefRadioApp: .contentMinSize).
+        .frame(minWidth: 480, idealWidth: 560, maxWidth: 800, minHeight: 400, idealHeight: 640)
         .task { await look() }
     }
 

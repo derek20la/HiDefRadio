@@ -146,6 +146,10 @@ struct HiDefRadioApp: App {
         Settings {
             SettingsView()
         }
+        // Build 78: resizable from the form's least size up (SettingsView's frame), opening at its
+        // ideal size, 560 x 640 - it was a fixed 480 wide and short.
+        .windowResizability(.contentMinSize)
+        .defaultSize(width: 560, height: 640)
     }
 }
 

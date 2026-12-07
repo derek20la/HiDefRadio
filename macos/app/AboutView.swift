@@ -123,14 +123,18 @@ struct AboutSheet: View {
                 }
                 .labelsHidden()
             }
-            ScrollView {
-                Text(text)
-                    .font(page == .license || page == .licenses ? .system(size: 11, design: .monospaced) : .body)
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(8)
+            // Build 78 (Derek: the first launch's welcome had "so much space on the bottom"): the
+            // two short texts - Getting Started, the privacy policy - without the scrolling box,
+            // so the sheet is as tall as its text (all sheets were 420 pt or more, ~100 of it
+            // empty under the welcome). The long license texts keep it, in their 560-pt sheet.
+            if short {
+                textBox
+                    .fixedSize(horizontal: false, vertical: true)   // the whole text, wrapped
+                    .background(Color(nsColor: .textBackgroundColor))
+            } else {
+                ScrollView { textBox }
+                    .background(Color(nsColor: .textBackgroundColor))
             }
-            .background(Color(nsColor: .textBackgroundColor))
             HStack {
                 if page == .privacy {
                     Link("Open the Web Page", destination: About.privacyURL)
@@ -141,7 +145,19 @@ struct AboutSheet: View {
             }
         }
         .padding(20)
-        .frame(width: 600, height: page == .gettingStarted || page == .privacy ? 420 : 560)
+        .frame(width: 600, height: short ? nil : 560)           // build 78: nil = as tall as the text
+    }
+
+    /// Build 78: a text short enough to show whole, without scrolling.
+    private var short: Bool { page == .gettingStarted || page == .privacy }
+
+    /// The text itself - selectable; the licenses in a fixed-width font, as they were written.
+    private var textBox: some View {
+        Text(text)
+            .font(page == .license || page == .licenses ? .system(size: 11, design: .monospaced) : .body)
+            .textSelection(.enabled)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(8)
     }
 
     private var title: String {
