@@ -1,6 +1,9 @@
 // RadioView.swift - the window (macOS port, steps 2b-2 / 2b-3): the Android tablet layout's two
 // panes (layout-sw600dp-w720dp/activity_main.xml) - left the radio, right the signal details,
-// always open, with a thin line between them.
+// always open, with a thin line between them. Build 70: the details are a panel that slides out
+// at the window's right edge (Apple's inspector) - shown or hidden with a click on the signal line
+// (as on Android's phone) or View > Show / Hide Signal Details (⌥⌘I); closed, the window is just
+// the radio.
 //
 // Done since: favorites, logos and album art, recording (⏺); the gain sweep (build 65) and the
 // debug text with the speed test (build 66) have windows of their own (SweepWindow.swift,
@@ -15,21 +18,27 @@ struct RadioWindow: View {
     let radio: Radio
     /// Build 65: for closing the Gain Sweep window (66: and Debug Info) along with this one (below).
     @Environment(\.dismissWindow) private var dismissWindow
+    /// Build 70: the signal details panel is out - remembered (Android: KEY_DETAILS_OPEN); out the
+    /// first time, as the details always were. The signal line and the View menu share it.
+    @AppStorage(Prefs.detailsOpen) private var detailsOpen = true
 
     var body: some View {
         // Build 56: limits as well as minimums - on a large screen a maximized (zoomed) window
         // would otherwise be mostly empty space. The window follows them (HiDefRadioApp:
         // .windowResizability(.contentSize)), so the green button zooms to at most this.
-        HStack(spacing: 0) {
-            // Build 69: at least 560 wide (was 470) - build 68's VFD row (the VFD ~266 pt, the four
-            // large buttons ~185, the gaps) needs ~550 with the padding; at 505 the VFD's digits
-            // wrapped onto two lines (Derek's screenshot, the window at its least width).
-            RadioPane(radio: radio)
-                .frame(minWidth: 560, maxWidth: 640, maxHeight: .infinity, alignment: .topLeading)
-            Divider()
-            DetailsPane(radio: radio)
-                .frame(minWidth: 420, maxWidth: 600, maxHeight: .infinity)
-        }
+        // Build 69: the radio at least 560 wide (was 470) - build 68's VFD row (the VFD ~266 pt, the
+        // four large buttons ~185, the gaps) needs ~550 with the padding; at 505 the VFD's digits
+        // wrapped onto two lines (Derek's screenshot, the window at its least width).
+        // Build 70 (Derek): the details slide out (.inspector, macOS 14's own trailing panel) - so
+        // the window can be the radio alone, 560 ... 640 wide; with the panel out it is wider by
+        // the panel's width, 420 ... 600 (the details' widths since 2b-3). macOS widens the window
+        // for the panel when the screen has room, else the panel takes it from the window.
+        RadioPane(radio: radio)
+            .frame(minWidth: 560, maxWidth: 640, maxHeight: .infinity, alignment: .topLeading)
+            .inspector(isPresented: $detailsOpen) {
+                DetailsPane(radio: radio)
+                    .inspectorColumnWidth(min: 420, ideal: 460, max: 600)
+            }
         // Build 68 (Derek's polish notes: plan around the smallest screen, and the largest window):
         // at least 640 pt of content (668 with the title bar) - the smallest Mac macOS 14 runs on
         // shows 1280 x 800 pt, ~700 under the menu bar and above the Dock, so the window fits there
@@ -39,8 +48,9 @@ struct RadioWindow: View {
         // empty band. (Was 560 ... 920.) The first launch opens at the least height
         // (HiDefRadioApp: .defaultSize).
         // Build 69: 990 wide at least (was 920) - the two panes' least widths, 560 + 420, and the
-        // line; still well inside the smallest Mac's 1280.
-        .frame(minWidth: 990, minHeight: 640, maxHeight: 820)
+        // line; still well inside the smallest Mac's 1280. Build 70: the widths come from the two
+        // parts above now (the panel in or out); only the heights are set here.
+        .frame(minHeight: 640, maxHeight: 820)
         .background(WindowReader { TypeToTune.window = $0 })   // build 68: type a digit to tune
         .onAppear { TypeToTune.install() }
         // Build 65: closing the radio window quits the app (AppDelegate: after the LAST window) -
@@ -64,6 +74,8 @@ struct RadioPane: View {
     @State private var renaming: RenameRequest?
     /// Build 68: the pointer is over the VFD (its glow - vfdButton).
     @State private var vfdHover = false
+    /// Build 70: the signal details panel is out (RadioWindow's; the signal line toggles it).
+    @AppStorage(Prefs.detailsOpen) private var detailsOpen = true
 
     // 2e-1: the Android app's colours (colors.xml): the ★ of a favorite, a tile's edge, and the
     // thick edge of the tile you're listening to.
@@ -457,13 +469,24 @@ struct RadioPane: View {
         }
     }
 
-    /// The ● and the signal line (SignalLine, MainActivity's updateSignal()).
+    /// The ● and the signal line (SignalLine, MainActivity's updateSignal()). Build 70: a click
+    /// shows or hides the signal details panel - Android's phone (MainActivity: "Tap the signal
+    /// line = open/close the details"); the pointing hand and the tooltip say so. (View > Show /
+    /// Hide Signal Details, ⌥⌘I, does the same - HiDefRadioApp.)
     private var signalBox: some View {
         let line = SignalLine.make(running: radio.isOn, s: radio.signal, weak: radio.weak)
-        return HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Text("●").foregroundStyle(RadioPane.color(line.tone))
-            Text(line.text).font(.callout.monospacedDigit())
+        return Button { withAnimation { detailsOpen.toggle() } } label: {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text("●").foregroundStyle(RadioPane.color(line.tone))
+                Text(line.text).font(.callout.monospacedDigit())
+            }
+            .contentShape(Rectangle())                          // the whole line takes the click
         }
+        .buttonStyle(.plain)
+        .onHover { inside in
+            if inside { NSCursor.pointingHand.push() } else { NSCursor.pop() }
+        }
+        .help(detailsOpen ? "Click to hide the signal details (⌥⌘I)" : "Click to show the signal details (⌥⌘I)")
     }
 
     /// Build 67: the "other station's HD" notice (OtherStationNotice) - the signal line's amber ⚠

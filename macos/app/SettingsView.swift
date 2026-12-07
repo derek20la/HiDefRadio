@@ -32,6 +32,7 @@ enum Prefs {
     static let recIqLimit = "recIqLimit"    // 2f: IQ stops after this many seconds; 0 = no limit
     static let programNames = "programNames"  // build 68: your program names, "95500000_1" -> "Deep Tracks"
     static let appearance = "appearance"    // build 68: "system" (default) / "light" / "dark" (Appearance)
+    static let detailsOpen = "detailsOpen"  // build 70: the signal details panel is out (Android's details_open)
     static let defaultSource = "usb"
     static let defaultGainTenths = 297      // 29.7 dB, one of the R820T / R828D steps
     static let defaultHdRadio = 2

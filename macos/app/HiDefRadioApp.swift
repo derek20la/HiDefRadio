@@ -37,6 +37,8 @@ struct RadioCommands: Commands {
     let radio: Radio
     /// Build 65: opens (or brings forward) the Gain Sweep window.
     @Environment(\.openWindow) private var openWindow
+    /// Build 70: the signal details panel is out (RadioWindow's - the same setting).
+    @AppStorage(Prefs.detailsOpen) private var detailsOpen = true
 
     var body: some Commands {
         CommandMenu("Radio") {
@@ -70,9 +72,19 @@ struct RadioCommands: Commands {
             // note 5): no "…", as Debug Info below - the two windows' items alike.
             Button("Gain Sweep") { openWindow(id: "sweep") }
             // Build 66: Android's "Show debug info" (DebugWindow.swift) - no "…": it only shows
-            // information. ⌥⌘I, the Mac's usual keys for an inspector-like window.
+            // information. Build 70: no shortcut any more - ⌥⌘I went to the signal details panel
+            // (below), the Mac's usual keys for an inspector; and Apple's guidelines keep shortcuts
+            // for commands used often, which a debug window isn't.
             Button("Debug Info") { openWindow(id: "debug") }
-                .keyboardShortcut("i", modifiers: [.command, .option])
+        }
+        // Build 70: the signal details panel (RadioView's .inspector) - in the View menu, where Mac
+        // apps put Show / Hide panels; ⌥⌘I as Finder's and Pages' "Show Inspector". A click on the
+        // signal line does the same.
+        CommandGroup(after: .sidebar) {
+            Button(detailsOpen ? "Hide Signal Details" : "Show Signal Details") {
+                withAnimation { detailsOpen.toggle() }
+            }
+            .keyboardShortcut("i", modifiers: [.command, .option])
         }
     }
 }

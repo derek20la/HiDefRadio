@@ -1,4 +1,5 @@
-// DebugWindow.swift - the Debug Info window (macOS port, build 66): Radio > Debug Info (⌥⌘I).
+// DebugWindow.swift - the Debug Info window (macOS port, build 66): Radio > Debug Info (⌥⌘I until
+// build 70, which gave those keys to the signal details panel).
 //
 // What the Android app shows behind "Show debug info" (MainActivity.showDebug /
 // RadioService.statusText, and the Speed test button of build 12), in a window of its own - like
