@@ -41,6 +41,7 @@ enum Prefs {
     static let pauseStop = "pauseStop"      // stop after paused for this many minutes, 5 (default); 0 = never
     static let mediaButtons = "mediaButtons"  // "all" (default) / "playpause" / "none" (Android 9j)
     static let band = "band"                // build 74: FmBand's rawValue - "americas" (default) / "world" / "japan" / "brazil"
+    static let welcomeShown = "welcomeShown"  // build 77: Getting Started was shown by itself once (Android's welcome card)
     static let defaultSource = "usb"
     static let defaultGainTenths = 297      // 29.7 dB, one of the R820T / R828D steps
     static let defaultHdRadio = 2
@@ -127,7 +128,17 @@ struct SettingsView: View {
             } header: {
                 Text("Source")
             } footer: {
-                Text("Takes effect at the next Start.").font(.caption).foregroundStyle(.secondary)
+                // Build 77 (gap 6): Android's help text (setting_source_help), the Mac's way - the
+                // network, not the phone's Wi-Fi; macOS 15's Local Network question instead of
+                // Android 17's "Nearby devices" (LocalNetwork.swift); no "a dongle plugged in comes
+                // first" (on the Mac the source is your choice here).
+                Text("rtl_tcp: the dongle sits on another computer or a Raspberry Pi running rtl_tcp, and " +
+                     "this Mac gets the samples over your network - the antenna can be anywhere. It needs a " +
+                     "steady 24 Mbit/s, so use 5 GHz Wi-Fi or Ethernet. This is the only thing the app uses " +
+                     "the network for. From macOS 15 on, macOS asks once whether HiDef Radio may connect to " +
+                     "devices on your local network - allow it (later: System Settings > Privacy & " +
+                     "Security > Local Network). Takes effect at the next Start.")
+                    .font(.caption).foregroundStyle(.secondary)
             }
 
             // Build 74: Android's "Band (region)" (FmBand.swift) - live: the FM de-emphasis at once,
@@ -147,7 +158,7 @@ struct SettingsView: View {
                     .foregroundStyle(.secondary)
             }
 
-            Section("Gain") {
+            Section {
                 Toggle("Automatic (a search at each tune, then the watchdog)", isOn: $gainAuto)
                     .onChange(of: gainAuto) { Radio.shared.gainChanged() }
                 if !gainAuto {
@@ -173,6 +184,14 @@ struct SettingsView: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
+            } header: {
+                Text("Gain")
+            } footer: {
+                // Build 77 (gap 6): Android's help text (setting_gain_help); the details' key added.
+                Text("Automatic measures the signal when you tune, keeps adjusting while you listen, and " +
+                     "remembers what worked for each station. With a manual gain, open the signal details " +
+                     "(⌥⌘I) and keep Peak below about −3 dBFS; higher MER is better.")
+                    .font(.caption).foregroundStyle(.secondary)
             }
             // Each pick or step is one live gain change (no slider dragging through many).
             .onChange(of: gainTenths) { Radio.shared.gainChanged() }
@@ -259,7 +278,7 @@ struct SettingsView: View {
                     .foregroundStyle(.secondary)
             }
 
-            Section("HD Radio") {
+            Section {
                 Picker("HD Radio", selection: $hdRadio) {
                     Text("Auto - the analog at once, the HD when it is good").tag(2)
                     Text("Digital only").tag(0)
@@ -275,6 +294,16 @@ struct SettingsView: View {
                 }
                 .disabled(hdRadio != 2)
                 .onChange(of: hdMismatch) { Radio.shared.soundSettingsChanged() }
+            } header: {
+                Text("HD Radio")
+            } footer: {
+                // Build 77 (gap 6): Android's help text (setting_hd_mode_help); "saves battery" said
+                // for a Mac, which may be on the mains.
+                Text("Auto plays the analog at once and blends to the HD audio when it is good, like a car " +
+                     "radio - and back before a dropout. On AM the sound runs about 3 seconds behind live in " +
+                     "Auto, so the blend has time to line up. Digital only is HD only (silence without HD). " +
+                     "Analog only switches the HD decoder off (less work for the Mac).")
+                    .font(.caption).foregroundStyle(.secondary)
             }
 
             // Build 73: Android's stereo and AM audio settings (its "Reception" section), with its

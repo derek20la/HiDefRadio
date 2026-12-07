@@ -26,7 +26,9 @@
 //                          its speed test (build 66);
 //   - ProgramNames.swift   names you give to HD programs (Android's ProgramNames.kt; build 68);
 //   - AboutView.swift      Settings > About's texts and their sheet - license, notices (build 73);
-//   - FmBand.swift         the band of your region: channels, typing, de-emphasis (Android's FmBand.kt; 74).
+//   - FmBand.swift         the band of your region: channels, typing, de-emphasis (Android's FmBand.kt; 74);
+//   - LocalNetwork.swift   rtl_tcp on the home network: its failure messages, the Local Network and
+//                          VPN hints (Android's LocalNetwork.kt and vpnHint; build 77).
 
 import AppKit
 import SwiftUI
@@ -90,6 +92,16 @@ struct RadioCommands: Commands {
                 withAnimation { detailsOpen.toggle() }
             }
             .keyboardShortcut("i", modifiers: [.command, .option])
+        }
+        // Build 77 (gap 3; Derek: "and a menu item to reopen later"): Help > Getting Started - the
+        // welcome shown once at the first launch (Radio.welcomeOpen), over the radio window (that
+        // window first: it may be behind another). In place of the system's "HiDef Radio Help",
+        // which only said that no help is available; the Help menu's search field stays.
+        CommandGroup(replacing: .help) {
+            Button("Getting Started") {
+                openWindow(id: "radio")
+                radio.welcomeOpen = true
+            }
         }
     }
 }

@@ -129,6 +129,10 @@ final class Radio {
     /// so far. Here, not in the view, because ⌘L (the Radio menu) and typing a digit into the
     /// window open it too ("" or the digit typed).
     var stationEntry: String?
+    /// Build 77 (gap 3): the Getting Started sheet over the radio window (RadioWindow) - shown by
+    /// itself once, at the first launch, as Android's welcome card; and from Help > Getting
+    /// Started (HiDefRadioApp). Here, as stationEntry, because the menu opens it too.
+    var welcomeOpen = false
     @ObservationIgnored private var favoriteLogosVersion = -1
     @ObservationIgnored private var noticeTask: Task<Void, Never>?
     /// 2e-1: RadioService's wanted program - the program a favorite asked for, played as soon as
@@ -236,7 +240,12 @@ final class Radio {
         engine.async { [seq, self] in
             let report = source.open()
             guard hidef_is_dongle_open() else {
-                Task { @MainActor in self.failed("No dongle open. \(report)") }
+                // Build 77 (gap 4): an rtl_tcp server that can't be reached says so plainly, with
+                // Android's hints - Local Network, a VPN (LocalNetwork.swift); it was "No dongle
+                // open. rtl_tcp: can't connect to ...". A USB dongle as before.
+                let text = source.tcp ? LocalNetwork.openFailure(report, host: source.host)
+                                      : "No dongle open. \(report)"
+                Task { @MainActor in self.failed(text) }
                 return
             }
             let err = hidef_mac_audio_open()
@@ -681,8 +690,10 @@ final class Radio {
             text = "Lost the RTL-SDR (unplugged, or it stopped answering) - the radio stopped."
         } else if ended {
             text = "Lost the connection to the rtl_tcp server at \(s.host):\(s.port) - the radio stopped."
+                 + LocalNetwork.vpnHint()                        // build 77: as Android's tcp_lost + vpnHint
         } else {
             text = "The rtl_tcp server at \(s.host):\(s.port) stopped sending - the radio stopped."
+                 + LocalNetwork.vpnHint()
         }
         log.error("Source lost (\(ended ? "stream ended" : "no samples for \(quietMs) ms", privacy: .public)): \(text, privacy: .public)")
         turnOff()

@@ -95,7 +95,20 @@ struct RadioWindow: View {
         // parts above now (the panel in or out); only the heights are set here.
         .frame(minHeight: 640, maxHeight: RadioWindow.maxHeight)
         .background(WindowReader { TypeToTune.window = $0 })   // build 68: type a digit to tune
-        .onAppear { TypeToTune.install() }
+        .onAppear {
+            TypeToTune.install()
+            // Build 77 (gap 3; Android: the welcome card at the first start, MainActivity): the
+            // Getting Started text (Settings > About's, AboutView) once, by itself, at the first
+            // launch - remembered (Prefs.welcomeShown), so never again by itself. Help > Getting
+            // Started, and Settings > About, show it whenever you like.
+            if !UserDefaults.standard.bool(forKey: Prefs.welcomeShown) {
+                UserDefaults.standard.set(true, forKey: Prefs.welcomeShown)
+                radio.welcomeOpen = true
+            }
+        }
+        .sheet(isPresented: Binding(get: { radio.welcomeOpen }, set: { radio.welcomeOpen = $0 })) {
+            AboutSheet(page: .gettingStarted)
+        }
         // Build 65: closing the radio window quits the app (AppDelegate: after the LAST window) -
         // so an open Gain Sweep window goes with it, or it would keep the app (and the radio) on.
         // Build 66: the Debug Info window too.
@@ -406,7 +419,7 @@ struct RadioPane: View {
     @ViewBuilder private var favoritesRow: some View {
         if radio.favorites.isEmpty {
             Text("No favorites yet. Click ☆ next to the station name to add one.")
-                .font(.callout)
+                .font(.body)                                    // build 77: 13 pt, as the other lines (was 12)
                 .foregroundStyle(.secondary)
         } else {
             let playing = currentFavorite
@@ -485,7 +498,7 @@ struct RadioPane: View {
                         }
                     }
                 }
-                .font(.callout)
+                .font(.body)                                    // build 77: 13 pt, as the other lines (was 12)
             }
             if !scrolls {
                 Spacer(minLength: 0)
@@ -571,7 +584,10 @@ struct RadioPane: View {
         return Button { withAnimation { detailsOpen.toggle() } } label: {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text("●").foregroundStyle(RadioPane.color(line.tone))
-                Text(line.text).font(.callout.monospacedDigit())
+                // Build 77 (Derek: the smaller lines all one size): 13 pt, as the program line,
+                // the artist, "⏸ Paused" and the red line - it was 12 (.callout). The digits
+                // stay fixed-width, so the numbers don't jiggle as they change.
+                Text(line.text).font(.body.monospacedDigit())
             }
             .contentShape(Rectangle())                          // the whole line takes the click
         }
@@ -593,7 +609,7 @@ struct RadioPane: View {
             Button(notice.button) { radio.listenToOtherStation() }
                 .controlSize(.small)
         }
-        .font(.callout)
+        .font(.body)                                            // build 77: 13 pt, as the lines above (was 12)
     }
 
     static func color(_ tone: SignalLine.Tone) -> Color {
@@ -605,40 +621,68 @@ struct RadioPane: View {
         }
     }
 
-    /// The HD station's name, or the analog's from RDS: its call letters, or its PS while that
-    /// isn't scrolling text.
-    /// Build 72: and with neither, the frequency - "99.1 FM", "1260 AM" - as Android
-    /// (updateNowPlaying: FmBand.bandText): while the radio is off, and until a name arrives. It was
-    /// empty, and ★ stood alone under the logo (Derek's screenshots).
+    // Build 77 (gap 2 of the Android ↔ Mac comparison): the station, program and song lines
+    // follow MainActivity.updateNowPlaying (M12 step 2) rule for rule. What RDS says is shown
+    // when there is no HD here at all (an analog-only station, or the HD hasn't come yet) - or
+    // when the analog you hear is ANOTHER station's than the HD on this frequency (the HD's name,
+    // program and song aren't this one's): rdsMode. Otherwise the HD's - also while Auto plays an
+    // HD station's own analog (before the blend, in a dropout). Until build 76 the Mac decided by
+    // "the analog plays" alone, so it (a) named the HD's station on another station's analog,
+    // (b) showed no slogan while there was no song, (c) had no song from a scrolling PS (build
+    // 37), (d) showed RDS text instead of the HD program and song while Auto played the analog.
+
+    /// The analog heard is another station's than the HD here (Signal.otherHd: RDS's PI against
+    /// the HD's call sign, confirmed by the audio). (Radio.updatePictures uses the same rule.)
+    private var otherAnalog: Bool {
+        radio.isOn && radio.signal.otherHd && radio.signal.analog
+    }
+
+    /// RDS's lines count: no HD station here (yet), or another station's analog.
+    private var rdsMode: Bool {
+        let s = radio.signal
+        return radio.isOn && ((s.station.isEmpty && radio.programs.isEmpty) || otherAnalog)
+    }
+
+    /// The HD program playing - nil in rdsMode, and until the programs are known.
+    private var shownProgram: ProgramInfo? {
+        rdsMode ? nil : radio.programs.first { $0.number == radio.program }
+    }
+
+    /// The station: the HD's call sign; else the name RDS gives (Signal.rdsName: its call letters,
+    /// or a PS that has stood still a while and never scrolls); else the frequency - "99.1 FM",
+    /// "1260 AM" (build 72: while off, and until a name comes). On another station's analog: that
+    /// station's RDS name, else its call letters as the HD side found them (hdSameCall), never the
+    /// HD's. (Build 77: the PS now waits until it has stood still, as Android's - it was shown
+    /// at once, unless seen scrolling.)
     private var stationName: String {
         let s = radio.signal
-        if !s.station.isEmpty { return s.station }
-        if !s.rdsCall.isEmpty { return s.rdsCall }
-        if s.rdsPsChanges < Signal.PS_SCROLLING_CHANGES && !s.rdsPs.isEmpty { return s.rdsPs }
-        return Details.bandText(radio.freqHz)
+        let names = otherAnalog ? [s.rdsName, s.hdSameCall] : [s.station, s.rdsName]
+        return names.first { !$0.isEmpty } ?? Details.bandText(radio.freqHz)
     }
 
-    /// "HD1 · Top 40" while the HD plays; "FM · Religious talk" from RDS while the analog plays.
-    /// Build 68 (MainActivity, 9b step 3b): the program's name as on the HD button - yours first,
-    /// else the station's, else its type (Radio.programLabel); it was always the type.
+    /// "HD1 · Top 40" - the program's name as on the HD button: yours first, else the station's,
+    /// else its type (Radio.programLabel; build 68, MainActivity 9b step 3b). An RDS station:
+    /// "FM · Religious talk", its program type (rdsTypeLine - RDS is on FM only), if it sends one.
     private var programLine: String {
-        let s = radio.signal
-        if !s.analog, s.synced, let p = radio.programs.first(where: { $0.number == radio.program }) {
-            let label = radio.programLabel(p)
-            return "HD\(p.number + 1)" + (label.isEmpty ? "" : " · \(label)")
+        if rdsMode {
+            let type = Details.ptyName(radio.signal.rdsPty, rbds: radio.rbds)
+            return type.isEmpty ? "" : "FM · \(type)"
         }
-        let type = Details.ptyName(s.rdsPty, rbds: radio.rbds)
-        return s.analog && !type.isEmpty ? (s.am ? "AM" : "FM") + " · \(type)" : ""
+        guard let p = shownProgram else { return "" }
+        let label = radio.programLabel(p)
+        return "HD\(p.number + 1)" + (label.isEmpty ? "" : " · \(label)")
     }
 
-    /// The song: the HD program's, or the analog's from RDS (its title / artist, else its text).
+    /// The song: the HD program's title over its artist. No song (yet) -> the station's slogan,
+    /// unless it is just the call sign again. An RDS station: what it says over RDS (rdsLine1 /
+    /// rdsLine2: its tagged song, else a song scrolled through its PS, else its RadioText) - never
+    /// the other station's HD slogan. (Android shows the radio-off message here; the Mac has its
+    /// red line for that.)
     private var song: (title: String, artist: String) {
         let s = radio.signal
-        if !s.analog, let p = radio.programs.first(where: { $0.number == radio.program }) {
-            return (p.title, p.artist)
-        }
-        if !s.rdsTitle.isEmpty { return (s.rdsTitle, s.rdsArtist) }
-        return (s.rdsRt, "")
+        if let p = shownProgram, !p.title.isEmpty || !p.artist.isEmpty { return (p.title, p.artist) }
+        if rdsMode { return (s.rdsLine1, s.rdsLine2) }
+        return (s.slogan != s.station ? s.slogan : "", "")
     }
 
     /// What opening the source reported, and the audio gaps (the command-line radio's "gaps").

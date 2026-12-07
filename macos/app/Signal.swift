@@ -137,6 +137,22 @@ struct Signal: Sendable {
     var rdsTitle: String { trimmed("rdsTitle") }
     var rdsArtist: String { trimmed("rdsArtist") }
     var rdsPty: Int { int("rdsPty", -1) }
+    /// Build 77 (Signal.kt's rdsLine1 / rdsLine2 - M12, build 37): "what's on" from RDS, for the
+    /// window's song lines on an RDS station. The tagged song (RT+) first: its title over its
+    /// artist. Else a station that scrolls its song through the PS (91X, Z90, Magic 92.5, Alt
+    /// 98.7) gets the whole scrolled message, put back together (rdsPsText, psstitch.hpp), steady
+    /// once it has gone round once - and under it whatever its RadioText says that isn't already
+    /// in it (91X's app ad; rdsRtOther). Else the RadioText alone.
+    var rdsLine1: String {
+        if !rdsTitle.isEmpty { return rdsTitle }
+        if !rdsPsText.isEmpty { return rdsPsText }
+        return rdsRt
+    }
+    var rdsLine2: String {
+        if !rdsTitle.isEmpty { return rdsArtist }
+        if !rdsPsText.isEmpty { return rdsRtOther }
+        return ""
+    }
     var hdSame: Int { int("hdSame", 0) }              // HD_SAME_... (below)
     var hdSameCall: String { trimmed("hdSameCall") }
     var hdOtherName: String { trimmed("hdOtherName") }

@@ -40,6 +40,12 @@
          app alone, at launch. -->
     <key>ATSApplicationFontsPath</key>
     <string>fonts</string>
+    <!-- Build 77 (gap 4): macOS 15 and later ask before an app connects to a device on the home
+         network - an rtl_tcp server on a Raspberry Pi or another computer; this is the reason the
+         question shows (Android's local_network_why). A server on this Mac (127.0.0.1) isn't asked
+         about. LocalNetwork.swift has the messages when it isn't allowed. -->
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>HiDef Radio uses your local network for one thing only: the rtl_tcp server you set in Settings > Source, which sends it the radio's samples.</string>
     <key>NSPrincipalClass</key>
     <string>NSApplication</string>
 </dict>
