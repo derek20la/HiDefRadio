@@ -30,10 +30,32 @@ enum Prefs {
     static let recWhat = "recWhat"          // 2f: what ⏺ records - "audio" (default) / "iq" / "both"
     static let recFolder = "recFolder"      // 2f: the recordings folder's path ("" = ~/Music/HiDef Radio)
     static let recIqLimit = "recIqLimit"    // 2f: IQ stops after this many seconds; 0 = no limit
+    static let programNames = "programNames"  // build 68: your program names, "95500000_1" -> "Deep Tracks"
+    static let appearance = "appearance"    // build 68: "system" (default) / "light" / "dark" (Appearance)
     static let defaultSource = "usb"
     static let defaultGainTenths = 297      // 29.7 dB, one of the R820T / R828D steps
     static let defaultHdRadio = 2
     static let defaultRecIqLimit = 60       // 2f: Android's default
+}
+
+/// Build 68 (Derek's polish note 4): Settings > Appearance - System (the default: the Mac's own
+/// setting, System Settings > Appearance, followed live), Light or Dark, for every window of the
+/// app at once (NSApp.appearance; nil = the system's). Android's Settings > Display > Theme has
+/// "Dark gray" and "True black" too - a phone's OLED choice, with no Mac counterpart. The VFD's
+/// and the favorites' colours stay the same in all three, as on Android.
+@MainActor
+enum Appearance {
+    static func current() -> String {
+        UserDefaults.standard.string(forKey: Prefs.appearance) ?? "system"
+    }
+
+    static func apply(_ value: String) {
+        switch value {
+        case "light": NSApp.appearance = NSAppearance(named: .aqua)
+        case "dark": NSApp.appearance = NSAppearance(named: .darkAqua)
+        default: NSApp.appearance = nil
+        }
+    }
 }
 
 struct SettingsView: View {
@@ -43,6 +65,7 @@ struct SettingsView: View {
     @AppStorage(Prefs.gainAuto) private var gainAuto = true
     @AppStorage(Prefs.gainTenths) private var gainTenths = Prefs.defaultGainTenths
     @AppStorage(Prefs.hdRadio) private var hdRadio = Prefs.defaultHdRadio
+    @AppStorage(Prefs.appearance) private var appearance = "system"     // build 68
     @AppStorage(Prefs.recWhat) private var recWhat = Recorder.What.audio.rawValue      // 2f
     @AppStorage(Prefs.recFolder) private var recFolder = ""                           // 2f
     @AppStorage(Prefs.recIqLimit) private var recIqLimit = Prefs.defaultRecIqLimit     // 2f
@@ -250,6 +273,24 @@ struct SettingsView: View {
                      "recording stops by itself after the limit above. IQ is saved untouched as .cu8 (8-bit " +
                      "I/Q, 1,488,375 samples a second), which nrsc5 plays back with -r and most SDR programs " +
                      "can open.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            // Build 68: Android's Settings > Display > Theme, the Mac's way (Appearance).
+            Section {
+                Picker("Appearance", selection: $appearance) {
+                    Text("System").tag("system")
+                    Text("Light").tag("light")
+                    Text("Dark").tag("dark")
+                }
+                .pickerStyle(.segmented)
+                .onChange(of: appearance) { Appearance.apply(appearance) }
+            } header: {
+                Text("Appearance")
+            } footer: {
+                Text("System follows the Mac's own setting (System Settings > Appearance). The frequency " +
+                     "display and the favorites keep their colours in all three.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }

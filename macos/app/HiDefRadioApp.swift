@@ -23,7 +23,8 @@
 //   - SweepWindow.swift    the gain sweep's window, Radio > Gain Sweep… (T3-pre, build 65; the
 //                          sweep itself runs in Radio.swift, the plan in core/src/sweep.hpp);
 //   - DebugWindow.swift    the Debug Info window, Radio > Debug Info: Android's debug text and
-//                          its speed test (build 66).
+//                          its speed test (build 66);
+//   - ProgramNames.swift   names you give to HD programs (Android's ProgramNames.kt; build 68).
 
 import AppKit
 import SwiftUI
@@ -49,6 +50,13 @@ struct RadioCommands: Commands {
             Button("Next Favorite") { radio.skipFavorite(forward: true) }
                 .keyboardShortcut(.rightArrow, modifiers: .command)
                 .disabled(!radio.isOn)
+            // Build 68: the VFD's "type a station" popup (RadioView.vfdButton) - from the keyboard,
+            // and so it can be found in a menu. The radio window first (it may be behind another).
+            Button("Tune to Station…") {
+                openWindow(id: "radio")
+                radio.stationEntry = ""
+            }
+            .keyboardShortcut("l", modifiers: .command)
             Divider()
             // 2f: ⏺ (the window's button) - ⌘R; greyed while off (no recording on a radio that is off).
             // Build 65: Start greyed during a gain sweep too (Radio.toggleRecording says why);
@@ -58,8 +66,9 @@ struct RadioCommands: Commands {
                 .disabled(!radio.isOn || (radio.sweeping && !radio.recorder.recording))
             Divider()
             // T3-pre (build 65): the gain sweep's own window (SweepWindow.swift) - always there;
-            // the window says when it can't run (the radio off, tuning). "…": it opens a window.
-            Button("Gain Sweep…") { openWindow(id: "sweep") }
+            // the window says when it can't run (the radio off, tuning). Build 68 (Derek's polish
+            // note 5): no "…", as Debug Info below - the two windows' items alike.
+            Button("Gain Sweep") { openWindow(id: "sweep") }
             // Build 66: Android's "Show debug info" (DebugWindow.swift) - no "…": it only shows
             // information. ⌥⌘I, the Mac's usual keys for an inspector-like window.
             Button("Debug Info") { openWindow(id: "debug") }
@@ -81,6 +90,10 @@ struct HiDefRadioApp: App {
         // Build 56: the window keeps to the content's minimum AND maximum (RadioWindow's frames),
         // so on a large screen it can't grow into mostly empty space (it was .contentMinSize).
         .windowResizability(.contentSize)
+        // Build 68: the first launch opens at the size the layout is measured at - the least
+        // height, which fits the smallest Mac macOS 14 runs on (RadioWindow). After that, macOS
+        // reopens it at the size it was left at.
+        .defaultSize(width: 1040, height: 640)
         .commands { RadioCommands(radio: Radio.shared) }       // 2e-2: the Radio menu
 
         // T3-pre (build 65): the gain sweep in a window of its own (Radio > Gain Sweep…), so the
@@ -111,6 +124,11 @@ struct HiDefRadioApp: App {
 /// rule as the command-line radio's Ctrl-C. Closing the window quits too: one window, one radio.
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    /// Build 68: Settings > Appearance (System / Light / Dark), before the first window shows.
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        Appearance.apply(Appearance.current())
+    }
+
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         true
     }

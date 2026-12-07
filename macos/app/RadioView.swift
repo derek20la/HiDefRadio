@@ -27,7 +27,17 @@ struct RadioWindow: View {
             DetailsPane(radio: radio)
                 .frame(minWidth: 420, maxWidth: 600, maxHeight: .infinity)
         }
-        .frame(minWidth: 920, minHeight: 560, maxHeight: 920)
+        // Build 68 (Derek's polish notes: plan around the smallest screen, and the largest window):
+        // at least 640 pt of content (668 with the title bar) - the smallest Mac macOS 14 runs on
+        // shows 1280 x 800 pt, ~700 under the menu bar and above the Dock, so the window fits there
+        // whole, and its proportions are measured at that size (the album art ~2.5 x a favorite
+        // tile). At most 820: there everything has its full size (the art its 320 - HD pictures
+        // are small, ~200-300 px, larger would only blur), and a taller window would only add an
+        // empty band. (Was 560 ... 920.) The first launch opens at the least height
+        // (HiDefRadioApp: .defaultSize).
+        .frame(minWidth: 920, minHeight: 640, maxHeight: 820)
+        .background(WindowReader { TypeToTune.window = $0 })   // build 68: type a digit to tune
+        .onAppear { TypeToTune.install() }
         // Build 65: closing the radio window quits the app (AppDelegate: after the LAST window) -
         // so an open Gain Sweep window goes with it, or it would keep the app (and the radio) on.
         // Build 66: the Debug Info window too.
@@ -45,10 +55,10 @@ struct RadioWindow: View {
 /// the song, the signal line.
 struct RadioPane: View {
     let radio: Radio
-    /// What is typed into the station field.
-    @State private var typed = ""
-    /// 2e-1: the favorite being renamed (the rename sheet shows while this is set).
+    /// 2e-1: the favorite - build 68: or the program - being renamed (the sheet shows while set).
     @State private var renaming: RenameRequest?
+    /// Build 68: the pointer is over the VFD (its glow - vfdButton).
+    @State private var vfdHover = false
 
     // 2e-1: the Android app's colours (colors.xml): the ★ of a favorite, a tile's edge, and the
     // thick edge of the tile you're listening to.
@@ -57,10 +67,14 @@ struct RadioPane: View {
     fileprivate static let tileEdge = Color(white: 0x80 / 255.0).opacity(0x55 / 255.0)                     // #55808080
     fileprivate static let tileCurrent = Color(red: 0x4D / 255.0, green: 0xF5 / 255.0, blue: 0xD2 / 255.0) // #4DF5D2
 
+    // Build 68 (Derek's polish notes): the pane is measured at the smallest window - 640 pt of
+    // content, what the smallest Mac macOS 14 runs on (1280 x 800 pt) leaves room for - where the
+    // album art should still be about 2.5 times a favorite tile's height. So the station field row
+    // is gone (the VFD opens it - vfdButton), the tiles are smaller (FavoriteTile), and the gaps
+    // and the padding went from 14 / 20 to 10 / 16.
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 10) {
             header
-            stationField
             programRow
             // Build 56: everything below the HD buttons, as the tablet's ScrollView. While it all
             // fits, the picture takes the room that is left (build 54); when not even the rest
@@ -77,24 +91,33 @@ struct RadioPane: View {
                 .foregroundStyle(.tertiary)
                 .lineLimit(1)
         }
-        .padding(20)
-        .sheet(item: $renaming) { request in                    // 2e-1: Rename…
-            RenameFavoriteSheet(request: request) { name in
-                if let name { radio.renameFavorite(at: request.index, to: name) }
+        .padding(16)
+        .sheet(item: $renaming) { request in                    // 2e-1 / 68: Rename…
+            RenameSheet(request: request) { name in
+                if let name {
+                    switch request.target {
+                    case .favorite(let index): radio.renameFavorite(at: index, to: name)
+                    case .program(let hz, let number): radio.renameProgram(freqHz: hz, number: number, to: name)
+                    }
+                }
                 renaming = nil
             }
         }
     }
 
-    /// ❮ [VFD] ❯ ... Start / Stop - the tablet's header.
+    /// ❮ [VFD] ❯ ... Start / Stop - the tablet's header. Build 68 (Derek's polish notes 2 and 3):
+    /// ❮ VFD ❯ centred in the room before ⏸ and Stop (two equal Spacers - centred in the whole pane
+    /// it would run into ⏸ Stop at the pane's least width), and the buttons in Apple's large size,
+    /// so they stand up next to the VFD's ~90 pt panel.
     private var header: some View {
         HStack(spacing: 14) {
+            Spacer(minLength: 0)
             Button { radio.step(-1) } label: { Image(systemName: "chevron.left") }
                 .help("One channel down")
-            vfd
+            vfdButton
             Button { radio.step(+1) } label: { Image(systemName: "chevron.right") }
                 .help("One channel up")
-            Spacer()
+            Spacer(minLength: 0)
             // 2e-3: ⏸ / ▶ (Android 9h: in the VFD row) - ⏸ while the sound plays, ▶ while paused
             // or off (▶ then starts the radio). Pause keeps the station running; Stop lets go.
             let playing = radio.isOn && !radio.paused
@@ -107,6 +130,32 @@ struct RadioPane: View {
             }
             .keyboardShortcut(.space, modifiers: [])
         }
+        .controlSize(.large)
+    }
+
+    /// Build 68: the VFD is how you type a station - Android's "tap the frequency display to type
+    /// in a station" (the field row under it is gone: ~40 pt more for the album art at the smallest
+    /// window). What says "click me", without touching the VFD's own look: while the pointer is
+    /// over it the pointing hand and a faint glow in the VFD's own colour round the panel; the
+    /// tooltip; Radio > Tune to Station… (⌘L); and typing a digit into the window opens it too, with
+    /// that digit (TypeToTune). The popup: StationEntry.
+    private var vfdButton: some View {
+        Button { radio.stationEntry = "" } label: { vfd }
+            .buttonStyle(.plain)
+            .overlay(RoundedRectangle(cornerRadius: 10)
+                .strokeBorder(RadioPane.vfdOn.opacity(vfdHover ? 0.6 : 0), lineWidth: 1.5))
+            .animation(.easeOut(duration: 0.15), value: vfdHover)
+            .onHover { inside in
+                vfdHover = inside
+                if inside { NSCursor.pointingHand.push() } else { NSCursor.pop() }
+            }
+            .help("Click to type a station (⌘L)")
+            .accessibilityLabel("\(Radio.frequencyText(radio.displayFreqHz)). Click to type a station.")
+            .popover(isPresented: Binding(get: { radio.stationEntry != nil },
+                                          set: { if !$0 { radio.stationEntry = nil } }),
+                     arrowEdge: .bottom) {
+                StationEntry(radio: radio)
+            }
     }
 
     // The VFD's colours (vfd_on / vfd_ghost): lit segments, and unlit ones just visible behind
@@ -163,41 +212,55 @@ struct RadioPane: View {
     /// Contents/Resources/fonts/ and registered through Info.plist's ATSApplicationFontsPath.
     private static let vfdFont = "DSEG7Classic-Bold"
 
-    /// Type a station: 95.5 (MHz) or 1260 (kHz), then Return. (The Mac's own: no touch dial.)
-    private var stationField: some View {
-        HStack {
-            TextField("Station: 95.5 or 1260", text: $typed)
-                .frame(width: 180)
-                .onSubmit(tuneTyped)
-            Button("Tune", action: tuneTyped)
-        }
-    }
-
-    private func tuneTyped() {
-        guard let hz = Radio.parseFrequency(typed) else { NSSound.beep(); return }
-        typed = ""
-        radio.tune(hz)
-    }
-
     /// One button per program on the air: HD1, HD2 ... (the playing one highlighted), and ⚙.
     /// 2f: ⏺ and its timer before ⚙, as on the tablet (rec_time, record_button, settings_button).
+    /// Build 68 (Android's updateProgramButtons): each button has the program's name under "HD2"
+    /// (Radio.programLabel - yours, else the station's), and if any has one, all are two lines
+    /// tall so the row lines up; right-click = Rename… (Android: a long press). When the names
+    /// don't fit the pane's width (many programs, a narrow window), the plain "HD1 HD2 ..." row.
+    /// ⏺ and ⚙ (Derek's polish note 1): both ordinary buttons of one size, their symbols large.
     private var programRow: some View {
-        HStack(spacing: 8) {
-            ForEach(radio.programs) { p in
-                if p.number == radio.program {
-                    Button("HD\(p.number + 1)") { radio.setProgram(p.number) }
-                        .buttonStyle(.borderedProminent)
-                } else {
-                    Button("HD\(p.number + 1)") { radio.setProgram(p.number) }
-                        .buttonStyle(.bordered)
-                }
+        let labels = radio.programs.map { radio.programLabel($0) }
+        return HStack(spacing: 8) {
+            ViewThatFits(in: .horizontal) {
+                programButtons(labels, named: labels.contains { !$0.isEmpty })
+                programButtons(labels, named: false)
             }
-            Spacer()
+            Spacer(minLength: 0)
             recordButton
-            SettingsLink { Image(systemName: "gearshape") }
+            SettingsLink { Image(systemName: "gearshape").imageScale(.large) }
                 .help("Settings")
         }
         .frame(minHeight: 24)
+    }
+
+    /// The HD buttons - named = "HD2" with the name under it (a long one ends in "…").
+    private func programButtons(_ labels: [String], named: Bool) -> some View {
+        HStack(spacing: 6) {
+            ForEach(Array(radio.programs.enumerated()), id: \.element.id) { i, p in
+                Button { radio.setProgram(p.number) } label: {
+                    VStack(spacing: 0) {
+                        Text("HD\(p.number + 1)")
+                            .font(.callout.weight(.semibold))
+                        if named {
+                            Text(labels[i].isEmpty ? " " : labels[i])
+                                .font(.caption)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                        }
+                    }
+                    .frame(maxWidth: 110)
+                    .fixedSize(horizontal: !named, vertical: false)
+                }
+                .buttonStyle(ProgramButtonStyle(selected: p.number == radio.program))
+                .help(labels[i].isEmpty ? "HD\(p.number + 1)" : "HD\(p.number + 1) · \(labels[i])")
+                .contextMenu {
+                    Button("Rename…") {
+                        renaming = .program(radio.freqHz, p, current: labels[i])
+                    }
+                }
+            }
+        }
     }
 
     /// 2f: ⏺ - only while the radio is on (Derek, Android: no record button on a radio that is
@@ -216,11 +279,13 @@ struct RadioPane: View {
                         .foregroundStyle(.red)
                 }
             }
+            // Build 68 (polish note 1: "a tad bigger"): an ordinary button like ⚙ beside it, the
+            // symbol large - it was a bare symbol at text size, a dot next to ⚙'s button.
             Button { radio.toggleRecording() } label: {
                 Image(systemName: recorder.recording ? "stop.fill" : "record.circle.fill")
+                    .imageScale(.large)
                     .foregroundStyle(.red)
             }
-            .buttonStyle(.plain)
             .help(recorder.recording ? "Stop recording" : "Record")
         }
     }
@@ -280,7 +345,7 @@ struct RadioPane: View {
     @ViewBuilder private func favoriteMenu(_ index: Int, _ f: Favorite) -> some View {
         Text("\(f.freqText) · \(f.title)")
         Divider()
-        Button("Rename…") { renaming = RenameRequest(index: index, favorite: f) }
+        Button("Rename…") { renaming = .favorite(index, f) }
         Button("Delete") { radio.removeFavorite(at: index) }
         if radio.favorites.count > 1 {
             Divider()
@@ -291,7 +356,7 @@ struct RadioPane: View {
     /// Build 56: the part below the HD buttons - favorites, picture, station and song, the signal
     /// line, an error, the notice. scrolls = inside the ScrollView (the body's fallback).
     @ViewBuilder private func below(scrolls: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 10) {             // build 68: was 14
             favoritesRow
             picture(scrolls: scrolls)
             nowPlaying
@@ -426,10 +491,13 @@ struct RadioPane: View {
     }
 
     /// "HD1 · Top 40" while the HD plays; "FM · Religious talk" from RDS while the analog plays.
+    /// Build 68 (MainActivity, 9b step 3b): the program's name as on the HD button - yours first,
+    /// else the station's, else its type (Radio.programLabel); it was always the type.
     private var programLine: String {
         let s = radio.signal
         if !s.analog, s.synced, let p = radio.programs.first(where: { $0.number == radio.program }) {
-            return "HD\(p.number + 1)" + (p.type.isEmpty ? "" : " · \(p.type)")
+            let label = radio.programLabel(p)
+            return "HD\(p.number + 1)" + (label.isEmpty ? "" : " · \(label)")
         }
         let type = Details.ptyName(s.rdsPty, rbds: radio.rbds)
         return s.analog && !type.isEmpty ? (s.am ? "AM" : "FM") + " · \(type)" : ""
@@ -452,6 +520,120 @@ struct RadioPane: View {
     }
 }
 
+// ================================ the VFD row's parts (build 68) ================================
+
+/// An HD button: the accent colour filled for the program playing, a faint fill for the others -
+/// the look of Apple's bordered / prominent buttons, drawn here because those are one line tall
+/// on the Mac, and a named button has two ("HD2" over "Magic").
+struct ProgramButtonStyle: ButtonStyle {
+    let selected: Bool
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .padding(.horizontal, 10)
+            .padding(.vertical, 4)
+            .foregroundStyle(selected ? Color.white : Color.primary)
+            .background(RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(selected ? Color.accentColor : Color.primary.opacity(0.08)))
+            .opacity(configuration.isPressed ? 0.7 : 1)
+            .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+    }
+}
+
+/// The VFD's popup (build 68; it replaces the station field row): type a station - 95.5 (MHz) or
+/// 1260 (kHz) - and Return or Tune; one that isn't a station beeps and stays (as the field did).
+/// Esc or a click elsewhere closes it. What is typed lives in Radio.stationEntry, so the digit
+/// that opened it (TypeToTune) is already there - with the cursor after it, not selected (or the
+/// next digit would replace it).
+struct StationEntry: View {
+    let radio: Radio
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        HStack(spacing: 8) {
+            TextField("95.5 or 1260", text: Binding(get: { radio.stationEntry ?? "" },
+                                                    set: { radio.stationEntry = $0 }))
+                .frame(width: 140)
+                .focused($focused)
+                .onSubmit(tune)                     // Return (not also a default button: it would tune twice)
+            Button("Tune", action: tune)
+        }
+        .padding(12)
+        .onAppear {
+            focused = true
+            // Focusing selects the whole text; put the cursor at its end instead (a moment later,
+            // once the field editor has it).
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+                if let editor = NSApp.keyWindow?.firstResponder as? NSTextView {
+                    editor.setSelectedRange(NSRange(location: editor.string.utf16.count, length: 0))
+                }
+            }
+        }
+    }
+
+    private func tune() {
+        guard let hz = Radio.parseFrequency(radio.stationEntry ?? "") else { NSSound.beep(); return }
+        radio.stationEntry = nil
+        radio.tune(hz)
+    }
+}
+
+/// Build 68: typing a digit or "." into the radio window opens the VFD's popup with it, so you can
+/// just type "95.5" and Return - as Finder lets you type a name to get to a file. Only the radio
+/// window (not Settings or the other windows), only when no text field there has the typing, no
+/// sheet is open, and without ⌘ / ⌃ / ⌥ (those are the menus' keys). One AppKit key watcher for
+/// the app (NSEvent's local monitor): SwiftUI's own key handling needs the keyboard focus, which
+/// nothing in the radio window keeps.
+@MainActor
+enum TypeToTune {
+    /// The radio window (WindowReader, RadioWindow) - the only one this watches.
+    static weak var window: NSWindow?
+    private static var monitor: Any?
+
+    static func install() {
+        guard monitor == nil else { return }
+        monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            // What's needed of the event, taken here (it isn't Sendable), then decided on the main
+            // thread, where AppKit calls this anyway.
+            let typed = event.charactersIgnoringModifiers ?? ""
+            let plain = event.modifierFlags.intersection([.command, .control, .option]).isEmpty
+            let from = event.window.map { ObjectIdentifier($0) }
+            let taken = MainActor.assumeIsolated { TypeToTune.opens(typed, plain: plain, from: from) }
+            return taken ? nil : event                          // nil = the key is used up here
+        }
+    }
+
+    private static func opens(_ typed: String, plain: Bool, from: ObjectIdentifier?) -> Bool {
+        guard plain, typed.count == 1, "0123456789.".contains(typed),
+              let w = window, from == ObjectIdentifier(w),
+              w.attachedSheet == nil, !(w.firstResponder is NSText),
+              Radio.shared.stationEntry == nil else { return false }
+        Radio.shared.stationEntry = typed
+        return true
+    }
+}
+
+/// Hands over the window a view is in (for TypeToTune) once it is in one.
+struct WindowReader: NSViewRepresentable {
+    let found: @MainActor (NSWindow?) -> Void
+
+    func makeNSView(context: Context) -> ReaderView {
+        let view = ReaderView()
+        view.found = found
+        return view
+    }
+
+    func updateNSView(_ view: ReaderView, context: Context) {}
+
+    final class ReaderView: NSView {
+        var found: (@MainActor (NSWindow?) -> Void)?
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            found?(window)
+        }
+    }
+}
+
 // ======================================= favorites (2e-1) =======================================
 
 /// One favorite's tile - the Android app's res/layout/item_preset.xml, at its sizes:
@@ -462,6 +644,8 @@ struct RadioPane: View {
 ///   └────────┘
 /// 96 wide, 6 inside, the picture 52 tall, rounded 10; the tile you're listening to gets the
 /// thick (2) coloured edge, the others a thin grey one.
+/// Build 68 (Derek: the album art looked small next to the favorites in the smallest window):
+/// ~20 % smaller than Android's - 80 wide, the picture 40 tall, the letters a point smaller.
 struct FavoriteTile: View {
     let favorite: Favorite
     let logo: NSImage?
@@ -477,26 +661,26 @@ struct FavoriteTile: View {
                         .scaledToFit()
                 } else {
                     Text(favorite.initials)                    // M12 step 2: "FM" for analog
-                        .font(.system(size: 18, weight: .bold))
+                        .font(.system(size: 15, weight: .bold))
                         .lineLimit(1)
                         .minimumScaleFactor(0.6)                // (Android clips a long one)
                         .opacity(0.5)
                 }
             }
             .frame(maxWidth: .infinity)
-            .frame(height: 52)
+            .frame(height: 40)
             Text(favorite.title)
-                .font(.system(size: 13, weight: .bold))
+                .font(.system(size: 12, weight: .bold))
                 .lineLimit(1)
                 .truncationMode(.tail)
-                .padding(.top, 4)
+                .padding(.top, 3)
             Text(favorite.freqText)
-                .font(.system(size: 12))
+                .font(.system(size: 11))
                 .lineLimit(1)
                 .opacity(0.7)
         }
         .padding(6)
-        .frame(width: 96)
+        .frame(width: 80)
         .background(RoundedRectangle(cornerRadius: 10).fill(Color.primary.opacity(0.04)))
         .overlay(RoundedRectangle(cornerRadius: 10)
             .strokeBorder(playing ? RadioPane.tileCurrent : RadioPane.tileEdge, lineWidth: playing ? 2 : 1))
@@ -504,42 +688,64 @@ struct FavoriteTile: View {
     }
 }
 
-/// Which favorite the rename sheet is for: its place in the list, and the favorite itself.
+/// What the rename sheet is for - a favorite (2e-1), or since build 68 a program (Android's long
+/// press on an HD button) - with the sheet's texts.
 struct RenameRequest: Identifiable {
-    let index: Int
-    let favorite: Favorite
-    var id: String { favorite.key }
+    enum Target {
+        case favorite(index: Int)                     // its place in the list
+        case program(freqHz: Int, number: Int)        // the station it was opened for, 0 = HD1
+    }
+    let target: Target
+    let id: String
+    let title: String           // "Rename 101.1 HD2"
+    let message: String         // what the name is for
+    let current: String         // the name now - in the field, to type over
+    let placeholder: String     // shown while the field is empty (the station's own name)
+
+    /// MainActivity.showPresetRenameDialog.
+    static func favorite(_ index: Int, _ f: Favorite) -> RenameRequest {
+        RenameRequest(target: .favorite(index: index), id: "favorite-" + f.key, title: "Rename \(f.freqText)",
+                      message: "Your name for this favorite. Leave it empty to use the station's name.",
+                      current: f.title, placeholder: f.station.isEmpty ? f.freqText : f.station)
+    }
+
+    /// MainActivity.showRenameDialog (3b): "Rename 95.5 HD2" (AM: "Rename 1260 HD1"), strings.xml
+    /// rename_message, the name shown now in the field, "HD2" as the placeholder.
+    static func program(_ freqHz: Int, _ p: ProgramInfo, current: String) -> RenameRequest {
+        let where_ = freqHz < Radio.amBelowHz ? "\(freqHz / 1000)" : Details.mhzText(freqHz)
+        return RenameRequest(target: .program(freqHz: freqHz, number: p.number), id: "program-\(freqHz)-\(p.number)",
+                             title: "Rename \(where_) HD\(p.number + 1)",
+                             message: "Your name for this program. Leave it empty to use the station's name.",
+                             current: current, placeholder: "HD\(p.number + 1)")
+    }
 }
 
-/// Rename… - MainActivity.showPresetRenameDialog: "Rename 101.1 HD2", the explanation, a field
-/// with the tile's name in it (at most 24 characters, MAX_NAME_LENGTH; the call sign as its
-/// placeholder), and Station name (= no name of your own) / Cancel / Save.
+/// Rename… - one sheet for a favorite and a program (Android: two dialogs, the same buttons): the
+/// title, the explanation, a field with the name in it (at most 24 characters, MAX_NAME_LENGTH),
+/// and Station name (= no name of your own) / Cancel / Save.
 /// done(nil) = cancelled; done("") = the station's name again; done(name) = your name.
-struct RenameFavoriteSheet: View {
+struct RenameSheet: View {
     let request: RenameRequest
     let done: (String?) -> Void
     @State private var text: String
 
-    private static let maxNameLength = 24                      // MainActivity.MAX_NAME_LENGTH
-
     init(request: RenameRequest, done: @escaping (String?) -> Void) {
         self.request = request
         self.done = done
-        _text = State(initialValue: request.favorite.title)
+        _text = State(initialValue: request.current)
     }
 
     var body: some View {
-        let f = request.favorite
         VStack(alignment: .leading, spacing: 12) {
-            Text("Rename \(f.freqText)").font(.headline)
-            Text("Your name for this favorite. Leave it empty to use the station's name.")
+            Text(request.title).font(.headline)
+            Text(request.message)
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-            TextField(f.station.isEmpty ? f.freqText : f.station, text: $text)
+            TextField(request.placeholder, text: $text)
                 .onSubmit { done(text) }
                 .onChange(of: text) { _, t in
-                    if t.count > RenameFavoriteSheet.maxNameLength { text = String(t.prefix(RenameFavoriteSheet.maxNameLength)) }
+                    if t.count > ProgramNames.maxLength { text = String(t.prefix(ProgramNames.maxLength)) }
                 }
             HStack {
                 Button("Station name") { done("") }

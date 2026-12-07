@@ -130,6 +130,7 @@ add_executable(HiDefRadio MACOSX_BUNDLE
         app/Recorder.swift
         app/SweepWindow.swift
         app/DebugWindow.swift
+        app/ProgramNames.swift
         ${HIDEF_STATION_FILES}
         ${HIDEF_FONT_FILES}
         ${HIDEF_LICENSE_FILES}

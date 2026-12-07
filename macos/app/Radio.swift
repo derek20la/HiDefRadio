@@ -114,6 +114,13 @@ final class Radio {
     private(set) var favorites = Favorites.load()
     private(set) var favoriteLogos: [String: NSImage] = [:]
     private(set) var notice: FavoriteNotice?
+    /// Build 68: goes up with every program you rename (ProgramNames) - programLabel() reads it,
+    /// so whatever shows a program's name is drawn again.
+    private(set) var programNamesVersion = 0
+    /// Build 68: the VFD's "type a station" popup (RadioView) - nil = closed, else what is typed
+    /// so far. Here, not in the view, because ⌘L (the Radio menu) and typing a digit into the
+    /// window open it too ("" or the digit typed).
+    var stationEntry: String?
     @ObservationIgnored private var favoriteLogosVersion = -1
     @ObservationIgnored private var noticeTask: Task<Void, Never>?
     /// 2e-1: RadioService's wanted program - the program a favorite asked for, played as soon as
@@ -759,7 +766,7 @@ final class Radio {
         }
         let s = signal
         let current = programs.first { $0.number == program }
-        let label = current?.nameFor(s.station) ?? ""
+        let label = current.map { programLabel($0) } ?? ""             // build 68: your name first
         // M12 step 2: no HD here (no programs, no HD name) -> an analog FM favorite named
         // by RDS: "KKLA / 99.5 FM". (If HD turns up later, Favorites.refresh makes it HD.)
         // Build 19: on AM too - "1260 AM", no name (AM sends no RDS).
@@ -797,6 +804,26 @@ final class Radio {
         favoritesChanged()
     }
 
+    // ================================ program names (build 68) ================================
+
+    /// The name to show for a program of the station playing (ProgramNames.label - yours first,
+    /// else the station's). Reads programNamesVersion, so SwiftUI draws it again after a rename.
+    func programLabel(_ p: ProgramInfo) -> String {
+        _ = programNamesVersion
+        return ProgramNames.label(freqHz, p, station: signal.station)
+    }
+
+    /// Right-click on an HD button, Rename… (Android: a long press, MainActivity.showRenameDialog):
+    /// your name for program `number` of the station on `freqHz` (the one the sheet was opened
+    /// for - you may have tuned away meanwhile); "" = the station's name again.
+    func renameProgram(freqHz hz: Int, number: Int, to name: String) {
+        ProgramNames.set(hz, number, name)
+        programNamesVersion += 1
+        log.info("Program name: \(hz) HD\(number + 1) = '\(ProgramNames.get(hz, number) ?? "(the station's)", privacy: .public)'")
+        refreshFavorites()                                      // its favorite takes the name (if "sure")
+        NowPlaying.shared.update(self)                          // and Control Center
+    }
+
     /// 13a: a tile was dragged onto another's place.
     func moveFavorite(from: Int, to: Int) {
         Favorites.moveTo(from, to)
@@ -812,8 +839,11 @@ final class Radio {
         // also yours), not just the program type like "Top 40". (M12 step 2: not while the HD
         // here is ANOTHER station's - its name would end up on the analog station's favorite.)
         if !s.station.isEmpty, !s.otherHd, let current = programs.first(where: { $0.number == program }) {
-            let label = current.nameFor(s.station)
-            Favorites.refresh(freqHz, program, station: s.station, label: label, sure: label != current.type)
+            // Build 68 (MainActivity 1666): your name for the program first - and a name of yours
+            // is always "sure".
+            let label = programLabel(current)
+            let sure = ProgramNames.get(freqHz, program) != nil || label != current.type
+            Favorites.refresh(freqHz, program, station: s.station, label: label, sure: sure)
         }
         if s.station.isEmpty { Favorites.refreshAnalog(freqHz, s.rdsName) }
         let list = Favorites.load()

@@ -195,8 +195,8 @@ final class NowPlaying {
         let mhz = Details.mhzText(radio.freqHz)
         let station = callSign.isEmpty ? "\(Details.bandText(radio.freqHz)) HD\(number + 1)"   // 9c: "1260 AM HD1"
                                        : "\(callSign) \(mhz) HD\(number + 1)"
-        // (Android: ProgramNames.label - a name you gave the program wins; the Mac has none yet.)
-        let name = program?.nameFor(callSign) ?? ""
+        // Android: ProgramNames.label - a name you gave the program wins (on the Mac since build 68).
+        let name = program.map { ProgramNames.label(radio.freqHz, $0, station: callSign) } ?? ""
         let album = name.isEmpty ? station : "\(station) · \(name)"
         let songTitle = (program?.title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let artist = (program?.artist ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
