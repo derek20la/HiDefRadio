@@ -29,6 +29,8 @@ final class Radio {
     // ---- what the window shows (main thread) ----
     /// On: a source is open (or opening) and a station plays (or is being tuned).
     private(set) var isOn = false
+    /// 2f: recording - ⏺ (Recorder.kt; RadioService.recorder).
+    let recorder = Recorder()
     /// 2e-3: ⏸ - on, but silent: the station keeps running, so ▶ is live at once (Android:
     /// RadioService.paused, AudioPlayer.paused; the audio side is hidef_mac_audio_set_paused).
     private(set) var paused = false
@@ -145,6 +147,11 @@ final class Radio {
         gainSteps = steps.isEmpty ? Radio.r82xxGainSteps : steps
         program = UserDefaults.standard.integer(forKey: Prefs.program)    // 2e-1: ... and its program
         updatePictures()                        // 2d-2: off at launch -> the last station's saved logo
+        // 2f: the recorder's messages ("Saved 3.2 MB: ...") in the notice line, with Show in Finder
+        // (Android: a long Toast) - a little longer than the favorites' 4 s, to read the name.
+        recorder.onMessage = { [weak self] text, files in
+            self?.showNotice(FavoriteNotice(text: text, files: files, seconds: 8))
+        }
         refreshFavoriteLogos(force: true)       // 2e-1: the tiles' logos
     }
 
@@ -234,6 +241,7 @@ final class Radio {
         weak = nil
         stereoLit = false
         setPaused(false)                        // 2e-3: (RadioService.stopEverything)
+        recorder.stop()                         // 2f: a recording going on is saved
         updatePictures()                        // 2d: off -> no pictures from the air, only the saved logo
         engine.async { Radio.closeAll() }
         NowPlaying.shared.update(self)          // 2e-3: stays - paused - so ▶ can start it again
@@ -242,6 +250,7 @@ final class Radio {
     /// Quitting: as turnOff(), but it waits until the engine has let go of the dongle - or the
     /// dongle stays busy for the next program that wants it.
     func shutDown() {
+        recorder.stopForQuit()                  // 2f: the files complete before the dongle closes
         stopTimer()
         seq.withLock { $0 += 1 }
         engine.sync { Radio.closeAll() }
@@ -293,6 +302,7 @@ final class Radio {
     /// wanted = the program selected right after the tune; the caller then calls wantProgram().
     private func restartStream(program wanted: Int) {
         let hz = freqHz
+        recorder.stop()                                         // 2f: a recording is one station - saved now
         retuning = true
         signal = .none
         programs = []
@@ -333,6 +343,7 @@ final class Radio {
         updatePictures()                                        // 2d (after the signal: otherHd / analog)
         refreshFavorites()                                      // 2e-1 (MainActivity.updatePresets)
         NowPlaying.shared.update(self)                          // 2e-3 (only sent when it changed)
+        recorder.watch()                                        // 2f: the IQ limit, a failed write
     }
 
     /// One channel down / up (❮ ❯).
@@ -798,6 +809,25 @@ final class Radio {
         NowPlaying.shared.update(self)                          // 2e-3: "… · tuning…"
     }
 
+    // ================================ ⏺ (2f) ================================
+
+    /// ⏺ / ⌘R: stop the recording going on, or start what Settings > Recording says, and say so
+    /// ("⏺ Recording IQ - stops after 60 s") - MainActivity.onRecordButton / startRecording and
+    /// RadioService.startRecording. Only while the radio is on (Derek: no record button on a
+    /// radio that is off).
+    func toggleRecording() {
+        guard isOn else { return }
+        if recorder.recording {
+            recorder.stop()                                     // "Saved ..." comes when the file is done
+            return
+        }
+        let what = Recorder.what()
+        let problem = recorder.start(what, hz: freqHz, station: signal.station, program: max(program, 0),
+                                     playing: !retuning && hidef_is_streaming())
+        showNotice(FavoriteNotice(text: problem ?? Recorder.startedText(what, Recorder.iqLimitS()),
+                                  seconds: problem != nil ? 8 : 4))
+    }
+
     // ================================ ⏸ / ▶ (2e-3) ================================
 
     /// ⏸: silence the radio but keep the tuner running, so ▶ is instantly live (RadioService.pause).
@@ -881,7 +911,7 @@ final class Radio {
         notice = n
         noticeTask?.cancel()
         noticeTask = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(4))
+            try? await Task.sleep(for: .seconds(n.seconds))
             guard !Task.isCancelled else { return }
             self?.notice = nil
         }
@@ -1066,6 +1096,7 @@ struct GainWatch: Sendable {
 
 /// The engine hands out text it allocated (engine.h): take it as a String and free the engine's copy.
 /// 2e-1: "Added 101.1 HD2 to favorites" / "Removed 101.1 HD2 from favorites" + Undo (Radio.notice).
+/// 2f: also the recorder's messages ("⏺ Recording audio", "Saved 3.2 MB: ..." + Show in Finder).
 struct FavoriteNotice: Equatable {
     struct Undo: Equatable {
         let favorite: Favorite
@@ -1073,6 +1104,10 @@ struct FavoriteNotice: Equatable {
     }
     let text: String
     var undo: Undo? = nil
+    /// 2f: the recorder's messages - the saved files (the notice's Show in Finder button) ...
+    var files: [URL] = []
+    /// ... and how long it shows (the favorites' notices: 4 s).
+    var seconds: Double = 4
 }
 
 func takeText(_ p: UnsafeMutablePointer<CChar>?) -> String {

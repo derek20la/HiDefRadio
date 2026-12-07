@@ -44,7 +44,8 @@ add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../core ${CMAKE_CURRENT_BINARY_DIR}
 # Step 2b-1: the audio output (audio/macaudio.cpp): the pull thread, the ring and Core Audio's
 # AudioQueue - written for hidefradio in step 1b, moved out so the SwiftUI app plays through the
 # same code. Plain-C API (audio/macaudio.h). Our own code: -Wall -Wextra, no warnings.
-add_library(macaudio STATIC audio/macaudio.cpp)
+# 2f: + audio/aacwriter.cpp, recording what you hear as AAC (aacwriter.h), fed by macaudio's tap.
+add_library(macaudio STATIC audio/macaudio.cpp audio/aacwriter.cpp)
 target_compile_features(macaudio PRIVATE cxx_std_17)
 target_compile_options(macaudio PRIVATE -Wall -Wextra)
 target_include_directories(macaudio PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/audio)
@@ -100,6 +101,7 @@ add_executable(HiDefRadio MACOSX_BUNDLE
         app/Favorites.swift
         app/ProgramWish.swift
         app/NowPlaying.swift
+        app/Recorder.swift
         ${HIDEF_STATION_FILES}
         ${HIDEF_FONT_FILES}
         ${HIDEF_LICENSE_FILES})

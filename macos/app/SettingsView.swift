@@ -9,6 +9,7 @@
 //     and - / + - instead of build 47's slider (Derek didn't like its look);
 //   - the source (dongle / rtl_tcp server): at the next Start.
 
+import AppKit                               // 2f: NSOpenPanel, NSWorkspace
 import SwiftUI
 import UniformTypeIdentifiers               // 2e-2: .plainText - the favorites file
 
@@ -26,9 +27,13 @@ enum Prefs {
     static let gainMemory = "gainMemory"    // build 49: frequency -> the auto gain that worked (GainMemory)
     static let gainQuality = "gainQuality"  // build 49: frequency -> gain * 1000 + its HD quality (GainMemory)
     static let hdRadio = "hdRadio"          // 2 = Auto (the blend), 0 = Digital only, 1 = Analog only
+    static let recWhat = "recWhat"          // 2f: what ⏺ records - "audio" (default) / "iq" / "both"
+    static let recFolder = "recFolder"      // 2f: the recordings folder's path ("" = ~/Music/HiDef Radio)
+    static let recIqLimit = "recIqLimit"    // 2f: IQ stops after this many seconds; 0 = no limit
     static let defaultSource = "usb"
     static let defaultGainTenths = 297      // 29.7 dB, one of the R820T / R828D steps
     static let defaultHdRadio = 2
+    static let defaultRecIqLimit = 60       // 2f: Android's default
 }
 
 struct SettingsView: View {
@@ -38,6 +43,9 @@ struct SettingsView: View {
     @AppStorage(Prefs.gainAuto) private var gainAuto = true
     @AppStorage(Prefs.gainTenths) private var gainTenths = Prefs.defaultGainTenths
     @AppStorage(Prefs.hdRadio) private var hdRadio = Prefs.defaultHdRadio
+    @AppStorage(Prefs.recWhat) private var recWhat = Recorder.What.audio.rawValue      // 2f
+    @AppStorage(Prefs.recFolder) private var recFolder = ""                           // 2f
+    @AppStorage(Prefs.recIqLimit) private var recIqLimit = Prefs.defaultRecIqLimit     // 2f
     /// hidef_list_dongles()'s lines: "index<TAB>maker<TAB>product<TAB>serial".
     @State private var dongles: [String] = []
     @State private var looking = false
@@ -202,10 +210,83 @@ struct SettingsView: View {
                 .labelsHidden()
                 .onChange(of: hdRadio) { Radio.shared.hdRadioChanged() }
             }
+
+            // 2f: Settings > Recording (Android's, with its texts; the folder is a Mac difference -
+            // a default, ~/Music/HiDef Radio, instead of asking the first time: Recorder.swift).
+            Section {
+                Picker("⏺ records", selection: $recWhat) {
+                    Text("Audio (what you hear)").tag(Recorder.What.audio.rawValue)
+                    Text("IQ (the raw samples from the tuner)").tag(Recorder.What.iq.rawValue)
+                    Text("Audio and IQ").tag(Recorder.What.both.rawValue)
+                }
+                LabeledContent("Recordings folder") {
+                    Text(folderText)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .help(Recorder.folder().path)
+                }
+                HStack {
+                    Button("Choose…") { chooseRecordingsFolder() }
+                    Button("Show in Finder") { showRecordingsFolder() }
+                    if !recFolder.isEmpty {
+                        Button("Use ~/Music/HiDef Radio") { recFolder = "" }
+                    }
+                }
+                Picker("IQ recording limit", selection: $recIqLimit) {
+                    Text("30 seconds").tag(30)
+                    Text("60 seconds").tag(60)
+                    Text("2 minutes").tag(120)
+                    Text("5 minutes").tag(300)
+                    Text("15 minutes").tag(900)
+                    Text("No limit").tag(0)
+                }
+            } header: {
+                Text("Recording")
+            } footer: {
+                // Android's setting_rec_help and setting_rec_iq_help ("Tap" -> "Click", ⌘R added).
+                Text("Click ⏺ in the radio's window (or ⌘R) to start, and again to stop. Changing station or " +
+                     "stopping the radio also ends a recording and saves it. Audio is saved as AAC (.aac), " +
+                     "about 1 MB a minute.\n\nIQ files grow rapidly in size: about 180 MB a minute, so an IQ " +
+                     "recording stops by itself after the limit above. IQ is saved untouched as .cu8 (8-bit " +
+                     "I/Q, 1,488,375 samples a second), which nrsc5 plays back with -r and most SDR programs " +
+                     "can open.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
         }
         .formStyle(.grouped)
         .frame(width: 480)
         .task { await look() }
+    }
+
+    // ---- the recordings folder (2f) ----
+
+    /// The folder as a short path - "~/Music/HiDef Radio".
+    private var folderText: String {
+        _ = recFolder                                   // (so the text follows a new choice)
+        return (Recorder.folder().path as NSString).abbreviatingWithTildeInPath
+    }
+
+    /// Choose… - the Mac's folder panel (Android: its folder picker, rec_choose_folder_title).
+    private func chooseRecordingsFolder() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.canCreateDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.prompt = "Choose"
+        panel.message = "Where should recordings go?"
+        panel.directoryURL = Recorder.folder()
+        if panel.runModal() == .OK, let url = panel.url {
+            recFolder = url.path
+        }
+    }
+
+    /// Show in Finder - the folder (made first if no recording has made it yet).
+    private func showRecordingsFolder() {
+        let folder = Recorder.folder()
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        NSWorkspace.shared.activateFileViewerSelecting([folder])
     }
 
     // ---- the gain steps (build 48) ----

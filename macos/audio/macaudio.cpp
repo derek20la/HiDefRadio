@@ -8,6 +8,7 @@
 //   - Core Audio's thread: playCallback() - reads from the ring; never waits, never calls the engine.
 
 #include "macaudio.h"
+#include "aacwriter.h"          // 2f: the recording tap
 
 #include "hidef/engine.h"
 
@@ -16,6 +17,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstring>
+#include <mutex>             // 2f: the tap
 #include <thread>
 #include <time.h>          // clock_gettime_nsec_np (2b-3)
 #include <vector>
@@ -47,6 +49,10 @@ std::atomic<uint64_t> g_gaps{0};          // Core Audio callbacks that found the
 std::atomic<int64_t> g_startedMs{0};      // 2b-3: when g_playing became true (CLOCK_UPTIME_RAW ms), 0 = not yet
 std::atomic<bool> g_paused{false};        // 2e-3: ⏸ - play at volume 0 (set by the app, any thread)
 float g_volume = 1.0f;                    // 2e-3: the volume the last buffer ended at - Core Audio's thread only
+// 2f: the recording the pull thread feeds (aacwriter.h; nullptr = none), and the lock that lets
+// hidef_mac_audio_set_tap() wait for a feed in progress - so a writer taken off can be finished.
+std::mutex g_tapLock;
+HidefAacWriter *g_tap = nullptr;
 
 // 2b-3: milliseconds on the clock the app uses too (Radio.nowMs()).
 int64_t uptimeMs() { return (int64_t)(clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1000000); }
@@ -100,6 +106,12 @@ void pullLoop() {
     while (g_pulling) {
         const int n = hidef_read_audio(chunk.data(), READ_VALUES, READ_TIMEOUT_MS);
         if (n <= 0) continue;                                   // nothing in 200 ms
+        // 2f: recording? A copy goes to the AAC writer (AudioPlayer.kt: tap?.invoke) - here,
+        // before the ⏸ volume (playCallback), so a recording keeps going while paused.
+        {
+            std::lock_guard<std::mutex> g(g_tapLock);
+            if (g_tap != nullptr) hidef_mac_aac_feed(g_tap, chunk.data(), n);
+        }
         // Wait while the ring has no room - the blocking write(): it paces this loop to the
         // speed Core Audio plays at.
         while (g_pulling) {
@@ -182,4 +194,10 @@ int64_t hidef_mac_audio_started_ms(void) {
 // 2e-3: ⏸ / ▶ - only a flag; Core Audio's callback fades to it (above).
 void hidef_mac_audio_set_paused(int paused) {
     g_paused.store(paused != 0, std::memory_order_relaxed);
+}
+
+// 2f: the recording the pull thread feeds from now on (aacwriter.h).
+void hidef_mac_audio_set_tap(HidefAacWriter *w) {
+    std::lock_guard<std::mutex> g(g_tapLock);
+    g_tap = w;
 }

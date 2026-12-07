@@ -17,7 +17,9 @@
 //   - Favorites.swift      your favorites, saved (Android's Presets.kt; step 2e-1);
 //   - ProgramWish.swift    tuning to a favorite's HD2+: when to switch (Android's ProgramWish.kt);
 //   - NowPlaying.swift     Control Center's Now Playing and the media keys (Android's media
-//                          notification and MediaSession; step 2e-3).
+//                          notification and MediaSession; step 2e-3);
+//   - Recorder.swift       recording - ⏺: audio (.aac) and / or IQ (.cu8) (Android's Recorder.kt;
+//                          step 2f; the AAC writer is macos/audio/aacwriter.cpp).
 
 import AppKit
 import SwiftUI
@@ -40,6 +42,11 @@ struct RadioCommands: Commands {
                 .disabled(!radio.isOn)
             Button("Next Favorite") { radio.skipFavorite(forward: true) }
                 .keyboardShortcut(.rightArrow, modifiers: .command)
+                .disabled(!radio.isOn)
+            Divider()
+            // 2f: ⏺ (the window's button) - ⌘R; greyed while off (no recording on a radio that is off).
+            Button(radio.recorder.recording ? "Stop Recording" : "Start Recording") { radio.toggleRecording() }
+                .keyboardShortcut("r", modifiers: .command)
                 .disabled(!radio.isOn)
         }
     }

@@ -1,11 +1,13 @@
 // module.modulemap - how the SwiftUI app sees the C headers (macOS port, step 2b-2).
 //
 // Swift can't include a C header; it imports a "module", and this file says which headers make
-// one: `import CHidef` in the Swift files gives them the engine's plain-C API (engine.h) and the
-// Mac's audio output (macaudio.h), as they are. macos/CMakeLists.txt points swiftc at this folder
+// one: `import CHidef` in the Swift files gives them the engine's plain-C API (engine.h), the
+// Mac's audio output (macaudio.h) and its AAC recorder (aacwriter.h, 2f), as they are.
+// macos/CMakeLists.txt points swiftc at this folder
 // (-I app/CHidef). The paths are relative to this file; core/ itself needs no change.
 module CHidef {
     header "../../../core/include/hidef/engine.h"
     header "../../audio/macaudio.h"
+    header "../../audio/aacwriter.h"      // 2f: recording what you hear
     export *
 }

@@ -169,6 +169,7 @@ struct RadioPane: View {
     }
 
     /// One button per program on the air: HD1, HD2 ... (the playing one highlighted), and ⚙.
+    /// 2f: ⏺ and its timer before ⚙, as on the tablet (rec_time, record_button, settings_button).
     private var programRow: some View {
         HStack(spacing: 8) {
             ForEach(radio.programs) { p in
@@ -181,10 +182,36 @@ struct RadioPane: View {
                 }
             }
             Spacer()
+            recordButton
             SettingsLink { Image(systemName: "gearshape") }
                 .help("Settings")
         }
         .frame(minHeight: 24)
+    }
+
+    /// 2f: ⏺ - only while the radio is on (Derek, Android: no record button on a radio that is
+    /// off). Always red, so it reads as "record"; while recording a red ■ (click = stop) with the
+    /// time beside it - "0:42", or "0:42 / 1:00" while only IQ records with a limit
+    /// (MainActivity.updateRecordButton). The time ticks on its own (TimelineView, once a second).
+    @ViewBuilder private var recordButton: some View {
+        if radio.isOn {
+            let recorder = radio.recorder
+            if recorder.recording {
+                TimelineView(.periodic(from: .now, by: 1)) { _ in
+                    let elapsed = Recorder.clock(max(0, Radio.nowMs() - recorder.startMs) / 1000)
+                    let limit = recorder.iqLimit
+                    Text(recorder.iqOnly && limit > 0 ? "\(elapsed) / \(Recorder.clock(Int64(limit)))" : elapsed)
+                        .font(.callout.monospacedDigit())
+                        .foregroundStyle(.red)
+                }
+            }
+            Button { radio.toggleRecording() } label: {
+                Image(systemName: recorder.recording ? "stop.fill" : "record.circle.fill")
+                    .foregroundStyle(.red)
+            }
+            .buttonStyle(.plain)
+            .help(recorder.recording ? "Stop recording" : "Record")
+        }
     }
 
     /// 2e-1: which favorite is playing (radio off: the station and program from last time);
@@ -266,6 +293,12 @@ struct RadioPane: View {
                     Text(notice.text)
                     if notice.undo != nil {
                         Button("Undo") { radio.undoRemove() }
+                    }
+                    // 2f: a saved recording - the Finder, with the file(s) selected.
+                    if !notice.files.isEmpty {
+                        Button("Show in Finder") {
+                            NSWorkspace.shared.activateFileViewerSelecting(notice.files)
+                        }
                     }
                 }
                 .font(.callout)
