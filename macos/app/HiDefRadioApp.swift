@@ -44,8 +44,11 @@ struct RadioCommands: Commands {
 
     var body: some Commands {
         CommandMenu("Radio") {
-            // 2e-3: ⏸ / ▶, as the window's button and ⏯ (no shortcut of its own - the space bar
-            // is Start / Stop; F8 and Control Center are ⏯). Play while off starts the radio.
+            // 2e-3: ⏸ / ▶, as the window's button and ⏯ (F8 and Control Center). Play while off
+            // starts the radio. Build 75: the space bar is play / pause now (it was Start / Stop) -
+            // the window's ⏸ / ▶ button's shortcut, not this item's: there it acts only while the
+            // radio window has the keyboard, so a space typed in the rename sheet, the VFD popup
+            // or Settings stays a space (RadioView's header).
             Button(radio.isOn && !radio.paused ? "Pause" : "Play") { radio.togglePause() }
             Divider()
             Button("Previous Favorite") { radio.skipFavorite(forward: false) }

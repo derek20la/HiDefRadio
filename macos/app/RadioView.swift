@@ -190,11 +190,19 @@ struct RadioPane: View {
                         .frame(width: RadioPane.narrowButton)
                 }
                 .help(playing ? "Pause" : "Play")
+                // Build 75 (Derek: "as is standard for all computers"): Space = play / pause, as in
+                // Music, QuickTime and the Mac's other media apps - it was Start / Stop (on the
+                // button below), which let go of the dongle. Space while off starts the radio, as
+                // ▶ does (Radio.play). On the window's button, not in the Radio menu: a shortcut
+                // here acts only while the radio window has the keyboard, and the places where a
+                // space is typed - the rename sheet, the VFD popup, Settings - are windows of
+                // their own, so a space typed there stays a space.
+                .keyboardShortcut(.space, modifiers: [])
+                // Stop keeps its button (and Start, while off) - no shortcut.
                 Button { if radio.isOn { radio.turnOff() } else { radio.turnOn() } } label: {
                     Text(radio.isOn ? "Stop" : "Start")
                         .frame(width: RadioPane.wideButton)
                 }
-                .keyboardShortcut(.space, modifiers: [])
             }
         }
         .controlSize(.large)
@@ -537,6 +545,16 @@ struct RadioPane: View {
             // hint_paused) - only while paused.
             if radio.paused {
                 Text("⏸ Paused").foregroundStyle(.secondary)
+                // Build 75 (gap 7; Android 9h: hint_stops_in under hint_paused): how long until
+                // Settings' "Stop the radio after pausing for" stops it - in whole minutes, rounded
+                // up, never "0 min" (as MainActivity). Counted down once a second (TimelineView:
+                // the window redraws by itself, not only when a reading comes). No line on "Never".
+                if let stopsAt = radio.pauseStopsAt {
+                    TimelineView(.periodic(from: .now, by: 1)) { context in
+                        let minutes = max(1, Int((stopsAt.timeIntervalSince(context.date) / 60).rounded(.up)))
+                        Text("The radio turns off in \(minutes) min").foregroundStyle(.secondary)
+                    }
+                }
             }
             Text(programLine.isEmpty ? " " : programLine).foregroundStyle(.secondary)
             Text(song.title.isEmpty ? " " : song.title).font(.title3)

@@ -53,6 +53,10 @@ final class Radio {
     /// 2e-3: ⏸ - on, but silent: the station keeps running, so ▶ is live at once (Android:
     /// RadioService.paused, AudioPlayer.paused; the audio side is hidef_mac_audio_set_paused).
     private(set) var paused = false
+    /// Build 75: when the pause timer will stop the radio (updatePauseTimer; nil = no timer: not
+    /// paused, or Settings' "Never") - for the window's "The radio turns off in N min" under
+    /// "⏸ Paused" (Android 9h: hint_stops_in, from RadioService.stopsInMs()).
+    private(set) var pauseStopsAt: Date?
     /// A tune waits for or runs on the engine queue (Android: RadioService.retuning).
     private(set) var retuning = false
     /// The station, in Hz (kept for the next start, like Android's "the station from last time").
@@ -75,6 +79,10 @@ final class Radio {
     @ObservationIgnored private(set) var streamStartMs: Int64 = 0
     /// Why the radio isn't playing (nil = nothing wrong).
     private(set) var problem: String?
+    /// Build 75: the source the radio was started from (read from Settings at Start), so a lost
+    /// source is named as it was opened - a source changed in Settings meanwhile only counts from
+    /// the next Start ("Takes effect at the next Start.").
+    @ObservationIgnored private var startedSource = SourceChoice()
     /// The gain watchdog's last answer (for the details' Watchdog row, 2b-3). nil until the first.
     private(set) var gainWatch: GainWatch?
     /// Times Core Audio found no audio ready while playing (macaudio's gap count).
@@ -184,6 +192,26 @@ final class Radio {
             self?.showNotice(FavoriteNotice(text: text, files: files, seconds: 8))
         }
         refreshFavoriteLogos(force: true)       // 2e-1: the tiles' logos
+        // Build 75: the Mac going to sleep and waking (NSWorkspace's notices, on the main queue).
+        // For Derek's sleep / wake test: a line in the log each time, with what the radio was
+        // doing; at the wake the pause timer is set again (pauseTimerAfterWake). A source lost
+        // in the sleep is found by the once-a-second checkSource(), as any other.
+        let center = NSWorkspace.shared.notificationCenter
+        center.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { Radio.shared.sleepOrWake(waking: false) }
+        }
+        center.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { Radio.shared.sleepOrWake(waking: true) }
+        }
+    }
+
+    /// Build 75: the log's line for the sleep / wake test - "Mac woke: radio playing 99.1 FM HD1,
+    /// stream running" - read with: log show --predicate 'subsystem == "io.github.derek20la.hidefradio.mac"'
+    private func sleepOrWake(waking: Bool) {
+        let state = !isOn ? "off" : retuning ? "tuning" : paused ? "paused" : "playing"
+        let stream = hidef_is_streaming() ? "stream running" : "no stream"
+        log.info("Mac \(waking ? "woke" : "going to sleep", privacy: .public): radio \(state, privacy: .public) \(Details.bandText(self.freqHz), privacy: .public) HD\(self.program + 1), \(stream, privacy: .public)")
+        if waking { pauseTimerAfterWake() }
     }
 
     // ====================================== on / off ======================================
@@ -202,6 +230,7 @@ final class Radio {
         let settings = TuneSettings.current()
         let hint = Radio.gainHint(hz, settings)                 // build 49: the remembered gain
         let source = SourceChoice.current()                     // 2b-3: Settings - a dongle or rtl_tcp
+        startedSource = source                                  // build 75: for sourceGone()
         tuneStartMs = Radio.nowMs()
         let my = seq.withLock { $0 += 1; return $0 }
         engine.async { [seq, self] in
@@ -492,6 +521,7 @@ final class Radio {
         // with the engine's clock, so a late tick only moves it on a little later.
         if sweepOn { sweepTick() }
         if !retuning {                                          // (Signal.none until it's tuned)
+            checkSource()                                       // build 75: unplugged / server gone?
             readSignal()
             watchGain()
             if ticks % 2 == 0 { measureAlignment() }           // RadioService's alignWatcher: every 2 s
@@ -577,6 +607,46 @@ final class Radio {
             guard seq.withLock({ $0 }) == my, hidef_is_streaming() else { return }
             _ = hidef_measure_alignment()
         }
+    }
+
+    /// Build 75 (gap 1 of the Android ↔ Mac comparison): the source is gone - the radio stops,
+    /// and the red line says why. Android does it in RadioService: its detachReceiver (the system
+    /// says the dongle was unplugged -> stopEverything) and its notificationUpdater ("1.2: the
+    /// rtl_tcp server went away" -> tcp_lost on screen). The Mac read neither: Signal.sourceLost
+    /// was read nowhere, and an unplugged dongle simply went silent with the radio still "on".
+    ///
+    /// How the Mac knows: the engine's streaming thread ends by itself only when the source does.
+    /// A USB dongle: librtlsdr's rtlsdr_read_async() returns once libusb says the device is gone
+    /// (or its transfers keep failing - a dongle that stopped answering); rtl_tcp: the source's
+    /// stream() returns when the server closes the connection or stops sending (and it sets
+    /// Signal.sourceLost - the flag Android reads; the one check here covers both sources). So:
+    /// a source is open, and its stream has ended without us stopping it. (The Mac could also ask
+    /// IOKit to tell it when a USB device goes - Android's way - but the stream's end says the
+    /// same, and it covers rtl_tcp and a dongle that hangs too.)
+    ///
+    /// Asked once a second, between tunes, on the engine queue: a tune stops the old stream and
+    /// starts the new one within ONE job (restartStream, turnOn), so a job here never lands in
+    /// the middle of one; and a job queued before a tune or a Stop skips itself (seq).
+    private func checkSource() {
+        let my = seq.withLock { $0 }
+        engine.async { [seq, self] in
+            guard seq.withLock({ $0 }) == my, hidef_is_dongle_open(), !hidef_is_streaming() else { return }
+            Task { @MainActor in self.sourceGone(seq: my) }
+        }
+    }
+
+    /// checkSource() found the stream ended: Stop (it closes the source and Core Audio, saves a
+    /// recording going on) and say why - the red line, as the failures at Start. Start or ▶ tries
+    /// again (and clears the line).
+    private func sourceGone(seq my: Int) {
+        guard isOn, !retuning, seq.withLock({ $0 }) == my else { return }   // stopped or retuned meanwhile
+        let s = startedSource
+        let text = s.tcp
+            ? "Lost the connection to the rtl_tcp server at \(s.host):\(s.port) - the radio stopped."
+            : "Lost the RTL-SDR (unplugged, or it stopped answering) - the radio stopped."
+        log.error("Source lost: \(text, privacy: .public)")
+        turnOff()
+        problem = text                                          // (turnOff leaves the red line alone)
     }
 
     /// The watchdog's clock (and the Watchdog row's "42 s ago"): milliseconds since the Mac
@@ -1156,14 +1226,37 @@ final class Radio {
     func updatePauseTimer() {
         pauseTimer?.invalidate()
         pauseTimer = nil
+        pauseStopsAt = nil                                      // build 75: no countdown without a timer
         let minutes = UserDefaults.standard.object(forKey: Prefs.pauseStop) as? Int ?? 5
         guard isOn, paused, minutes > 0 else { return }
+        pauseStopsAt = Date().addingTimeInterval(Double(minutes) * 60)   // build 75: the window counts down
+        schedulePauseStop(after: Double(minutes) * 60)
+    }
+
+    /// The pause timer itself: Stop, `seconds` from now.
+    private func schedulePauseStop(after seconds: TimeInterval) {
+        pauseTimer?.invalidate()
         // On the main run loop, so its block runs on the main thread (as startTimer's).
-        pauseTimer = Timer.scheduledTimer(withTimeInterval: Double(minutes) * 60, repeats: false) { _ in
+        pauseTimer = Timer.scheduledTimer(withTimeInterval: seconds, repeats: false) { _ in
             MainActor.assumeIsolated {
-                Radio.shared.log.info("Paused for \(minutes) min - stopping the radio")
+                Radio.shared.log.info("Paused long enough - stopping the radio")
                 Radio.shared.turnOff()
             }
+        }
+    }
+
+    /// Build 75: the Mac woke - the pause timer again, from pauseStopsAt (the wall clock). A Timer
+    /// may not count the time the Mac slept (it keeps the Mac's uptime), and then the stop would
+    /// come late, with the window stuck at "turns off in 1 min"; so: past the time -> Stop now,
+    /// else the time that is really left.
+    private func pauseTimerAfterWake() {
+        guard isOn, paused, let at = pauseStopsAt else { return }
+        let left = at.timeIntervalSinceNow
+        if left <= 0 {
+            log.info("Woke past the pause's stop time - stopping the radio")
+            turnOff()
+        } else {
+            schedulePauseStop(after: left)
         }
     }
 
