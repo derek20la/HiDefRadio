@@ -6,7 +6,7 @@ An Android radio for the **RTL-SDR dongle**. Plug the dongle into the phone with
 
 No root, no computer, no internet connection needed (a dongle on another computer over your Wi-Fi works too, since 1.2). Everything you hear and see comes from the antenna: audio, station names, song titles, station logos and album art.
 
-> **Status: 1.4.** On Google Play, and an APK is on the [Releases](https://github.com/derek20la/HiDefRadio/releases) page (see [Get the app](#get-the-app)). Developed on an Android phone (Android 15) with an RTL-SDR Blog V4 in LA, and also run on another phone.
+> **Status: 1.5.** On Google Play, and an APK is on the [Releases](https://github.com/derek20la/HiDefRadio/releases) page (see [Get the app](#get-the-app)). New: **HiDef Radio for Mac**, a first beta (Apple silicon and Intel, macOS 14 or later), also on the [Releases](https://github.com/derek20la/HiDefRadio/releases) page.
 
 <p>
   <img src="store/screenshots/1_hd_station_and_favorites.png" width="250" alt="An HD station with its logo, song title and the favorites strip">
@@ -31,6 +31,7 @@ No root, no computer, no internet connection needed (a dongle on another compute
 - The HD audio is decoded about 2.5 seconds before it is due, so a dropout is known in advance. The blend fades back to analog before the gap and returns once the HD is clean again.
 - It works with cheap and old dongles too. Their crystals can be 50 parts per million off and more, which lets the analog audio creep away from the HD audio by milliseconds a minute. The app measures the dongle's clock against the station's and corrects for it.
 - It also works on stations that run their analog through a very different audio processor than their HD (since 1.2.1; found on KKLQ 100.3 in LA). The two then match only loosely, and the app accepts the match once several measurements agree with each other.
+- On AM (since 1.5) the blend holds onto the HD through short dips instead of falling back to analog at every one.
 - HD2 and up have no analog twin and play live.
 - You can also choose **Digital only** or **Analog only**. Analog only switches the HD decoder off, which saves battery.
 - Auto saves battery on stations without HD too. Searching for an HD signal that isn't there is the decoder's most expensive job, so after 30 seconds without HD it rests and only looks again for 3 seconds in every 30. If the station's HD turns up later, the next look finds it.
@@ -54,6 +55,8 @@ No root, no computer, no internet connection needed (a dongle on another compute
 - A **speed test** and a **battery line** (tap "Show debug info" at the bottom of the main screen): the speed test records ten seconds of the station you hear and runs the FM demodulator and the HD decoder over it flat out, then tells you what each costs on your phone, in milliseconds of processor time per second of radio. The battery line shows the current the phone draws, also with the screen off.
 - A **5-bar signal meter** for analog FM that is based on quieting (how far the noise sits below full modulation), not on the carrier level. The carrier level of an RTL-SDR depends on the gain the strongest station in the band sets, so it says little about the station you are tuned to.
 - **Tuner gain**, automatic or manual, applied live. Automatic measures the signal when you tune, then a watchdog keeps adjusting while you listen. It steps down at once on overload and steps up when the signal is weak. On an FM station with HD (since 1.4) it picks the gain by the quality of the HD signal itself, measured in a few short looks, rather than by the signal level alone: some stations break up well before the dongle clips. The gain that worked is remembered for each station.
+- On AM (since 1.5) Auto picks the gain by the quality of the HD signal too, and checks the HD's bit error rate one step lower when it stays high.
+- A **gain sweep** (since 1.5, "Run gain sweep" with the debug info): records the station at Auto and at six fixed gains, as IQ files in your recordings folder, each with a .csv of the signal figures - to find the best gain for your antenna and place.
 - **FM stereo**: Auto (mono when noisy), Always mono (cuts the hiss of weak DX stations) or Always stereo.
 - A **built-in station list** from FCC data (the US, plus the Canadian and Mexican stations the FCC keeps on file). The details show the city of license, power and class, and stations whose RDS code can't be turned into call letters on its own (iHeart's "1xxx" codes) still get their call sign. Nothing is looked up online.
 - A notice when the HD signal on a frequency belongs to **another station** than the analog one you hear (it happens to DXers), with a tap to listen to the other one.

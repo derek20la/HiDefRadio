@@ -1,21 +1,14 @@
 <!--
-BETA.md - the text of the Mac beta's GitHub pre-release (macOS port, the first beta's package -
-build 79; PLAN.md "How build 79 is done", step 5). Pasted as the release's description; this
-comment is not shown on GitHub.
-Release title: "HiDef Radio for Mac 1.4.2 beta 1". The file attached: HiDefRadio-1.4.2-beta1-mac.dmg
-(made by `sh macos/package.sh`). At release time fill in the SHA-256 below (`shasum -a 256` of the
-DMG that is uploaded) and check the build number. The tag is decided when the release is planned.
-Facts it rests on: no Developer ID (ad-hoc signed - Derek's decision), universal (Apple silicon +
-Intel), macOS 14 or later (LSMinimumSystemVersion), Getting Started in AboutView.swift, the README's
-rtl_tcp notes; AM (analog and HD) needs an RTL-SDR Blog V4 or V4L (Derek).
-Left out on purpose (Derek, 2026-12-07): the FCC station list's age, that the Intel half was tried
-only under Rosetta, the privacy details beyond one line - testers don't need them.
+BETA.md - the text of the Mac beta's GitHub pre-release. Pasted as the release's description;
+this comment is not shown on GitHub. Release title: "HiDef Radio for Mac 1.5 beta 1", tag
+v1.5-mac-beta1, the file HiDefRadio-1.5-beta1-mac.dmg (made by `sh macos/package.sh`). At release
+time fill in the SHA-256 below (`shasum -a 256` of the uploaded DMG) and the build number.
 -->
-# HiDef Radio for Mac - 1.4.2 beta 1
+# HiDef Radio for Mac - 1.5 beta 1
 
 The first test version of HiDef Radio on the Mac: **HD Radio™ (NRSC-5)** and analog FM / AM from an
 **RTL-SDR dongle**, with the blend between them, station names, song titles, station logos and
-album art - the same radio as the Android app 1.4.2, made for the Mac.
+album art - the same radio as the Android app 1.5, made for the Mac.
 
 It is a **beta**: please tell me what works and what doesn't (see [Feedback](#feedback)).
 
@@ -29,7 +22,7 @@ It is a **beta**: please tell me what works and what doesn't (see [Feedback](#fe
 
 ## Install
 
-1. Download **HiDefRadio-1.4.2-beta1-mac.dmg** below and open it.
+1. Download **HiDefRadio-1.5-beta1-mac.dmg** below and open it.
 2. Drag **HiDef Radio** onto **Applications**, then eject the disk image.
 3. Open HiDef Radio from Applications.
 
@@ -75,4 +68,4 @@ Please open an issue on [GitHub](https://github.com/derek20la/HiDefRadio/issues)
 **Radio > Debug Info** shows figures that help.
 
 ---
-SHA-256 of HiDefRadio-1.4.2-beta1-mac.dmg: `(filled in at release)` - build 79.
+SHA-256 of HiDefRadio-1.5-beta1-mac.dmg: `(filled in at release)` - build 82.
