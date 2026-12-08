@@ -14,6 +14,15 @@ No root, no computer, no internet connection needed (a dongle on another compute
   <img src="store/screenshots/4_signal_details.png" width="250" alt="The signal details">
 </p>
 
+## HiDef Radio for Mac (beta)
+
+<p>
+  <img src="store/mac/1_now_playing.png" width="520" alt="HiDef Radio for Mac in dark mode: an HD station with album art, the favorites strip and the signal details">
+  <img src="store/mac/2_light_compact.png" width="298" alt="HiDef Radio for Mac in light mode, the compact window without the signal details">
+</p>
+
+The same radio on the Mac: HD Radio and analog FM and AM from an RTL-SDR dongle, as a universal app (Apple silicon and Intel) for macOS 14 or later. **[Download the 1.5 beta 1](https://github.com/derek20la/HiDefRadio/releases/tag/v1.5-mac-beta1)**. The beta is not signed with an Apple Developer ID, so macOS stops it the first time you open it: follow "The first open: Open Anyway" on that release page.
+
 ## Features
 
 ### What it receives
