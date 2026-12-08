@@ -46,8 +46,8 @@ The same radio on the Mac: HD Radio and analog FM and AM from an RTL-SDR dongle,
 - A "now playing" screen with a glowing VFD-style frequency display, station name, title and artist, album art and station logos.
 - **Favorites** as a strip of logo tiles: drag to reorder, long-press to rename or delete, export and import as a text file.
 - **Recording**: AAC audio, CU8 IQ samples, or both, into a folder you choose.
-- Plays in the background, with media controls in the notification, on the lock screen, and from headsets, Bluetooth and car radios.
-- Light, dark gray and true black themes. On a tablet the signal details stay open beside the radio.
+- **Android:** plays in the background, with media controls in the notification, on the lock screen, and from headsets, Bluetooth and car radios. **Mac:** Now Playing in Control Center.
+- Light, dark gray and true black themes. On a tablet or the Mac the signal details stay open beside the radio.
 
 ### For radio people
 
@@ -61,9 +61,11 @@ The same radio on the Mac: HD Radio and analog FM and AM from an RTL-SDR dongle,
 
 ### The dongle somewhere else: rtl_tcp
 
-Settings → Source → **rtl_tcp server on the network**: the dongle sits on a PC or a Raspberry Pi running `rtl_tcp -a 0.0.0.0` (port 1234; for a V4 use the [RTL-SDR Blog drivers](https://github.com/rtlsdrblog/rtl-sdr-blog)), and the phone gets the samples over Wi-Fi. No OTG cable, and the phone can charge while it plays. It needs a steady 24 Mbit/s, so use 5 GHz Wi-Fi or a server on a cable. rtl_tcp has no password, so keep it on your home network. A dongle plugged into the phone always comes first.
+On Android and the Mac, Settings → Source → **rtl_tcp server on the network**: the dongle sits on a PC or a Raspberry Pi running `rtl_tcp -a 0.0.0.0` (port 1234; for a V4 use the [RTL-SDR Blog drivers](https://github.com/rtlsdrblog/rtl-sdr-blog)), and the phone or Mac gets the samples over the network. No OTG cable, and the phone can charge while it plays. It needs a steady 24 Mbit/s, so use 5 GHz Wi-Fi or a server on a cable. rtl_tcp has no password, so keep it on your home network. A dongle plugged into the phone always comes first.
 
 On Android 17 and later, allow **Nearby devices** when the app asks (or later in Apps > HiDef Radio > Permissions). Without it the server can't be reached.
+
+On the Mac, macOS 15 and later ask once whether HiDef Radio may find devices on your **local network**: allow it for rtl_tcp.
 
 If the app says "can't connect … (no answer)":
 - the phone and the server must be on the same network (a guest Wi-Fi keeps devices apart);
@@ -119,7 +121,7 @@ cmake -S macos -B macos/build -G Ninja
 cmake --build macos/build
 ```
 
-`sh macos/package.sh` makes the universal (Apple silicon + Intel) app and DMG.
+The app is `macos/build/HiDefRadio.app`. `sh macos/package.sh` makes the universal app (Apple silicon + Intel) and the DMG. It also needs `python3`: on its first run it downloads three small, hash-pinned packages from PyPI that lay out the DMG window (`macos/packaging/requirements.txt`).
 
 ## How it works
 
@@ -170,7 +172,7 @@ One stream of samples feeds both decoders. The HD audio follows the station's cl
 
 - After every tune you hear about ten seconds of analog before the HD takes over: measuring the alignment takes that long.
 - In Auto, HD1 plays about 2.5 seconds behind Digital only on FM, and the sound on AM starts about 3 seconds after tuning. That delay is what makes the look-ahead possible.
-- AM needs an RTL-SDR Blog V4 or V4L. AM HD and analog AM are well tested and have improved a lot since 1.1, not least through the gain testing. C-QUAM AM stereo is there for the few stations that still send it.
+- AM needs an RTL-SDR Blog V4 or V4L. AM HD and analog AM are well tested on the air. C-QUAM AM stereo is there for the few stations that still send it.
 - Android: 64-bit ARM phones only. The Mac app runs on Apple silicon and Intel.
 - The Mac app is a beta, not signed with an Apple Developer ID: macOS asks once before the first open.
 - Most testing so far has been in the LA area. Reports from other places, phones and dongles are welcome.
