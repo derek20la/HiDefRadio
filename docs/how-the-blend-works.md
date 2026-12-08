@@ -14,9 +14,10 @@ A car radio with HD Radio does something clever. It starts playing the ordinary 
 6. [The crossfade](#6-the-crossfade)
 7. [The radio that can see the future](#7-the-radio-that-can-see-the-future)
 8. [When the two sides don't match](#8-when-the-two-sides-dont-match)
-9. [The stereo blend, a different thing](#9-the-stereo-blend-a-different-thing)
-10. [Try it yourself](#10-try-it-yourself)
-11. [Words used on this page](#11-words-used-on-this-page)
+9. [AM is different](#9-am-is-different)
+10. [The stereo blend, a different thing](#10-the-stereo-blend-a-different-thing)
+11. [Try it yourself](#11-try-it-yourself)
+12. [Words used on this page](#12-words-used-on-this-page)
 
 ---
 
@@ -175,7 +176,16 @@ Sometimes the aligner never finds a match. There are three reasons, and the app 
 
 Because a "no match" can also mean the HD audio simply wasn't there yet, the aligner reports how much of the searched HD stretch held real audio (`hdCover`), and only attempts with real audio count as evidence.
 
-## 9. The stereo blend, a different thing
+## 9. AM is different
+
+The blend works on AM HD too, with four differences:
+
+- **No head start.** nrsc5's AM HD audio comes out in step with the analog, not 2.5 s early. So in Auto the analog on AM plays about 3 s behind live, to give the look-ahead its room - which is also why the sound on AM starts about 3 s after tuning.
+- **Envelopes, not waveforms.** An AM transmitter's audio processor runs the analog through a phase rotator that the HD feed never sees, so the two waveforms hardly correlate. On AM the aligner compares the loudness envelopes instead: they match at 0.7 to 0.9 and line up to within a millisecond or two.
+- **No clock correction.** The envelope match is not fine enough to measure a crystal's error quickly, so `drift.hpp` does not steer on AM. The analog slowly drifts away from the HD instead, and the blend re-aligns (a fade out and back in) when it has drifted too far: about once in 40 minutes with a TCXO dongle such as the V4, about once in 40 seconds with a 60 ppm crystal.
+- **Holding on to the HD.** AM HD fades in and out more than FM HD. A short gap gets a quick 50 ms dip to the analog instead of a full fade and a wait, and real dropouts get shorter waits before the HD comes back.
+
+## 10. The stereo blend, a different thing
 
 There is a second, older kind of blend inside `fmdemod.hpp`: **stereo → mono** on a noisy analog signal, the way car radios do it.
 
@@ -183,7 +193,7 @@ FM stereo is noisier than mono. The left-minus-right signal rides on a 38 kHz su
 
 A finding from this project: on the RTL-SDR the noise after the FM discriminator is almost **flat** from 16 to 100 kHz (the 8-bit converter sets it), where textbooks show it rising with frequency. Stereo therefore costs only about 5 dB of extra hiss instead of the classic 20 dB, so the stereo blend matters less than in a car. A listening test on a weak station still preferred it.
 
-## 10. Try it yourself
+## 11. Try it yourself
 
 Everything on this page can be watched on a PC, with no phone and no dongle. [`tools/harness`](../tools/harness/README.md) runs the app's whole native engine against an IQ recording:
 
@@ -202,7 +212,7 @@ IQFILE=klos.cu8 IQPACE=1 WAVOUT=out.wav PRINT=1 build/apptest 95500000 2 40
 
 All the headers named here (`fmdemod.hpp`, `rds.hpp`, `drift.hpp`, `aligner.hpp`, `blend.hpp`, `stationid.hpp`, `hdsearch.hpp`, `vec4.hpp`) are plain C++17 with no Android code in them. Feel free to lift them into your own nrsc5 project (GPL-3.0-or-later).
 
-## 11. Words used on this page
+## 12. Words used on this page
 
 - **IQ samples**: the dongle's raw output, pairs of numbers (in-phase and quadrature) describing the radio signal around the tuned frequency. "cu8" = each number one unsigned byte.
 - **MPX** (multiplex, composite): what comes out of an FM discriminator before any audio filtering. Mono audio up to 15 kHz, the 19 kHz stereo pilot, the stereo difference signal around 38 kHz, RDS at 57 kHz.
