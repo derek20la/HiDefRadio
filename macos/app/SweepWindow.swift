@@ -22,6 +22,30 @@
 import AppKit
 import SwiftUI
 
+/// Gain test 1.5.2 (dev branch): the sweep's plans (engine.h HIDEF_SWEEP_PLAN_..., core/src/sweep.hpp),
+/// in the Plan pop-up's order. The raw values are the engine's numbers.
+enum SweepPlan: Int, CaseIterable, Identifiable {
+    case standard = 0, light = 3, dense = 1, latency = 2
+    var id: Int { rawValue }
+    var title: String {
+        switch self {
+        case .standard: "Standard"
+        case .light: "Light"
+        case .dense: "Dense"
+        case .latency: "Latency"
+        }
+    }
+    /// What it records - the line under the pop-up.
+    var about: String {
+        switch self {
+        case .standard: "Auto, then six fixed gains and the first one again: 8 IQ files."
+        case .light: "Auto, a quick clip check of every gain, then 7 gains in a shuffled order and a reference gain twice: 10 IQ files."
+        case .dense: "Auto, a quick clip check of every gain, then all 14 gains in a shuffled order and a reference gain 4 times: 19 IQ files."
+        case .latency: "Auto for 10 s, then one 30 s IQ file that switches between two gains every 2 s, with a log of every switch."
+        }
+    }
+}
+
 struct SweepWindow: View {
     /// The radio (@Observable): the sweep's state and the station.
     let radio: Radio
@@ -32,14 +56,35 @@ struct SweepWindow: View {
     /// is off or tuning) - and what is free in the folder (nil = can't tell).
     @State private var need: Int64 = 0
     @State private var free: Int64?
+    /// 1.5.2: the plan chosen (kept for the next time) and about how long it takes, seconds (0 = not
+    /// known: the radio is off or tuning).
+    @AppStorage("sweepPlan") private var plan = SweepPlan.standard.rawValue
+    @State private var seconds = 0
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            Text("Records the station playing at Auto and at six fixed gains, then the first gain again: an IQ file for each step, with a .csv of the signal figures. Takes about 4 minutes on FM, 5 on AM.")
+            Text("Records the station playing at Auto and at fixed gains: an IQ file for each step, with a .csv of the signal figures. The plan sets which gains, and how long it takes.")
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
 
             Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 8, verticalSpacing: 10) {
+                GridRow {
+                    label("Plan:")
+                    VStack(alignment: .leading, spacing: 4) {
+                        Picker("Plan", selection: $plan) {
+                            ForEach(SweepPlan.allCases) { Text($0.title).tag($0.rawValue) }
+                        }
+                        .labelsHidden()
+                        .pickerStyle(.menu)
+                        .fixedSize()
+                        .accessibilityLabel("Plan")
+                        .disabled(radio.sweeping)                   // (a running sweep keeps its plan)
+                        Text(planText)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
                 GridRow {
                     label("Station:")
                     Text(stationText)
@@ -93,7 +138,7 @@ struct SweepWindow: View {
                     Button("Cancel Sweep") { radio.cancelSweep() }
                         .disabled(radio.sweepEnding)                // (it's stopping already)
                 } else {
-                    Button("Run Sweep") { radio.startSweep() }
+                    Button("Run Sweep") { radio.startSweep(plan: plan) }
                         .keyboardShortcut(.defaultAction)           // Return - the blue button
                         .disabled(whyNot != nil)
                 }
@@ -157,6 +202,15 @@ struct SweepWindow: View {
         return nil
     }
 
+    /// 1.5.2: what the plan records, and (once known) about how long it takes.
+    private var planText: String {
+        let p = SweepPlan(rawValue: plan) ?? .standard
+        guard seconds > 0 else { return p.about }
+        let minutes = Double(seconds) / 60
+        let time = minutes < 1.5 ? "About a minute." : String(format: "About %.0f minutes.", minutes.rounded())
+        return p.about + " " + time
+    }
+
     /// The station swept while a sweep runs, else the one the radio is on (its name once known).
     private var stationText: String {
         if radio.sweeping { return radio.sweepStation }
@@ -188,7 +242,7 @@ struct SweepWindow: View {
 
     /// What the Space line depends on: a station playing (and which), a sweep, the folder.
     private var spaceKey: String {
-        "\(radio.isOn && !radio.retuning)/\(radio.freqHz)/\(radio.sweeping)/\(folderSetting)"
+        "\(radio.isOn && !radio.retuning)/\(radio.freqHz)/\(radio.sweeping)/\(folderSetting)/\(plan)"
     }
 
     /// The Space line's two figures. Not during a sweep: its own step-0 retune would blank the
@@ -197,7 +251,11 @@ struct SweepWindow: View {
     private func readSpace() async {
         if radio.sweeping { return }
         free = Recorder.freeBytes(folder)
-        need = radio.isOn && !radio.retuning ? await radio.sweepBytesNeeded() : 0
+        if radio.isOn && !radio.retuning {
+            (need, seconds) = await radio.sweepNeeds(plan: plan)
+        } else {
+            need = 0; seconds = 0
+        }
     }
 
     /// The folder in Finder - made first if no recording has made it yet.
