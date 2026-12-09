@@ -275,8 +275,10 @@ typedef struct hidef_sweep_status {
 
 // 1.5.2 (gain test v2.2): which plan (sweep.hpp has them). STANDARD is the plan above; DENSE = Auto,
 // a clip-rate pre-scan, 14 grid gains shuffled with a reference gain recorded again 4 times; LATENCY
-// = Auto 10 s, then one 30 s file with the gain toggling every 2 s and a log of every gain call.
-enum { HIDEF_SWEEP_PLAN_STANDARD = 0, HIDEF_SWEEP_PLAN_DENSE = 1, HIDEF_SWEEP_PLAN_LATENCY = 2 };
+// = Auto 10 s, then one 30 s file with the gain toggling every 2 s and a log of every gain call;
+// LIGHT = Dense with 7 of its gains and 2 references (~4 min, when there's no time for Dense).
+enum { HIDEF_SWEEP_PLAN_STANDARD = 0, HIDEF_SWEEP_PLAN_DENSE = 1, HIDEF_SWEEP_PLAN_LATENCY = 2,
+       HIDEF_SWEEP_PLAN_LIGHT = 3 };
 
 // Free space a sweep of the station playing needs, bytes (FM ~536 MB, AM ~774 MB) - check first.
 int64_t hidef_sweep_bytes_needed(void);

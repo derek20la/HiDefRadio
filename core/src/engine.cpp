@@ -3510,7 +3510,8 @@ bool hidef_watch_gain(int64_t nowMs, hidef_gain_watch *out) {
 // ---- the gain sweep (T3-pre, build 64; engine.h, sweep.hpp) ----
 
 static sweep::Kind sweepKind(int plan) {
-    return plan == HIDEF_SWEEP_PLAN_DENSE ? sweep::DENSE : plan == HIDEF_SWEEP_PLAN_LATENCY ? sweep::LATENCY : sweep::STANDARD;
+    return plan == HIDEF_SWEEP_PLAN_DENSE ? sweep::DENSE : plan == HIDEF_SWEEP_PLAN_LATENCY ? sweep::LATENCY
+         : plan == HIDEF_SWEEP_PLAN_LIGHT ? sweep::LIGHT : sweep::STANDARD;
 }
 
 int64_t hidef_sweep_bytes_needed(void) { return hidef_sweep_plan_bytes(HIDEF_SWEEP_PLAN_STANDARD); }

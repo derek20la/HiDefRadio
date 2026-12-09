@@ -43,6 +43,11 @@
 //             recorded again after grid steps 4, 8 and 12 and once more at the end: 19 files.
 //               FM 0.0 2.7 3.7 7.7 8.7 12.5 14.4 16.6 19.7 22.9 28.0 33.8 40.2 49.6
 //               AM 0.0 3.7 8.7 12.5 14.4 16.6 19.7 22.9 25.4 28.0 32.8 36.4 40.2 49.6
+//   LIGHT     (Derek: when there's no time for Dense) as Dense, with 7 of its gains: step 0 Auto
+//             (FM 30 s, AM 40 s), the pre-scan over the whole grid, then
+//               FM 0.0 3.7 8.7 14.4 19.7 28.0 40.2    AM 3.7 12.5 19.7 22.9 28.0 36.4 49.6
+//             shuffled, FM 15 s / AM 20 s each, the reference after grid step 4 and at the end:
+//             10 files, ~3.7 min FM / ~4.6 min AM.
 //   LATENCY   step 0 Auto 10 s (it carries the retune the pre-scan needs), then ONE 30 s file in
 //             which the gain toggles every 2 s between two clean gains (FM 3.7 <-> 14.4, AM 8.7 <->
 //             22.9; both lower if the pre-scan says the high one isn't clean). Every gain call is
@@ -78,7 +83,7 @@ struct Step {
 };
 
 // Which plan (engine.h HIDEF_SWEEP_PLAN_...).
-enum Kind { STANDARD = 0, DENSE = 1, LATENCY = 2 };
+enum Kind { STANDARD = 0, DENSE = 1, LATENCY = 2, LIGHT = 3 };
 
 inline const std::vector<Step> &plan(bool am) {
     static const std::vector<Step> FM = {{-1, 45}, {280, 20}, {402, 20}, {144, 20},
@@ -94,6 +99,13 @@ inline const std::vector<int> &grid(bool am) {
     static const std::vector<int> AM = {0, 37, 87, 125, 144, 166, 197, 229, 254, 280, 328, 364, 402, 496};
     return am ? AM : FM;
 }
+// The Light plan's gains (a part of the grid, so Light and Dense sets can be read together).
+inline const std::vector<int> &lightGrid(bool am) {
+    static const std::vector<int> FM = {0, 37, 87, 144, 197, 280, 402};
+    static const std::vector<int> AM = {37, 125, 197, 229, 280, 364, 496};
+    return am ? AM : FM;
+}
+static const int LIGHT_AUTO_FM_S = 30, LIGHT_AUTO_AM_S = 40;   // Light's step 0 (its gains as Dense's lengths)
 static const int DENSE_AUTO_FM_S = 45, DENSE_AUTO_AM_S = 60;   // step 0, as the Standard plan's
 static const int DENSE_FM_S = 15, DENSE_AM_S = 20;             // each grid gain and each reference
 static const int DENSE_REF_EVERY = 4;                          // the reference after grid steps 4, 8, 12 (+ the end)
@@ -134,7 +146,7 @@ inline std::string suffix(int step, int gainTenths) {
 }
 
 // 1.5.2: the step's name in any plan. Standard: suffix() above. Dense: "sweepD0_auto",
-// "sweepD3_14.4dB", a reference "sweepD5_8.7dB_ref". Latency: "latency0_auto", then
+// "sweepD3_14.4dB", a reference "sweepD5_8.7dB_ref" (Light: "sweepL..."). Latency: "latency0_auto", then
 // "latency_3.7-14.4dB".
 inline std::string stepName(Kind kind, int step, const Step &p) {
     char b[48];
@@ -145,8 +157,9 @@ inline std::string stepName(Kind kind, int step, const Step &p) {
                  p.otherTenths / 10, p.otherTenths % 10);
         return b;
     }
-    if (p.gainTenths < 0) snprintf(b, sizeof b, "sweepD%d_auto", step);
-    else snprintf(b, sizeof b, "sweepD%d_%d.%ddB%s", step, p.gainTenths / 10, p.gainTenths % 10, p.ref ? "_ref" : "");
+    const char l = kind == LIGHT ? 'L' : 'D';
+    if (p.gainTenths < 0) snprintf(b, sizeof b, "sweep%c%d_auto", l, step);
+    else snprintf(b, sizeof b, "sweep%c%d_%d.%ddB%s", l, step, p.gainTenths / 10, p.gainTenths % 10, p.ref ? "_ref" : "");
     return b;
 }
 
@@ -243,7 +256,7 @@ inline std::string prescanCsv(const std::vector<ScanPoint> &scan, bool am, Kind 
     for (const ScanPoint &p : scan) {
         std::string role;
         auto add = [&](const std::string &w) { role += (role.empty() ? "" : " ") + w; };
-        if (kind == DENSE && p.gainTenths == r.gainTenths) add(std::string("reference (") + refRuleText(r.rule) + ")");
+        if ((kind == DENSE || kind == LIGHT) && p.gainTenths == r.gainTenths) add(std::string("reference (") + refRuleText(r.rule) + ")");
         if (p.gainTenths == r.firstClipTenths) add("first_clip");
         if (kind == LATENCY && p.gainTenths == pr.lo) add("latency_low");
         if (kind == LATENCY && p.gainTenths == pr.hi) add("latency_high");
@@ -257,9 +270,10 @@ inline std::string prescanCsv(const std::vector<ScanPoint> &scan, bool am, Kind 
 
 // The Dense plan: step 0 Auto, the grid in `order`, the reference after every DENSE_REF_EVERY grid
 // steps (not after the last) and at the end.
-inline std::vector<Step> denseSteps(bool am, const std::vector<int> &order, int refTenths) {
+// (Light: the same, with its own step 0 length - its order has 7 gains.)
+inline std::vector<Step> denseSteps(bool am, const std::vector<int> &order, int refTenths, bool light = false) {
     const int len = am ? DENSE_AM_S : DENSE_FM_S;
-    std::vector<Step> v = {{-1, am ? DENSE_AUTO_AM_S : DENSE_AUTO_FM_S}};
+    std::vector<Step> v = {{-1, light ? (am ? LIGHT_AUTO_AM_S : LIGHT_AUTO_FM_S) : (am ? DENSE_AUTO_AM_S : DENSE_AUTO_FM_S)}};
     for (size_t i = 0; i < order.size(); i++) {
         v.push_back({order[i], len});
         if ((i + 1) % DENSE_REF_EVERY == 0 && i + 1 < order.size()) v.push_back({refTenths, len, true});
@@ -286,6 +300,7 @@ inline std::vector<int> shuffled(const std::vector<int> &g, uint32_t seed) {
 // long it takes (the files, the settling, ~10 s for the retune and the file handling).
 inline std::vector<Step> stepsOf(Kind kind, bool am) {
     if (kind == DENSE) return denseSteps(am, grid(am), am ? 229 : 87);
+    if (kind == LIGHT) return denseSteps(am, lightGrid(am), am ? 229 : 87, true);
     if (kind == LATENCY) return latencySteps(latencyPair({}, am));
     return plan(am);
 }
@@ -475,7 +490,7 @@ public:
         if (running()) return false;
         am_ = am;
         kind_ = kind;
-        order_ = shuffled(grid(am), seed);
+        order_ = shuffled(kind == LIGHT ? lightGrid(am) : grid(am), seed);
         prescanned_ = false;
         ref_ = chooseReference({}, am);                  // until the pre-scan says otherwise
         pair_ = latencyPair({}, am);
@@ -606,6 +621,7 @@ private:
 
     void build() {
         steps_ = kind_ == DENSE ? denseSteps(am_, order_, ref_.gainTenths)
+               : kind_ == LIGHT ? denseSteps(am_, order_, ref_.gainTenths, true)
                : kind_ == LATENCY ? latencySteps(pair_) : plan(am_);
     }
 

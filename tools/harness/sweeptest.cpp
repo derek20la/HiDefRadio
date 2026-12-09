@@ -421,6 +421,43 @@ int main() {
         check(r.gainCalls.empty(), band + "no gain calls logged");
         check(r.prescan.find("reference (normal)") != std::string::npos, band + "the pre-scan's text came back");
     }
+    // ---- whole Light runs, FM and AM ----
+    for (int a = 0; a < 2; a++) {
+        const bool isAm = a == 1;
+        const std::string band = isAm ? "Light AM " : "Light FM ";
+        Run r = runKind(sweep::LIGHT, isAm, scanClipFrom(isAm, 280), 99);
+        check(r.ref.gainTenths == 197, band + "the reference from the (whole-grid) pre-scan");
+        check(r.names.size() == 10 && r.steps.size() == 10, band + "10 files (" + std::to_string(r.names.size()) + ")");
+        int planned = 0;
+        for (const auto &st : r.steps) planned += st.seconds;
+        check(planned == (isAm ? 220 : 165), band + "IQ seconds (" + std::to_string(planned) + ")");
+        check(r.rows == planned, band + "a .csv row per recorded second");
+        check(r.steps[0].gainTenths == -1 && r.steps[0].seconds == (isAm ? 40 : 30), band + "step 0 Auto, FM 30 s / AM 40 s");
+        std::vector<int> seen;
+        for (size_t i = 1; i < r.steps.size(); i++) {
+            const bool shouldRef = i == 5 || i == 9;
+            check(r.steps[i].ref == shouldRef, band + "step " + std::to_string(i) + (shouldRef ? " is" : " isn't") + " a reference step");
+            check(r.steps[i].seconds == (isAm ? 20 : 15), band + "step " + std::to_string(i) + "'s length");
+            if (shouldRef) check(r.steps[i].gainTenths == 197, band + "reference step's gain");
+            else seen.push_back(r.steps[i].gainTenths);
+        }
+        check(seen == sweep::shuffled(sweep::lightGrid(isAm), 99), band + "its 7 gains once each, shuffled");
+        bool inGrid = true;
+        for (int g : sweep::lightGrid(isAm))
+            if (std::find(sweep::grid(isAm).begin(), sweep::grid(isAm).end(), g) == sweep::grid(isAm).end()) inGrid = false;
+        check(inGrid && sweep::lightGrid(isAm).size() == 7, band + "7 gains, all on the Dense grid");
+        check(r.names[0] == "sweepL0_auto" && r.logNames[0] == "sweepL0_auto_prescan", band + "sweepL0_auto + its pre-scan file");
+        check(r.names[5].find("sweepL5_19.7dB_ref") == 0, band + "step 5: " + r.names[5]);
+        check(r.prescan.find("reference (normal)") != std::string::npos, band + "the pre-scan file marks the reference");
+    }
+    check(sweep::secondsNeeded(sweep::LIGHT, false) == 220 && sweep::secondsNeeded(sweep::LIGHT, true) == 275,
+          "Light takes ~3.7 min FM, ~4.6 min AM");
+    {
+        const long long lf = sweep::bytesNeeded(sweep::LIGHT, false), la = sweep::bytesNeeded(sweep::LIGHT, true);
+        check(lf > 488000000LL && lf < 495000000LL && la > 650000000LL && la < 660000000LL,
+              "Light needs ~0.49 GB FM, ~0.66 GB AM (" + std::to_string(lf) + ", " + std::to_string(la) + ")");
+    }
+
     {   // no pre-scan reading (e.g. direct sampling): the fallback reference
         Run r = runKind(sweep::DENSE, false, {}, 1);
         check(r.ref.rule == sweep::REF_NO_READ && r.steps.size() == 19 && r.steps[18].gainTenths == 87, "no reading: the reference 8.7");
