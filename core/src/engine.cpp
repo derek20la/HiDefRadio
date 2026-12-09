@@ -67,6 +67,10 @@ static const uint32_t SAMPLE_RATE = 1488375;
 static std::thread g_streamThread;               // runs the source's stream() (USB: rtlsdr_read_async)
 static std::atomic<bool> g_streaming{false};     // true while samples are flowing
 static std::atomic<long long> g_bytes{0};        // total bytes received
+// 1.5.2 (the gain sweep's .csv): since the sweep last took them - the bytes, those at 0 or 255
+// (clipped), and the sum of (2 x value - 255)^2 (the RMS). Counted for every block (a few integer
+// adds); only the sweep reads them.
+static std::atomic<unsigned long long> g_lvBytes{0}, g_lvClip{0}, g_lvSq{0};
 static std::atomic<float> g_level{0.0f};         // signal level of the latest block
 static std::atomic<float> g_peakDbfs{-99.0f};    // peak-to-peak of latest block, dB below full scale
 // M10c: the LOUDEST block since Kotlin's gain watchdog last asked
@@ -2233,12 +2237,17 @@ static void onSamples(unsigned char *buf, uint32_t len, void * /* ctx */) {
     // Just a sanity check that the data is real radio noise/signal, not zeros.
     double sumSquares = 0;
     uint8_t minS = 255, maxS = 0;
+    unsigned long long clipped = 0, sq = 0;   // 1.5.2: the sweep's clip rate and RMS (g_lvClip, g_lvSq)
     for (uint32_t i = 0; i < len; i++) {
         float v = buf[i] - 127.5f;
         sumSquares += v * v;
         if (buf[i] < minS) minS = buf[i];
         if (buf[i] > maxS) maxS = buf[i];
+        const int d = 2 * (int)buf[i] - 255;
+        sq += (unsigned long long)(d * d);
+        clipped += (buf[i] == 0) | (buf[i] == 255);
     }
+    g_lvBytes += len; g_lvClip += clipped; g_lvSq += sq;
     if (len > 0) {
         g_level = sqrtf((float)(sumSquares / len));
         // Same measurement nrsc5's auto-gain uses: 0 dBFS = using the full 0..255 range.
@@ -2355,6 +2364,9 @@ static sweep::Sequencer g_sweep;
 static int g_sweepIqFd = -1;            // the next step's files, handed over by the app ...
 static int g_sweepCsvFd = -1;           // ... the .csv stays open while its step records
 static bool g_sweepIqOn = false;        // the IQ recorder is busy with the sweep's file
+static int g_sweepLogFd = -1;           // 1.5.2: a step's third file (_prescan.csv / _gainlog.csv)
+static std::string g_sweepLogPending;   // ... gain log rows made before its file came (call 0)
+static double g_lvClipRate = -1, g_lvRmsDbfs = 0;   // 1.5.2: this tick's clip rate and RMS (-1 = none)
 static std::string g_watchText = "off"; // what the gain watchdog did last second (the .csv's column)
 
 static int64_t sweepNowMs() {
@@ -2372,19 +2384,143 @@ static void sweepCsv(const std::string &text) {
     }
 }
 
+// 1.5.2: the clip rate and RMS of the samples since the last call (g_lvClipRate / g_lvRmsDbfs).
+static void sweepTakeLevels() {
+    const unsigned long long bytes = g_lvBytes.exchange(0), clip = g_lvClip.exchange(0), sq = g_lvSq.exchange(0);
+    if (bytes == 0) { g_lvClipRate = -1; g_lvRmsDbfs = 0; return; }
+    g_lvClipRate = (double)clip / (double)bytes;
+    const double rms = std::sqrt((double)sq / (double)bytes) / 255.0;     // 1 = full scale (127.5)
+    g_lvRmsDbfs = rms > 0 ? 20.0 * std::log10(rms) : -99.0;
+}
+
 // One .csv row: the engine's own signal text (what the apps' details show) and the watchdog's
-// last answer, tSeconds into the step's file.
+// last answer, tSeconds into the step's file - and (1.5.2) this tick's clip rate and RMS.
 static void sweepCsvRow(double tSeconds) {
     if (g_sweepCsvFd < 0) return;
     char *signal = hidef_get_signal();
-    sweepCsv(sweep::csvRow(signal ? signal : "", g_watchText, sweep::clockNow(), tSeconds, g_sweep.step()));
+    sweepCsv(sweep::csvRow(signal ? signal : "", g_watchText, sweep::clockNow(), tSeconds, g_sweep.step(),
+                           g_lvClipRate, g_lvRmsDbfs));
     hidef_free(signal);
+}
+
+// 1.5.2: the third file - text written as it comes (a failed write closes it, the sweep goes on);
+// gain log rows made before the file was handed over wait in g_sweepLogPending.
+static void sweepLog(const std::string &text) {
+    if (g_sweepLogFd < 0) { g_sweepLogPending += text; return; }
+    size_t done = 0;
+    while (done < text.size()) {
+        ssize_t n = ::write(g_sweepLogFd, text.data() + done, text.size() - done);
+        if (n <= 0) { ::close(g_sweepLogFd); g_sweepLogFd = -1; return; }
+        done += (size_t)n;
+    }
+}
+static void sweepCloseLog() {
+    if (g_sweepLogFd >= 0) { ::close(g_sweepLogFd); g_sweepLogFd = -1; }
+    g_sweepLogPending.clear();
+}
+
+// 1.5.2, THE PRE-SCAN (Dense and Latency; sweep.hpp): in step 0's retune, after Auto's own search
+// and before the stream starts. One burst at every grid gain, high to low (the AM search's burst:
+// 55 ms, the first quarter skipped), then Auto's gain back, the old samples thrown away (~200 ms
+// more read and dropped), and the time-to-sync stopwatch moved on by the pre-scan's time - so
+// step 0 and its figures are what a normal tune gives. Its result -> the sequencer (the reference /
+// the latency gains) and the "_prescan.csv" file.
+static const int PRESCAN_BURST_BYTES = 160 * 1024;
+static const double PRESCAN_DROP_S = 0.2;
+static void sweepPrescan() {
+    const Clock::time_point start = Clock::now();
+    std::vector<sweep::ScanPoint> scan;
+    if (!g_direct.load() && !g_gainNoEffect.load()) {
+        std::vector<uint8_t> buf(PRESCAN_BURST_BYTES);
+        g_src->setGainMode(true);
+        for (const int g : g_sweep.prescanGains()) {
+            sweep::ScanPoint p;
+            p.gainTenths = g;
+            const Clock::time_point t0 = Clock::now();
+            int n = 0;
+            if (g_src->setGain(g) == 0 && g_src->readBurst(buf.data(), (int)buf.size(), &n) && n >= (int)buf.size() / 2) {
+                const int skip = (n / 4) & ~1;
+                unsigned long long clip = 0, sq = 0;
+                uint8_t lo = 255, hi = 0;
+                for (int i = skip; i < n; i++) {
+                    const uint8_t b = buf[(size_t)i];
+                    const int d = 2 * (int)b - 255;
+                    sq += (unsigned long long)(d * d);
+                    clip += (b == 0) | (b == 255);
+                    if (b < lo) lo = b;
+                    if (b > hi) hi = b;
+                }
+                const int count = n - skip;
+                p.ok = true;
+                p.clipRate = (double)clip / count;
+                const double rms = std::sqrt((double)sq / count) / 255.0;
+                p.rmsDbfs = rms > 0 ? 20.0 * std::log10(rms) : -99.0;
+                p.peakDbfs = 20.0 * std::log10((hi - lo + 1) / 256.0);
+            }
+            p.readMs = (int)msSince(t0);
+            scan.push_back(p);
+        }
+        // Auto's choice back (or the tuner's AGC, if Auto fell back to it), then fresh samples only.
+        if (g_gainTenths.load() >= 0) g_src->setGain(g_gainTenths.load());
+        else g_src->setGainMode(false);
+        g_src->flush();
+        std::vector<uint8_t> drop((size_t)(PRESCAN_DROP_S * SAMPLE_RATE * 2) & ~(size_t)1);
+        int n = 0;
+        g_src->readBurst(drop.data(), (int)drop.size(), &n);
+    }
+    const std::string text = g_sweep.setPrescan(scan);
+    sweepLog(text);
+    sweepCloseLog();
+    const sweep::Reference r = g_sweep.reference();
+    const sweep::Pair pr = g_sweep.pair();
+    const long long took = (long long)(Clock::now() - start).count();
+    g_tuneTicks += took;                     // "time to sync" counts from here, as on a normal tune
+    LOGI("Gain sweep pre-scan: %d gains in %lld ms; reference %.1f dB (%s, first clip %.1f dB); latency %.1f / %.1f dB",
+         (int)scan.size(), (long long)std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - start).count(),
+         r.gainTenths / 10.0f, sweep::refRuleText(r.rule), r.firstClipTenths / 10.0f, pr.lo / 10.0f, pr.hi / 10.0f);
+}
+
+// 1.5.2 (the Latency plan): a gain set by hand, live, as hidef_set_gain() - with the wall clock, a
+// steady clock and the IQ samples handed to the recorder read just before and just after the
+// tuner's gain call returns, as a row of the gain log.
+static void sweepSetGainLogged(int tenths, int call, double tFile) {
+    if (g_src == nullptr || g_direct.load()) { hidef_set_gain(tenths); return; }
+    auto wallMs = [] {
+        return (int64_t)std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::system_clock::now().time_since_epoch()).count();
+    };
+    auto steadyUs = [] {
+        return (int64_t)std::chrono::duration_cast<std::chrono::microseconds>(
+            std::chrono::steady_clock::now().time_since_epoch()).count();
+    };
+    sweep::GainCall c;
+    c.index = call;
+    c.tFile = tFile;
+    c.fromTenths = g_gainTenths.load();
+    c.toTenths = tenths;
+    c.source = g_src->kind();
+    g_src->setGainMode(true);                // (already manual after the first: no change)
+    c.samplesBefore = g_sweepIqOn ? g_iqRec.taken() / 2 : 0;
+    c.wallMsBefore = wallMs();
+    c.steadyUsBefore = steadyUs();
+    g_src->setGain(tenths);
+    c.steadyUsAfter = steadyUs();
+    c.wallMsAfter = wallMs();
+    c.samplesAfter = g_sweepIqOn ? g_iqRec.taken() / 2 : 0;
+    const int actual = g_src->gain();
+    c.setTenths = actual;
+    g_gainTenths = actual;                   // as hidef_set_gain()
+    g_gainAuto = false;
+    g_gainSwept = false;
+    if (call == 0) sweepLog(sweep::gainlogHeader());
+    sweepLog(sweep::gainlogRow(c));
 }
 
 // The end of a sweep, or of a step: every handle we still hold is closed.
 static void sweepCloseFiles() {
     if (g_sweepIqFd >= 0) { ::close(g_sweepIqFd); g_sweepIqFd = -1; }
     if (g_sweepCsvFd >= 0) { ::close(g_sweepCsvFd); g_sweepCsvFd = -1; }
+    sweepCloseLog();
 }
 
 // A step's files start: the IQ recorder takes the .cu8 (and owns it from here), the .csv gets
@@ -2406,7 +2542,10 @@ static void sweepStartFiles(int seconds) {
 // "from the moment of tuning" - if the sweep is waiting for exactly that.
 static void sweepStreamStarted() {
     int seconds = 0;
-    if (g_sweep.streamStarted(sweepNowMs(), &seconds)) sweepStartFiles(seconds);
+    if (g_sweep.streamStarted(sweepNowMs(), &seconds)) {
+        sweepTakeLevels();                   // (the stream has only just begun: blank at 0 s)
+        sweepStartFiles(seconds);
+    }
 }
 
 // Kotlin (RadioEngine): external fun startStreamNative(freqHz: Int, gainTenthsDb: Int, hintTenthsDb: Int, hintQualityTenths: Int): String
@@ -2581,6 +2720,10 @@ char *hidef_start_stream(int freqHz, int gainTenthsDb, int hintTenthsDb, int hin
     uint32_t actualRate = g_src->sampleRate();
     uint32_t actualFreq = g_src->frequency();
     LOGI("Streaming: rate=%u Hz, freq=%u Hz", actualRate, actualFreq);
+
+    // 1.5.2: a gain sweep's pre-scan (Dense / Latency, in step 0's retune) - after Auto's search,
+    // before the stream (and step 0's file) starts. No sweep: nothing.
+    if (g_sweep.wantsPrescan()) sweepPrescan();
 
     g_bytes = 0;
     g_level = 0.0f;
@@ -3366,29 +3509,53 @@ bool hidef_watch_gain(int64_t nowMs, hidef_gain_watch *out) {
 
 // ---- the gain sweep (T3-pre, build 64; engine.h, sweep.hpp) ----
 
-int64_t hidef_sweep_bytes_needed(void) {
-    return (int64_t)sweep::bytesNeeded(g_mode == NRSC5_MODE_AM);
+static sweep::Kind sweepKind(int plan) {
+    return plan == HIDEF_SWEEP_PLAN_DENSE ? sweep::DENSE : plan == HIDEF_SWEEP_PLAN_LATENCY ? sweep::LATENCY : sweep::STANDARD;
 }
 
-int hidef_sweep_start(void) {
+int64_t hidef_sweep_bytes_needed(void) { return hidef_sweep_plan_bytes(HIDEF_SWEEP_PLAN_STANDARD); }
+
+int64_t hidef_sweep_plan_bytes(int plan) {
+    return (int64_t)sweep::bytesNeeded(sweepKind(plan), g_mode == NRSC5_MODE_AM);
+}
+
+int hidef_sweep_plan_seconds(int plan) {
+    return sweep::secondsNeeded(sweepKind(plan), g_mode == NRSC5_MODE_AM);
+}
+
+int hidef_sweep_start(void) { return hidef_sweep_start_plan(HIDEF_SWEEP_PLAN_STANDARD); }
+
+int hidef_sweep_start_plan(int plan) {
     if (!g_streaming.load()) return 1;
     if (g_sweep.running()) return 2;
     if (g_iqRec.state() != iqrec::IDLE) return 3;
     sweepCloseFiles();
     g_sweepIqOn = false;
-    g_sweep.start(g_mode == NRSC5_MODE_AM, sweepNowMs());
-    LOGI("Gain sweep started (%s)", g_mode == NRSC5_MODE_AM ? "AM" : "FM");
+    const sweep::Kind kind = sweepKind(plan);
+    const uint32_t seed = (uint32_t)std::chrono::system_clock::now().time_since_epoch().count();
+    g_sweep.start(kind, g_mode == NRSC5_MODE_AM, sweepNowMs(), seed);
+    LOGI("Gain sweep started (%s, plan %d)", g_mode == NRSC5_MODE_AM ? "AM" : "FM", (int)kind);
     return 0;
 }
 
-int hidef_sweep_files(int iqFd, int csvFd) {
+int hidef_sweep_files(int iqFd, int csvFd) { return hidef_sweep_files_log(iqFd, csvFd, -1); }
+
+int hidef_sweep_files_log(int iqFd, int csvFd, int logFd) {
     if (!g_sweep.wantsFiles() || g_sweepIqFd >= 0) {
         if (iqFd >= 0) ::close(iqFd);
         if (csvFd >= 0) ::close(csvFd);
+        if (logFd >= 0) ::close(logFd);
         return 1;
     }
     g_sweepIqFd = iqFd;
     g_sweepCsvFd = csvFd;
+    if (g_sweepLogFd >= 0) ::close(g_sweepLogFd);
+    g_sweepLogFd = logFd;
+    if (logFd >= 0 && !g_sweepLogPending.empty()) {     // the gain log's call 0, made before the file came
+        const std::string pending = g_sweepLogPending;
+        g_sweepLogPending.clear();
+        sweepLog(pending);
+    }
     g_sweep.filesReady();
     return 0;
 }
@@ -3397,6 +3564,7 @@ void hidef_sweep_tick(hidef_sweep_status *out) {
     std::memset(out, 0, sizeof *out);
     sweep::In in;
     in.nowMs = sweepNowMs();
+    sweepTakeLevels();                       // 1.5.2: this second's clip rate and RMS (the row's)
     // The step's IQ file ended (its length - or something else): collected, its .csv closed.
     if (g_sweepIqOn) {
         int64_t state[2];
@@ -3408,6 +3576,7 @@ void hidef_sweep_tick(hidef_sweep_status *out) {
             in.iqReason = (int)r[1];
             g_sweepIqOn = false;
             if (g_sweepCsvFd >= 0) { ::close(g_sweepCsvFd); g_sweepCsvFd = -1; }
+            sweepCloseLog();                 // 1.5.2: its gain log too
         }
     }
     sweep::Out o;
@@ -3422,7 +3591,10 @@ void hidef_sweep_tick(hidef_sweep_status *out) {
         sweepCloseFiles();
         LOGI("%s", o.message.c_str());
     }
-    if (o.setGainTenths >= 0) hidef_set_gain(o.setGainTenths);   // live - the recording isn't cut
+    if (o.setGainTenths >= 0) {              // live - the recording isn't cut
+        if (o.logGain) sweepSetGainLogged(o.setGainTenths, o.gainCall, o.gainCall == 0 ? 0.0 : o.rowT);
+        else hidef_set_gain(o.setGainTenths);
+    }
     if (o.startIq) sweepStartFiles(o.iqSeconds);
     if (o.writeRow) sweepCsvRow(o.rowT);
     out->action = (int)o.action;
@@ -3434,6 +3606,9 @@ void hidef_sweep_tick(hidef_sweep_status *out) {
     out->secondsLeft = g_sweep.secondsLeft(in.nowMs);
     snprintf(out->name, sizeof out->name, "%s", o.name.c_str());
     snprintf(out->message, sizeof out->message, "%s", o.message.c_str());
+    out->plan = (int)g_sweep.kind();
+    out->otherTenths = g_sweep.running() ? g_sweep.current().otherTenths : -1;
+    snprintf(out->logName, sizeof out->logName, "%s", o.logName.c_str());
 }
 
 bool hidef_sweep_cancel(void) {

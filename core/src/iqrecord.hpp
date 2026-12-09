@@ -119,6 +119,13 @@ public:
         else cv_.notify_one();
     }
 
+    // 1.5.2 (the gain sweep's Latency plan): the bytes taken into this recording so far (the samples
+    // handed to the recorder x 2). Any thread; a short lock, as push() takes it.
+    long long taken() {
+        std::lock_guard<std::mutex> l(m_);
+        return taken_;
+    }
+
     // Ends the recording (if one is going on) and waits until everything taken so far is in
     // the file and the file is closed. The result stays there for collect(). [why] counts
     // only if the recording had not already ended by itself.

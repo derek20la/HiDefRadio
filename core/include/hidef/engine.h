@@ -266,7 +266,17 @@ typedef struct hidef_sweep_status {
     int secondsLeft;            // of this step's recording / settling
     char name[40];              // OPEN_FILES: the step's part of the name, e.g. "sweep3_14.4dB"
     char message[200];          // RESTORE: what happened ("Gain sweep done: ...")
+    // 1.5.2:
+    int plan;                   // HIDEF_SWEEP_PLAN_...
+    int otherTenths;            // Latency's file: the gain toggles between gainTenths and this (-1 = no)
+    char logName[48];           // OPEN_FILES: a third file "<name>.csv" too, e.g. "sweepD0_auto_prescan"
+                                // or "latency_3.7-14.4dB_gainlog" ("" = none) - hidef_sweep_files_log()
 } hidef_sweep_status;
+
+// 1.5.2 (gain test v2.2): which plan (sweep.hpp has them). STANDARD is the plan above; DENSE = Auto,
+// a clip-rate pre-scan, 14 grid gains shuffled with a reference gain recorded again 4 times; LATENCY
+// = Auto 10 s, then one 30 s file with the gain toggling every 2 s and a log of every gain call.
+enum { HIDEF_SWEEP_PLAN_STANDARD = 0, HIDEF_SWEEP_PLAN_DENSE = 1, HIDEF_SWEEP_PLAN_LATENCY = 2 };
 
 // Free space a sweep of the station playing needs, bytes (FM ~536 MB, AM ~774 MB) - check first.
 int64_t hidef_sweep_bytes_needed(void);
@@ -281,6 +291,12 @@ void hidef_sweep_tick(hidef_sweep_status *out);
 // Ends a sweep now - Cancel, or the app stops / retunes the radio: the step's IQ file is ended and
 // kept; nothing more is asked (the app restores the radio itself). False = none was running.
 bool hidef_sweep_cancel(void);
+// 1.5.2: the same with a plan (the ones above = STANDARD). Bytes and about how many seconds a plan
+// takes for the station playing; start one; the files asked for including the third (-1 = none).
+int64_t hidef_sweep_plan_bytes(int plan);
+int hidef_sweep_plan_seconds(int plan);
+int hidef_sweep_start_plan(int plan);
+int hidef_sweep_files_log(int iqFd, int csvFd, int logFd);
 
 // ---- the speed test (the app's "Speed test" button) ------------------------------------------
 
