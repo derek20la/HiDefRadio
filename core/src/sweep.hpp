@@ -112,6 +112,7 @@ static const int DENSE_REF_EVERY = 4;                          // the reference 
 static const int LATENCY_AUTO_S = 10;                          // the Latency plan's step 0
 static const int LATENCY_S = 30;                               // its one file ...
 static const int TOGGLE_S = 2;                                 // ... the gain toggling this often
+static const int TOGGLE_EARLY_MS = 500;                        // ... a tick this early is on time
 
 static const int SETTLE_S = 5;              // a new gain's settling time before its file starts
 static const int FILES_TIMEOUT_S = 30;      // the app has this long to hand over a step's files
@@ -556,9 +557,12 @@ public:
                 o.writeRow = true;
                 o.rowT = inPhase / 1000.0;
                 // Latency: the next toggle is due (every TOGGLE_S into the file, not at its end).
+                // Half a tick early counts: the ticks come about a second apart, and one a hair
+                // before the 2 s mark must not wait a whole second (the first field try's first
+                // toggle came at 3 s, the next 1 s later).
                 const Step &p = steps_[(size_t)step_];
                 const int64_t due = (int64_t)(toggles_ + 1) * TOGGLE_S * 1000;
-                if (p.otherTenths >= 0 && inPhase >= due && due < (int64_t)p.seconds * 1000) {
+                if (p.otherTenths >= 0 && inPhase + TOGGLE_EARLY_MS >= due && due < (int64_t)p.seconds * 1000) {
                     toggles_++;
                     o.setGainTenths = toggles_ % 2 == 1 ? p.otherTenths : p.gainTenths;
                     o.logGain = true;

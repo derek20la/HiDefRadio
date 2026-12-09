@@ -512,6 +512,31 @@ int main() {
         check(toggles == 14 && last < 30.0, "late ticks: 14 toggles, the last before 30 s (" + std::to_string(toggles) + ", " + std::to_string(last) + ")");
     }
 
+    {   // ticks a hair early (every 999 ms, as the app's timer can be): the toggles still every ~2 s
+        sweep::Sequencer s;
+        int64_t now = 0;
+        s.start(sweep::LATENCY, false, now, 1);
+        std::vector<double> at;
+        for (int t = 0; t < 400 && s.running(); t++) {
+            now += 999;
+            sweep::In in;
+            in.nowMs = now;
+            if (s.phase() == sweep::RECORDING && s.secondsLeft(now) == 0) {
+                if (s.step() == 1) break;
+                in.iqEnded = true; in.iqReason = sweep::REASON_LIMIT;
+            }
+            sweep::Out o = s.tick(in);
+            if (o.action == sweep::OPEN_FILES) s.filesReady();
+            if (o.action == sweep::RETUNE_AUTO) { s.setPrescan({}); int secs; s.streamStarted(now, &secs); }
+            if (o.logGain && o.gainCall > 0) at.push_back(o.rowT);
+        }
+        s.cancel();
+        bool even = at.size() == 14 && at[0] > 1.4 && at[0] < 2.1;
+        for (size_t i = 1; i < at.size(); i++) if (at[i] - at[i - 1] < 1.5 || at[i] - at[i - 1] > 2.5) even = false;
+        check(even, "early ticks: the first toggle at ~2 s, then every ~2 s (" + std::to_string(at.size()) + " toggles, first at "
+              + (at.empty() ? std::string("-") : std::to_string(at[0])) + ")");
+    }
+
     // ---- the gain log ----
     {
         sweep::GainCall c;
