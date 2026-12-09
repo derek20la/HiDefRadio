@@ -2464,7 +2464,9 @@ static void sweepPrescan() {
         if (g_gainTenths.load() >= 0) g_src->setGain(g_gainTenths.load());
         else g_src->setGainMode(false);
         g_src->flush();
-        std::vector<uint8_t> drop((size_t)(PRESCAN_DROP_S * SAMPLE_RATE * 2) & ~(size_t)1);
+        // (A read_sync length must be whole USB blocks - a multiple of 16 KB here, as the bursts' -
+        // or the dongle stops answering: the first field try lost the dongle on 595,350 bytes.)
+        std::vector<uint8_t> drop((size_t)(PRESCAN_DROP_S * SAMPLE_RATE * 2) / 16384 * 16384);
         int n = 0;
         g_src->readBurst(drop.data(), (int)drop.size(), &n);
     }
