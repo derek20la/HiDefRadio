@@ -5,8 +5,8 @@
 # ONE build-number counter for everything - both apps, both branches, test builds and releases:
 # it goes up by one for every build that goes onto a device (a phone test, a Mac test, a release),
 # and a number is never used twice, so "build 47" always means one exact commit. The next number
-# is therefore 1 + the highest of: this checkout, main, macos-port, and their copies on GitHub
-# (origin/main, origin/macos-port - fetched first, to see what the other machine pushed).
+# is therefore 1 + the highest of: this checkout and every branch, here and on GitHub
+# (fetched first, to see what the other machine pushed).
 #
 #   tools/bump.sh        writes it into version.properties (commit it with the step it numbers)
 #   tools/bump.sh -n     only says which number it would take
@@ -46,7 +46,9 @@ here=$(build_line < "$FILE")
 highest=$here
 echo "build numbers seen:"
 printf '  %-18s %s\n' "this checkout" "$here"
-for ref in main origin/main macos-port origin/macos-port; do
+# Every branch, here and on GitHub (2026-12-11: dev branches such as gain-test-1.5.2 build for
+# devices too, and the fixed list main / macos-port didn't see them - build 82 was used twice).
+for ref in $(git -C "$REPO" for-each-ref --format='%(refname:short)' refs/heads refs/remotes/origin | grep -Ev '^origin$|/HEAD$'); do
     n=$(build_in "$ref")
     printf '  %-18s %s\n' "$ref" "${n:--}"
     if [ -n "$n" ] && [ "$n" -gt "$highest" ]; then highest=$n; fi

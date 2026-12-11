@@ -267,7 +267,10 @@ enum Details {
             let lag = s.alignMs >= 0 ? f("analog lags HD1 by %.1f ms", s.alignMs) : f("analog is %.1f ms AHEAD of HD1", -s.alignMs)
             let sure = s.alignState == "ok" ? "" : " (unconfirmed)"
             let jumps = s.alignJumps > 0 ? ", changed \(s.alignJumps)×" : ""
-            text = lag + f(" (r %.2f), analog %+.1f dB", s.alignCorr, s.alignGainDb) + sure +
+            // 1.5.1: a station whose HD is its analog upside down - a negative r, and said so.
+            let r = s.alignInverted ? -s.alignCorr : s.alignCorr
+            let flipped = s.alignInverted ? ", HD polarity flipped" : ""
+            text = lag + f(" (r %.2f", r) + flipped + f("), analog %+.1f dB", s.alignGainDb) + sure +
                    "\n\(s.alignCount) measurement\(s.alignCount == 1 ? "" : "s") of \(s.alignTries)\(jumps)"
         }
         // M12 step 2: RDS against the HD's call sign.

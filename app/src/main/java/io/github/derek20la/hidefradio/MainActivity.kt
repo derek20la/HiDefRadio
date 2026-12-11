@@ -1420,8 +1420,12 @@ class MainActivity : AppCompatActivity() {
                           else f("analog is %.1f ms AHEAD of HD1", -s.alignMs)
                 val sure = if (s.alignState == "ok") "" else " (unconfirmed)"
                 val jumps = if (s.alignJumps > 0) ", changed ${s.alignJumps}×" else ""
-                f("%s (r %.2f), analog %+.1f dB%s\n%d measurement%s of %d%s",
-                  lag, s.alignCorr, s.alignGainDb, sure,
+                // 1.5.1: a station whose HD is its analog upside down - shown as a negative r
+                // ("r -0.97, HD polarity flipped"); the blend plays the HD inverted.
+                val r = if (s.alignInverted) -s.alignCorr else s.alignCorr
+                val flipped = if (s.alignInverted) ", HD polarity flipped" else ""
+                f("%s (r %.2f%s), analog %+.1f dB%s\n%d measurement%s of %d%s",
+                  lag, r, flipped, s.alignGainDb, sure,
                   s.alignCount, if (s.alignCount == 1) "" else "s", s.alignTries, jumps)
             }
         }
