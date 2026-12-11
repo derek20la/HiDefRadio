@@ -177,6 +177,11 @@ set_target_properties(HiDefRadio PROPERTIES
         MACOSX_BUNDLE_SHORT_VERSION_STRING ${HIDEF_APP_VERSION}
         MACOSX_BUNDLE_BUNDLE_VERSION ${HIDEF_BUILD})
 target_include_directories(HiDefRadio PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/app/CHidef)
+# P3 line (dev branch, 2026-12-11): the Swift code sees the dev build as #if HIDEF_DEV (the P3 and
+# AM MER rows of the signal details are shown only there).
+if (HIDEF_DEV)
+    target_compile_options(HiDefRadio PRIVATE $<$<COMPILE_LANGUAGE:Swift>:-DHIDEF_DEV>)
+endif()
 target_link_libraries(HiDefRadio PRIVATE macaudio)
 add_custom_command(TARGET HiDefRadio POST_BUILD
         COMMAND codesign --force --sign - $<TARGET_BUNDLE_DIR:HiDefRadio>

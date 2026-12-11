@@ -82,10 +82,13 @@ enum Details {
         var rows = stationRow(s, freqHz)
         rows += [
             Row(name: "Sync", value: state),
-            Row(name: "MER", value: s.am ? "- (AM sends none; see BER)"
+            Row(name: "MER", value: s.am ? amMer(s)
                                          : f("lower %.1f dB, upper %.1f dB", s.merLower, s.merUpper)),
             Row(name: "BER", value: "now \(Signal.percent(s.ber, 4)), avg \(Signal.percent(s.berAvg, 4))\n" +
                                     "min \(Signal.percent(s.berMin, 4)), max \(Signal.percent(s.berMax, 4))"),
+        ]
+        rows += p3Row(s)
+        rows += [
             Row(name: "Audio", value: "\(kbps), CRC errors \(s.crcErrors)"),
         ]
         rows += analogRow(s) + rdsRow(s, rbds: rbds) + alignRow(s) + blendRow(s)
@@ -163,6 +166,32 @@ enum Details {
     /// decimals only when needed: 87_750_000 -> "87.75".
     static func mhzText(_ hz: Int) -> String {
         hz % 100_000 == 0 ? f("%.1f", Double(hz) / 1_000_000.0) : f("%.2f", Double(hz) / 1_000_000.0)
+    }
+
+    /// P3 line (dev builds, 2026-12-11): on AM the MER row shows the primary carriers, measured by
+    /// our nrsc5 over the last ~15 s (AM sends no MER of its own). The release keeps its old text.
+    static func amMer(_ s: Signal) -> String {
+        #if HIDEF_DEV
+        if s.amWinFrames > 0 && s.amMerLower > -98 && s.amMerUpper > -98 {
+            return f("lower %.1f dB, upper %.1f dB", s.amMerLower, s.amMerUpper)
+        }
+        #endif
+        return "- (AM sends none; see BER)"
+    }
+
+    /// P3 line (dev builds, 2026-12-11): AM HD's enhanced layer (P3), only on a station that sends
+    /// it, over the last ~15 s: PDU headers fixed / all, audio packets with a good CRC, and the MER
+    /// of the secondary and tertiary carriers that carry it. "-" right after a sync loss.
+    static func p3Row(_ s: Signal) -> [Row] {
+        #if HIDEF_DEV
+        if !s.am || s.p3Frames == 0 { return [] }
+        if s.amWinFrames == 0 { return [Row(name: "P3", value: "-")] }
+        let audio = s.p3Pkt > 0 ? "\(Int((100.0 * Double(s.p3PktOk) / Double(s.p3Pkt)).rounded())) %" : "-"
+        return [Row(name: "P3", value: "headers \(s.p3HdrOk)/\(s.p3Hdr), audio \(audio)\n" +
+                                      f("MER secondary %.1f dB, tertiary %.1f dB", s.p3MerS, s.p3MerT))]
+        #else
+        return []
+        #endif
     }
 
     /// M11: the analog FM demodulator's numbers.
