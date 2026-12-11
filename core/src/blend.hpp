@@ -231,6 +231,7 @@ public:
         hdGood_.assign(HD_RING, 0);
         aWritten_ = 0; hdFrontier_ = 0; hdOldest_ = 0;
         play_ = 0; restart_ = true;
+        hdSign_ = 1.0f;
         state_ = ANALOG; ramp_ = 0; offset_ = 0; aligned_ = false;
         returns_ = 0; dwellUntil_ = 0; hdStreak_ = 0;
         matchDb_ = 0; matchTargetDb_ = 0;
@@ -403,6 +404,11 @@ public:
         if (al.accepted > 0) matchTargetDb_ = std::max(-MAX_MATCH_DB, std::min(MAX_MATCH_DB, -al.gainDb));
         else matchTargetDb_ = 0;
         if (foreign_) matchTargetDb_ = 0;                 // that measurement belongs to another programme
+        // 1.5.1 (the polarity fix): some stations' HD is their analog upside down (aligner.hpp,
+        // POLARITY_MARGIN). The HD is then inverted here, so the crossfade adds instead of
+        // cancelling. A new polarity is only taken up while the HD can't be heard (all analog),
+        // so the waveform never flips in mid-play; it is measured anew on every tune.
+        if (state_ == ANALOG && ramp_ == 0) hdSign_ = al.inverted ? -1.0f : 1.0f;
         decide(al, (long long)n);                         // state changes, once per read (every ~46 ms)
         const float aTarget = heardAnalog_ ? 1.0f : 0.0f; // the analog leg, heard or muted
         const float aStep = 1.0f / (float)FADE_FRAMES;
@@ -430,7 +436,7 @@ public:
                 float hl = 0, hr = 0;
                 if (h >= hdOldest_ && h < hdFrontier_) {
                     size_t slot = (size_t)(h % (long long)HD_RING);
-                    hl = hd_[slot * 2]; hr = hd_[slot * 2 + 1];
+                    hl = hdSign_ * hd_[slot * 2]; hr = hdSign_ * hd_[slot * 2 + 1];
                 }
                 l = (1 - g) * l + g * hl;
                 r = (1 - g) * r + g * hr;
@@ -773,6 +779,7 @@ private:
     int sameStation_ = SAME_UNKNOWN;                      // setSameStation
     // "The HD plays alone"
     bool foreign_ = false;                                // the analog is another station's (setAnalogForeign)
+    float hdSign_ = 1.0f;                                 // 1.5.1: -1 = play the HD inverted (aligner: Status::inverted)
     bool alone_ = false;                                  // ... and decideAlone() is in charge
     bool heardAnalog_ = true;                             // what stands in for the HD: the analog (true) or silence
     float aGain_ = 1.0f;                                  // the analog leg's gain, slewing to 1 (heard) or 0 (muted)

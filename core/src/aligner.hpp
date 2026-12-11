@@ -89,6 +89,8 @@ static const double HINT_AFTER_SECONDS  = 0.35;        //   (a bit more after: t
 static const double EXPECTED_D_SECONDS = 2.485;
 static const float  ACCEPT_CORR = 0.5f;                // below this = no match (two unrelated programmes give ~0-0.3;
                                                        // the same programme 0.9+, a heavily processed HD ~0.5-0.6)
+static const float  POLARITY_MARGIN = 0.08f;           // 1.5.1: a negative peak wins only if this much stronger ...
+static const float  POLARITY_RATIO  = 1.15f;           // ... and this many times as strong as the positive one
 static const int    KEEP_RESULTS = 9;                  // median over the last accepted results
 static const int    AGREE_FRAMES = 3;                  // two results this close = "ok" (3 frames = 0.07 ms)
 static const int    JUMP_FRAMES  = 200;                // a result this far from the median = the alignment changed
@@ -238,7 +240,8 @@ struct Result {
     double offsetFine = 0;        // the same with its fraction of a frame (for drift.hpp's line fit)
     long long at = 0;             // time line position of the MIDDLE of the analog stretch that was compared
     int   epoch = 0;              // Status::epoch when this was measured
-    float corr = 0;               // correlation coefficient at the peak (1 = identical)
+    float corr = 0;               // correlation coefficient at the peak (1 = identical); its strength when sign is -1
+    int   sign = 1;               // 1.5.1: -1 = the HD is the analog upside down (the peak was negative)
     float gainDb = 0;             // analog loudness relative to HD (dB, > 0 = analog louder)
     float dMs = 0;                // offset in real time, ms (block uncertainty removed)
     bool  usedHint = false;       // searched only around the remembered value
@@ -260,6 +263,8 @@ struct Status {
     long long offsetFrames = 0;   // median of the accepted results (content offset)
     float dMs = 0;                // ... in real time, ms
     float corr = 0;               // latest accepted correlation
+    bool  inverted = false;       // 1.5.1: the accepted results say the HD's polarity is the analog's opposite
+                                  // (blend.hpp then inverts the HD); measured anew on every tune
     float gainDb = 0;             // median analog-vs-HD loudness, dB
     long long hdFrames = 0;       // HD1 frames received since the tune
     long long analogFrames = 0;   // analog frames received since the tune
@@ -479,20 +484,31 @@ public:
         // it is three transforms - the "multiply the spectra" trick. 2,756 Hz keeps it small:
         // the 1.35 kHz low-pass in decimate() leaves enough of the programme to find it.)
         std::vector<float> ct = decimate(tmpl, COARSE_DECIM), cr = decimate(region, COARSE_DECIM);
-        float rCoarse = 0; long long kCoarse = 0;
-        if (!bestLag(ct, cr, 0, (long long)cr.size() - (long long)ct.size(), rCoarse, kCoarse, true))
+        float rCoarse = 0, rNeg = 0; long long kCoarse = 0, kNeg = 0;
+        if (!bestLag(ct, cr, 0, (long long)cr.size() - (long long)ct.size(), rCoarse, kCoarse, true, 1, &rNeg, &kNeg))
             return finish(out, 0, 0.0, a0, 0.f, corr, false, usedHint, 0.f, cover);
+        // 1.5.1 (the polarity fix, 2026-12-11): some stations' HD comes out with the opposite
+        // polarity to their analog - KIOZ 105.3, KyXy 96.5, KWFN 97.3 in San Diego: r -0.83 ... -0.98
+        // on the mono sum AND the stereo side, while the 20 LA stations output.c's fix was measured on,
+        // and other SD stations, give +0.85 ... +0.97. (Most likely the station's FM composite
+        // polarity: inverting it inverts L+R and L-R alike.) So FM also looks for the strongest
+        // NEGATIVE peak, and takes it only when it clearly beats the positive one - by POLARITY_MARGIN
+        // and by the factor POLARITY_RATIO (a processed station's phase rotators can give nearly equal
+        // + and - peaks a few ms apart; the positive one wins those, as before). AM compares loudness
+        // envelopes, which have no sign: unchanged. The blend inverts the HD when the sign is -1.
+        int sign = 1;
+        if (!envMode_ && rNeg >= std::max(rCoarse + POLARITY_MARGIN, rCoarse * POLARITY_RATIO)) { sign = -1; kCoarse = kNeg; }
         // ---- 2. fine: 11,025 Hz, direct, +-6 coarse steps around the peak ----
         long long kMid = kCoarse * COARSE_DECIM, span = 6 * COARSE_DECIM;
         long long kMax = (long long)region.size() - (long long)tmpl.size();
         long long kLo = std::max(0LL, kMid - span), kHi = std::min(kMax, kMid + span);
-        float rFine = 0; long long kFine = 0;
-        if (!bestLag(tmpl, region, kLo, kHi, rFine, kFine, false))
+        float rFine = 0; long long kFine = 0;                // rFine: the strength (sign x r)
+        if (!bestLag(tmpl, region, kLo, kHi, rFine, kFine, false, sign))
             return finish(out, 0, 0.0, a0, 0.f, corr, false, usedHint, 0.f, cover);
         // Parabola through the three points around the peak -> fraction of a sample.
         double frac = 0;
         if (kFine > kLo && kFine < kHi) {
-            double ym = corrAt(tmpl, region, kFine - 1), y0 = rFine, yp = corrAt(tmpl, region, kFine + 1);
+            double ym = sign * corrAt(tmpl, region, kFine - 1), y0 = rFine, yp = sign * corrAt(tmpl, region, kFine + 1);
             double den = ym - 2 * y0 + yp;
             if (den < 0) frac = 0.5 * (ym - yp) / den;
             frac = std::max(-0.5, std::min(0.5, frac));
@@ -516,7 +532,7 @@ public:
         const bool accepted = rFine >= ACCEPT_CORR && (!envMode_ || (cover >= ENV_MIN_COVER && std::fabs(gainDb) <= ENV_MAX_GAIN_DB));
         // FM only: not good enough on its own, but good enough to count towards a cluster (ACCEPT_WEAK).
         const bool weak = !envMode_ && !accepted && rFine >= ACCEPT_WEAK;
-        return finish(out, offsetFrames, offsetFine, a0, rFine, corr, accepted, usedHint, gainDb, cover, weak);
+        return finish(out, offsetFrames, offsetFine, a0, rFine, corr, accepted, usedHint, gainDb, cover, weak, sign);
     }
 
 private:
@@ -530,11 +546,12 @@ private:
     }
 
     bool finish(Result &out, long long offsetFrames, double offsetFine, long long a0, float r, long long corr,
-                bool accepted, bool usedHint, float gainDb, float cover, bool weak = false) {
+                bool accepted, bool usedHint, float gainDb, float cover, bool weak = false, int sign = 1) {
         std::lock_guard<std::mutex> lock(m_);
         status_.attempts++;
         out = Result();
         out.accepted = accepted; out.corr = r; out.offsetFrames = offsetFrames; out.gainDb = gainDb;
+        out.sign = sign;
         out.offsetFine = offsetFine;
         out.at = a0 + (long long)(TEMPLATE_SECONDS * FRAME_RATE) / 2;
         out.dMs = (float)((offsetFrames - corr) * 1000.0 / FRAME_RATE);
@@ -560,9 +577,10 @@ private:
             int best = 0; long long bestLo = 0;
             for (const Cand &a : cands_) {
                 long long lo = a.res.offsetFrames;
+                if (a.res.sign != sign) continue;                // 1.5.1: a cluster has one polarity
                 if (offsetFrames < lo || offsetFrames > lo + CLUSTER_FRAMES) continue;
                 int n = 0;
-                for (const Cand &b : cands_) if (b.res.offsetFrames >= lo && b.res.offsetFrames <= lo + CLUSTER_FRAMES) n++;
+                for (const Cand &b : cands_) if (b.res.sign == sign && b.res.offsetFrames >= lo && b.res.offsetFrames <= lo + CLUSTER_FRAMES) n++;
                 if (n > best) { best = n; bestLo = lo; }
             }
             out.cluster = best;
@@ -571,7 +589,7 @@ private:
                 cands_.back().inResults = true;                  // the newest = out, pushed below
                 for (size_t i = 0; i + 1 < cands_.size(); i++) {
                     Cand &a = cands_[i];
-                    if (!a.inResults && a.res.offsetFrames >= bestLo && a.res.offsetFrames <= bestLo + CLUSTER_FRAMES) {
+                    if (!a.inResults && a.res.sign == sign && a.res.offsetFrames >= bestLo && a.res.offsetFrames <= bestLo + CLUSTER_FRAMES) {
                         a.inResults = true;
                         joining.push_back(a.res);                // in time order
                     }
@@ -590,7 +608,8 @@ private:
                 jo.push_back(offsetFrames);
                 std::sort(jo.begin(), jo.end()); judge = jo[jo.size() / 2];
             }
-            if (!results_.empty() && std::llabs(judge - status_.offsetFrames) > jumpFrames_) {
+            // 1.5.1: a result of the other polarity is a different alignment too - start over the same way.
+            if (!results_.empty() && (std::llabs(judge - status_.offsetFrames) > jumpFrames_ || (sign < 0) != status_.inverted)) {
                 results_.clear();
                 status_.jumps++; status_.epoch++;
                 // The candidate list starts over too - with this cluster, which belongs to the new epoch.
@@ -601,6 +620,7 @@ private:
                 for (Result &q : joining) q.epoch = status_.epoch;
             }
             for (const Result &q : joining) results_.push_back(q);
+            status_.inverted = sign < 0;
             out.epoch = status_.epoch;
             results_.push_back(out);
             while (results_.size() > (size_t)KEEP_RESULTS) results_.erase(results_.begin());
@@ -680,13 +700,17 @@ private:
     }
 
     // Best lag in [kLo, kHi]; FFT-based when `useFft`, direct otherwise. Returns false if impossible.
+    // `sign` -1 (1.5.1, the polarity fix): the most NEGATIVE r instead, returned as its strength -r.
+    // `rNeg` / `kNeg` (FFT only): also the most negative r over the same lags (as its strength -r).
     static bool bestLag(const std::vector<float> &t, const std::vector<float> &s, long long kLo, long long kHi,
-                        float &rBest, long long &kBest, bool useFft) {
+                        float &rBest, long long &kBest, bool useFft, int sign = 1,
+                        float *rNeg = nullptr, long long *kNeg = nullptr) {
         if (t.empty() || kHi < kLo || (long long)s.size() < (long long)t.size() + kHi) return false;
         rBest = -2.f; kBest = kLo;
+        if (rNeg) { *rNeg = -2.f; *kNeg = kLo; }
         if (!useFft) {
             for (long long k = kLo; k <= kHi; k++) {
-                double r = corrAt(t, s, k);
+                double r = sign * corrAt(t, s, k);
                 if (r > rBest) { rBest = (float)r; kBest = k; }
             }
             return true;
@@ -706,6 +730,7 @@ private:
             double es = ps[(size_t)k + t.size()] - ps[(size_t)k];
             double r = (et > 0 && es > 1e-6 * et) ? ft[(size_t)k].real() / std::sqrt(et * es) : 0.0;
             if (r > rBest) { rBest = (float)r; kBest = k; }
+            if (rNeg && -r > *rNeg) { *rNeg = (float)-r; *kNeg = k; }
         }
         return true;
     }

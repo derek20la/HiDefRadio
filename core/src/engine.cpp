@@ -3233,8 +3233,10 @@ char *hidef_get_signal(void) {
         const char *state = a.state == 2 ? "ok" : a.state == 3 ? "nomatch" : a.state == 1 ? "measuring" : "waiting";
         snprintf(buf, sizeof(buf),
                  "alignState=%s\nalignMs=%.1f\nalignFrames=%lld\nalignCorr=%.3f\nalignGainDb=%.1f\n"
-                 "alignCount=%d\nalignTries=%d\nalignJumps=%d\nalignScatter=%d\nalignTol=%d\n",   // build 32: scatter (MAD) + tolerance, frames
-                 state, a.dMs, a.offsetFrames, a.corr, a.gainDb, a.accepted, a.attempts, a.jumps, a.scatterFrames, a.toleranceFrames);
+                 "alignCount=%d\nalignTries=%d\nalignJumps=%d\nalignScatter=%d\nalignTol=%d\n"   // build 32: scatter (MAD) + tolerance, frames
+                 "alignInverted=%d\n",                 // 1.5.1: 1 = the HD is the analog upside down (the blend inverts it)
+                 state, a.dMs, a.offsetFrames, a.corr, a.gainDb, a.accepted, a.attempts, a.jumps, a.scatterFrames, a.toleranceFrames,
+                 a.inverted ? 1 : 0);
         out += buf;
     }
     // Build 6: the clock correction (drift.hpp). clockState: off (nothing known, or the
@@ -3979,7 +3981,7 @@ int hidef_measure_alignment(void) {
         char weak[48] = "";                         // build 32: accepted as one of a cluster of weak results (aligner.hpp)
         if (r.weak) snprintf(weak, sizeof(weak), " (weak, cluster of %d)", r.cluster);
         LOGI("Alignment: analog lags HD1 by %.1f ms (offset %lld frames, r %.3f%s), analog %+.1f dB%s; dongle clock %+.1f ppm%s%s",
-             r.dMs, r.offsetFrames, r.corr, weak, r.gainDb, r.usedHint ? "" : " (full search)",
+             r.dMs, r.offsetFrames, r.sign < 0 ? -r.corr : r.corr, weak, r.gainDb, r.usedHint ? "" : " (full search)",
              d.clockPpm, d.state == 2 ? " (measured)" : d.state == 1 ? " (from the tuning offset)" : " (not corrected)", note);
         return 1;
     }

@@ -118,6 +118,7 @@ struct Signal: Sendable {
     var alignMs: Float { float("alignMs", 0) }
     var alignFrames: Int { int("alignFrames", 0) }
     var alignCorr: Float { float("alignCorr", 0) }
+    var alignInverted: Bool { bool("alignInverted") }  // 1.5.1: the HD is the analog upside down (the blend inverts it)
     var alignGainDb: Float { float("alignGainDb", 0) }
     var alignCount: Int { int("alignCount", 0) }
     var alignTries: Int { int("alignTries", 0) }
