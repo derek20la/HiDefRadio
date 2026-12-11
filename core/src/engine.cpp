@@ -152,6 +152,32 @@ static long long msSince(Clock::time_point start) {
 // "synced" for this long after a loss, so the display doesn't flicker.
 static const long long SYNC_GRACE_MS = 1500;
 
+// P3 line (dev builds, 2026-12-11): the figures nrsc5 sends once per AM frame (8 blocks, ~1.49 s;
+// NRSC5_EVENT_AM_FRAME), added up - over the whole tune, and over the last AM_WINDOW frames (~15 s,
+// cleared when the sync is lost, so the window never shows an old moment). MER is added as error
+// sums, not as dB: 10 log10(symbols / summed error), over all the frames together.
+static const int AM_WINDOW = 10;
+struct AmFigures {
+    int frames = 0, p3Frames = 0;              // AM frames, and those with a P3 frame decoded
+    double p1Bits = 0, p1Errors = 0, p3Bits = 0, p3Errors = 0;
+    double merErr[4] = {0, 0, 0, 0};           // primary lower, primary upper, secondary, tertiary
+    double merCount[4] = {0, 0, 0, 0};
+    long long hdrOk[2] = {0, 0}, hdrBad[2] = {0, 0}, pkt[2] = {0, 0}, pktOk[2] = {0, 0};   // [0] P1, [1] P3
+    long long p3Enhanced = 0;                  // P3 headers of stream 1 (the enhanced layer)
+
+    void add(const AmFigures &f) {
+        frames += f.frames; p3Frames += f.p3Frames;
+        p1Bits += f.p1Bits; p1Errors += f.p1Errors; p3Bits += f.p3Bits; p3Errors += f.p3Errors;
+        for (int g = 0; g < 4; g++) { merErr[g] += f.merErr[g]; merCount[g] += f.merCount[g]; }
+        for (int c = 0; c < 2; c++) { hdrOk[c] += f.hdrOk[c]; hdrBad[c] += f.hdrBad[c]; pkt[c] += f.pkt[c]; pktOk[c] += f.pktOk[c]; }
+        p3Enhanced += f.p3Enhanced;
+    }
+    float merDb(int g) const {                 // -99 = no symbols
+        return merCount[g] > 0 && merErr[g] > 0 ? (float)(10.0 * std::log10(merCount[g] / merErr[g])) : -99.0f;
+    }
+    static float ratio(double n, double d) { return d > 0 ? (float)(n / d) : -1.0f; }   // -1 = nothing yet
+};
+
 // What nrsc5 has told us so far. Written by the decoder callback (streaming
 // thread), read by getStatusNative() (UI thread) -> protected by g_statusMutex.
 struct DecoderStatus {
@@ -172,6 +198,12 @@ struct DecoderStatus {
     std::string stationName;    // e.g. "KIIS"
     std::string slogan;
     ProgramInfo programs[MAX_PROGRAMS];   // 9b: one entry per program (HD1..HD8)
+    // P3 line (dev builds, 2026-12-11): AM frame figures - since the tune, and the last AM_WINDOW
+    // frames (a ring; amWindowN of them filled, amWindowNext = where the next one goes).
+    AmFigures amTotal;
+    AmFigures amWindow[AM_WINDOW];
+    int amWindowN = 0, amWindowNext = 0;
+    bool amP3Now = false;                 // the latest AM frame carried P3
 };
 static DecoderStatus g_status;
 static std::mutex g_statusMutex;
@@ -1060,6 +1092,9 @@ static void onNrsc5Event(const nrsc5_event_t *evt, void * /* opaque */) {
         case NRSC5_EVENT_LOST_SYNC:
             st.synced = false;
             st.lostSyncAt = Clock::now();                     // 9d: grace period starts
+            st.amWindowN = 0;                                 // P3 line: the window starts again
+            st.amWindowNext = 0;
+            st.amP3Now = false;
             LOGI("LOST SYNC");
             break;
         case NRSC5_EVENT_MER:
@@ -1083,6 +1118,30 @@ static void onNrsc5Event(const nrsc5_event_t *evt, void * /* opaque */) {
             st.berSum += st.ber;
             st.berCount++;
             break;
+        case NRSC5_EVENT_AM_FRAME: {
+            // P3 line (dev builds, 2026-12-11): one AM frame's figures (see AmFigures).
+            AmFigures f;
+            f.frames = 1;
+            f.p3Frames = evt->am_frame.p3 ? 1 : 0;
+            f.p1Bits = evt->am_frame.p1_bits;
+            f.p1Errors = evt->am_frame.p1_errors;
+            f.p3Bits = evt->am_frame.p3_bits;
+            f.p3Errors = evt->am_frame.p3_errors;
+            for (int g = 0; g < 4; g++) { f.merErr[g] = evt->am_frame.mer_err[g]; f.merCount[g] = evt->am_frame.mer_count[g]; }
+            for (int c = 0; c < 2; c++) {
+                f.hdrOk[c] = evt->am_frame.hdr_ok[c];
+                f.hdrBad[c] = evt->am_frame.hdr_bad[c];
+                f.pkt[c] = evt->am_frame.pkt[c];
+                f.pktOk[c] = evt->am_frame.pkt_ok[c];
+            }
+            f.p3Enhanced = evt->am_frame.p3_enhanced;
+            st.amTotal.add(f);
+            st.amWindow[st.amWindowNext] = f;
+            st.amWindowNext = (st.amWindowNext + 1) % AM_WINDOW;
+            if (st.amWindowN < AM_WINDOW) st.amWindowN++;
+            st.amP3Now = evt->am_frame.p3 != 0;
+            break;
+        }
         case NRSC5_EVENT_HDC:
             // 9d: one packet of compressed audio (before decoding). Used for the
             // bit rate, and to count damaged packets (CRC errors).
@@ -3059,6 +3118,14 @@ char *hidef_get_programs(void) {
 //   syncMs, audioMs  - ms from tuning to first sync / first audio (-1 = not yet)
 //   tunedMs          - ms since tuning
 //   station, slogan  - text from the station (may be empty)
+//   P3 line (dev builds, 2026-12-11), AM only - from NRSC5_EVENT_AM_FRAME (see AmFigures):
+//   amFrames, p3Frames - AM frames since the tune, and those that carried P3; p3 1/0 = the latest did
+//   over the last AM_WINDOW frames (~15 s; amWinFrames of them): amMerLower, amMerUpper (primary
+//     carriers, true sides, dB), p3MerS, p3MerT (secondary, tertiary), p3HdrOk/p3Hdr,
+//     p3PktOk/p3Pkt (P3 headers fixed / all, audio packets with a good CRC / all), p1Ber, p3Ber
+//     (0..1, re-encoded Viterbi output: underestimates when the decode fails), p3Enh
+//   the same since the tune: amTot*, p3Tot*, p1Tot* (also P1 headers and packets)
+//   MER -99.0 = no symbols, BER -1 = no bits yet
 char *hidef_get_signal(void) {
     DecoderStatus st;
     {
@@ -3100,6 +3167,30 @@ char *hidef_get_signal(void) {
              src == SOURCE_ANALOG ? "analog" : src == SOURCE_AUTO ? "auto" : "hd", demodWanted() ? 1 : 0,
              g_fmCarrierDb.load(), g_fmQuietDb.load(), g_fmOffsetHz.load(), g_fmLoadPct.load(), g_hdLoadPct.load());
     out += buf;
+    // P3 line (dev builds, 2026-12-11): the AM frame figures (see the list above).
+    {
+        AmFigures w;
+        for (int i = 0; i < st.amWindowN; i++) w.add(st.amWindow[i]);
+        const AmFigures &t = st.amTotal;
+        snprintf(buf, sizeof(buf),
+                 "amFrames=%d\np3Frames=%d\np3=%d\namWinFrames=%d\n"
+                 "amMerLower=%.1f\namMerUpper=%.1f\np3MerS=%.1f\np3MerT=%.1f\n"
+                 "p3HdrOk=%lld\np3Hdr=%lld\np3PktOk=%lld\np3Pkt=%lld\np1Ber=%.6f\np3Ber=%.6f\np3Enh=%lld\n",
+                 t.frames, t.p3Frames, st.amP3Now ? 1 : 0, w.frames,
+                 w.merDb(0), w.merDb(1), w.merDb(2), w.merDb(3),
+                 w.hdrOk[1], w.hdrOk[1] + w.hdrBad[1], w.pktOk[1], w.pkt[1],
+                 AmFigures::ratio(w.p1Errors, w.p1Bits), AmFigures::ratio(w.p3Errors, w.p3Bits), w.p3Enhanced);
+        out += buf;
+        snprintf(buf, sizeof(buf),
+                 "amTotMerLower=%.1f\namTotMerUpper=%.1f\np3TotMerS=%.1f\np3TotMerT=%.1f\n"
+                 "p3TotHdrOk=%lld\np3TotHdr=%lld\np3TotPktOk=%lld\np3TotPkt=%lld\np1TotBer=%.6f\np3TotBer=%.6f\np3TotEnh=%lld\n"
+                 "p1TotHdrOk=%lld\np1TotHdr=%lld\np1TotPktOk=%lld\np1TotPkt=%lld\n",
+                 t.merDb(0), t.merDb(1), t.merDb(2), t.merDb(3),
+                 t.hdrOk[1], t.hdrOk[1] + t.hdrBad[1], t.pktOk[1], t.pkt[1],
+                 AmFigures::ratio(t.p1Errors, t.p1Bits), AmFigures::ratio(t.p3Errors, t.p3Bits), t.p3Enhanced,
+                 t.hdrOk[0], t.hdrOk[0] + t.hdrBad[0], t.pktOk[0], t.pkt[0]);
+        out += buf;
+    }
     // Build 12: where the streaming thread ran in the last second - its core, that core's
     // clock speed and the fastest core's top speed (MHz; -1 = the phone doesn't say).
     snprintf(buf, sizeof(buf), "cpuCore=%d\ncpuMhz=%d\ncpuMaxMhz=%d\n", g_cpuCore.load(), g_cpuMhz.load(), g_cpuMaxMhz.load());

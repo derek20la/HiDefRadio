@@ -230,6 +230,25 @@ int main(int argc, char **argv) {
         }
         printf("---- speed test ----\n%s\n----\n", text(hidef_get_speed_test()).c_str());
     }
+    if (getenv("P3")) {
+        // P3 line (dev builds, 2026-12-11): the AM frame figures since the tune, and the last
+        // ~15 s window, as the signal text gives them to the apps. Only with P3=1, so the
+        // regression outputs stay as they are.
+        std::string sig = text(hidef_get_signal());
+        std::map<std::string, std::string> kv; std::stringstream ss(sig); std::string line;
+        while (getline(ss, line)) { size_t eq = line.find('='); if (eq != std::string::npos) kv[line.substr(0, eq)] = line.substr(eq + 1); }
+        auto k = [&](const char *key) { return kv[key].c_str(); };
+        printf("P3 since tune: AM frames %s, with P3 %s; P3 headers %s/%s, packets CRC ok %s/%s, stream 1 headers %s; "
+               "MER primary %s / %s, secondary %s, tertiary %s dB; BER P1 %s, P3 %s; "
+               "P1 headers %s/%s, packets CRC ok %s/%s\n",
+               k("amFrames"), k("p3Frames"), k("p3TotHdrOk"), k("p3TotHdr"), k("p3TotPktOk"), k("p3TotPkt"), k("p3TotEnh"),
+               k("amTotMerLower"), k("amTotMerUpper"), k("p3TotMerS"), k("p3TotMerT"), k("p1TotBer"), k("p3TotBer"),
+               k("p1TotHdrOk"), k("p1TotHdr"), k("p1TotPktOk"), k("p1TotPkt"));
+        printf("P3 last %s frames: P3 headers %s/%s, packets CRC ok %s/%s; MER primary %s / %s, secondary %s, tertiary %s dB; "
+               "BER P1 %s, P3 %s\n",
+               k("amWinFrames"), k("p3HdrOk"), k("p3Hdr"), k("p3PktOk"), k("p3Pkt"),
+               k("amMerLower"), k("amMerUpper"), k("p3MerS"), k("p3MerT"), k("p1Ber"), k("p3Ber"));
+    }
     hidef_stop_stream();
     if (int64_t r[2]; hidef_take_iq_record(r))      // 1.3: a recording still going on ends with the stream
         printf("IQ recording saved: %lld bytes, reason %lld\n", (long long)r[0], (long long)r[1]);
