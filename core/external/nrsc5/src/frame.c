@@ -532,6 +532,8 @@ void frame_process(frame_t *st, size_t length, logical_channel_t lc)
 {
     unsigned int offset = 0;
     unsigned int audio_end = length;
+    // HiDef Radio patch (2026-12-11, the dev builds' P3 line): which count (frame.h) - 0 P1, 1 P3.
+    const int count_lc = lc == P1_LOGICAL_CHANNEL ? 0 : lc == P3_LOGICAL_CHANNEL ? 1 : -1;
 
     if (has_fixed(st))
         audio_end = process_fixed_data(st, length, lc);
@@ -549,6 +551,7 @@ void frame_process(frame_t *st, size_t length, logical_channel_t lc)
 
         if (!fix_header(st, st->buffer + offset))
         {
+            if (count_lc >= 0) st->am_hdr_bad[count_lc]++;     // HiDef Radio patch (2026-12-11)
             // go back to coarse sync if we fail to decode any audio packets in a P1 frame
             // HiDef Radio patch (2026-11-16): on AM, only after HIDEF_AM_BAD_P1 such frames in a
             // row (see the note above frame_process). FM is as it was: the first one.
@@ -565,6 +568,12 @@ void frame_process(frame_t *st, size_t length, logical_channel_t lc)
             st->bad_p1_am = 0;                                  // a readable header: the count starts again
 
         parse_header(st->buffer + offset, &hdr);
+        if (count_lc >= 0)                                      // HiDef Radio patch (2026-12-11)
+        {
+            st->am_hdr_ok[count_lc]++;
+            if (count_lc == 1 && hdr.stream_id == 1)
+                st->am_p3_enhanced++;
+        }
         offset += 14;
         lc_bits = calc_lc_bits(&hdr);
         loc_bytes = ((lc_bits * hdr.nop) + 4) / 8;
@@ -648,6 +657,12 @@ void frame_process(frame_t *st, size_t length, logical_channel_t lc)
             ref.seq = seq;
             ref.flags = PACKET_FLAG_NONE;
 
+            if (count_lc >= 0)                                  // HiDef Radio patch (2026-12-11)
+            {
+                st->am_pkt[count_lc]++;
+                if (crc == 0)
+                    st->am_pkt_ok[count_lc]++;
+            }
             if (crc != 0)
                 ref.flags |= PACKET_FLAG_CRC_ERROR;
             if (j == 0 && hdr.pfirst)
@@ -737,6 +752,19 @@ void frame_push(frame_t *st, uint8_t *bits, size_t length, logical_channel_t lc)
     frame_process(st, ptr - st->buffer, lc);
 }
 
+// HiDef Radio patch (2026-12-11, the dev builds' P3 line): clear the counts (frame.h).
+void frame_am_counts_clear(frame_t *st)
+{
+    for (int c = 0; c < 2; c++)
+    {
+        st->am_hdr_ok[c] = 0;
+        st->am_hdr_bad[c] = 0;
+        st->am_pkt[c] = 0;
+        st->am_pkt_ok[c] = 0;
+    }
+    st->am_p3_enhanced = 0;
+}
+
 void frame_reset(frame_t *st)
 {
     for (int prog = 0; prog < MAX_PROGRAMS; prog++)
@@ -752,6 +780,7 @@ void frame_reset(frame_t *st)
 
     st->pci = 0;
     st->bad_p1_am = 0;
+    frame_am_counts_clear(st);          // HiDef Radio patch (2026-12-11)
     for (int prog = 0; prog < MAX_PROGRAMS; prog++)
     {
         st->psd_idx[prog] = -1;

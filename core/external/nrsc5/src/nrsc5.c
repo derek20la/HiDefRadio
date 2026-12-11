@@ -757,6 +757,12 @@ void nrsc5_report_ber(nrsc5_t *st, float cber)
     nrsc5_report(st, &evt);
 }
 
+// HiDef Radio patch (2026-12-11): the AM frame's figures (decode.c fills them in).
+void nrsc5_report_am_frame(nrsc5_t *st, const nrsc5_event_t *evt)
+{
+    nrsc5_report(st, evt);
+}
+
 void nrsc5_report_stream(nrsc5_t *st, uint16_t seq, unsigned int size, const uint8_t *data,
                          nrsc5_sig_service_t *service, nrsc5_sig_component_t *component)
 {

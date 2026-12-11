@@ -504,10 +504,45 @@ void decode_process_pids_am(decode_t *st, const uint8_t* sbit)
     pids_frame_push(&st->pids, st->scrambler_pids);
 }
 
+// HiDef Radio patch (2026-12-11, the dev builds' P3 line): the AM frame's figures, after its BER:
+// the bit errors split into P1 and P3, the MER per carrier group (sync.c) and what became of the
+// frames (frame.c). Then the counts start again. Nothing here changes the decoding.
+static void report_am_frame(decode_t *st, unsigned int total_frame_length)
+{
+    sync_t *sy = &st->input->sync;
+    frame_t *fr = &st->input->frame;
+    nrsc5_event_t evt;
+
+    memset(&evt, 0, sizeof(evt));
+    evt.event = NRSC5_EVENT_AM_FRAME;
+    evt.am_frame.p3 = !sy->rdbi;
+    evt.am_frame.p1_bits = 8 * P1_FRAME_LEN_ENCODED_AM;
+    evt.am_frame.p1_errors = st->am_errors - st->am_p3_errors;
+    evt.am_frame.p3_bits = total_frame_length - 8 * P1_FRAME_LEN_ENCODED_AM;
+    evt.am_frame.p3_errors = st->am_p3_errors;
+    for (int g = 0; g < 4; g++)
+    {
+        evt.am_frame.mer_err[g] = sy->am_mer_err[g];
+        evt.am_frame.mer_count[g] = sy->am_mer_cnt[g];
+    }
+    for (int c = 0; c < 2; c++)
+    {
+        evt.am_frame.hdr_ok[c] = fr->am_hdr_ok[c];
+        evt.am_frame.hdr_bad[c] = fr->am_hdr_bad[c];
+        evt.am_frame.pkt[c] = fr->am_pkt[c];
+        evt.am_frame.pkt_ok[c] = fr->am_pkt_ok[c];
+    }
+    evt.am_frame.p3_enhanced = fr->am_p3_enhanced;
+    nrsc5_report_am_frame(st->input->radio, &evt);
+}
+
 void decode_process_p1_p3_am(decode_t *st, const unsigned int bc)
 {
     if (bc == 0)
+    {
         st->am_errors = 0;
+        st->am_p3_errors = 0;           // HiDef Radio patch (2026-12-11)
+    }
 
     if (st->am_diversity_wait == 0)
     {
@@ -526,7 +561,8 @@ void decode_process_p1_p3_am(decode_t *st, const unsigned int bc)
                 {
                     total_frame_length += P3_FRAME_LEN_ENCODED_MA1;
                     nrsc5_conv_decode_e2_e3(st->viterbi_p3_am, st->scrambler_p3_am, P3_FRAME_LEN_MA1);
-                    st->am_errors += bit_errors_e2(st->viterbi_p3_am, st->scrambler_p3_am, P3_FRAME_LEN_MA1);
+                    st->am_p3_errors = bit_errors_e2(st->viterbi_p3_am, st->scrambler_p3_am, P3_FRAME_LEN_MA1);   // HiDef Radio patch (2026-12-11): kept apart too
+                    st->am_errors += st->am_p3_errors;
                     descramble(st->scrambler_p3_am, P3_FRAME_LEN_MA1);
                     frame_push(&st->input->frame, st->scrambler_p3_am, P3_FRAME_LEN_MA1, P3_LOGICAL_CHANNEL);
                 }
@@ -534,18 +570,24 @@ void decode_process_p1_p3_am(decode_t *st, const unsigned int bc)
                 {
                     total_frame_length += P3_FRAME_LEN_ENCODED_MA3;
                     nrsc5_conv_decode_e1(st->viterbi_p3_am, st->scrambler_p3_am, P3_FRAME_LEN_MA3);
-                    st->am_errors += bit_errors_e1(st->viterbi_p3_am, st->scrambler_p3_am, P3_FRAME_LEN_MA3);
+                    st->am_p3_errors = bit_errors_e1(st->viterbi_p3_am, st->scrambler_p3_am, P3_FRAME_LEN_MA3);   // HiDef Radio patch (2026-12-11): kept apart too
+                    st->am_errors += st->am_p3_errors;
                     descramble(st->scrambler_p3_am, P3_FRAME_LEN_MA3);
                     frame_push(&st->input->frame, st->scrambler_p3_am, P3_FRAME_LEN_MA3, P3_LOGICAL_CHANNEL);
                 }
             }
 
             nrsc5_report_ber(st->input->radio, (float) st->am_errors / (float) total_frame_length);
+            report_am_frame(st, total_frame_length);      // HiDef Radio patch (2026-12-11)
         }
     }
 
     if (bc == 7)
     {
+        // HiDef Radio patch (2026-12-11): the next AM frame's counts start from zero (also while
+        // the diversity delay fills, when nothing was reported).
+        sync_am_mer_clear(&st->input->sync);
+        frame_am_counts_clear(&st->input->frame);
         interleaver_ma1(st);
 
         if (st->am_diversity_wait > 0)
@@ -566,6 +608,7 @@ void decode_reset(decode_t *st)
     st->idx_pm = 0;
     st->started_pm = 0;
     st->am_errors = 0;
+    st->am_p3_errors = 0;               // HiDef Radio patch (2026-12-11)
     st->am_diversity_wait = 4;
     interleaver_iv_reset(&st->interleaver_px1);
     interleaver_iv_reset(&st->interleaver_px2);

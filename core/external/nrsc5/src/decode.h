@@ -27,6 +27,7 @@ typedef struct
     uint8_t buffer_s[PARTITION_WIDTH_AM * BLKSZ * 8];
     uint8_t buffer_t[PARTITION_WIDTH_AM * BLKSZ * 8];
     unsigned int am_errors;
+    unsigned int am_p3_errors;    // HiDef Radio patch (2026-12-11): the P3 part of am_errors (the dev builds' P3 line)
     unsigned int am_diversity_wait;
 
     uint8_t bl[18000];

@@ -742,6 +742,63 @@ void sync_process_fm(sync_t *st)
     }
 }
 
+// HiDef Radio patch (2026-12-11, the dev builds' P3 line): AM MER per carrier group. The
+// equalized symbols sit on a grid of half-integers (training symbols at +-2.5 / +-1.5 / +-0.5, see
+// the *_mult below): the error is the distance to the nearest point of the group's constellation,
+// its power divided by the constellation's average power (64-QAM 10.5, 16-QAM 2.5, QPSK 0.5).
+// Training symbols are left out. Only reads the buffer: the decoding is the same, bit for bit.
+static float am_mer_nearest(float v, float maxv)
+{
+    float r = floorf(v) + 0.5f;
+    if (r > maxv) r = maxv;
+    if (r < -maxv) r = -maxv;
+    return r;
+}
+
+static void am_mer_add(sync_t *st, int g, float complex c, float maxv, float pavg)
+{
+    float dr = crealf(c) - am_mer_nearest(crealf(c), maxv);
+    float di = cimagf(c) - am_mer_nearest(cimagf(c), maxv);
+    st->am_mer_err[g] += (dr * dr + di * di) / pavg;
+    st->am_mer_cnt[g]++;
+}
+
+static void am_mer_block(sync_t *st, int primary_index, int secondary_index, int tertiary_index)
+{
+    const int ma1 = st->psmi != SERVICE_MODE_MA3;
+    for (int col = 0; col < PARTITION_WIDTH_AM; col++)
+    {
+        const int train1 = (5 + 11*col) % 32;
+        const int train2 = (21 + 11*col) % 32;
+        for (int n = 0; n < BLKSZ; n++)
+        {
+            if (n == train1 || n == train2)
+                continue;
+            am_mer_add(st, 0, st->buffer[CENTER_AM - primary_index - col][n], 3.5f, 10.5f);
+            am_mer_add(st, 1, st->buffer[CENTER_AM + primary_index + col][n], 3.5f, 10.5f);
+            if (ma1)
+            {
+                am_mer_add(st, 2, st->buffer[CENTER_AM + secondary_index + col][n], 1.5f, 2.5f);
+                am_mer_add(st, 3, st->buffer[CENTER_AM + tertiary_index + col][n], 0.5f, 0.5f);
+            }
+            else
+            {
+                am_mer_add(st, 2, st->buffer[CENTER_AM + secondary_index + col][n], 3.5f, 10.5f);
+                am_mer_add(st, 3, st->buffer[CENTER_AM - tertiary_index - col][n], 3.5f, 10.5f);
+            }
+        }
+    }
+}
+
+void sync_am_mer_clear(sync_t *st)
+{
+    for (int g = 0; g < 4; g++)
+    {
+        st->am_mer_err[g] = 0;
+        st->am_mer_cnt[g] = 0;
+    }
+}
+
 void sync_process_am(sync_t *st)
 {
     int offset;
@@ -794,6 +851,7 @@ void sync_process_am(sync_t *st)
             input_set_sync_state(st->input, SYNC_STATE_FINE);
             decode_reset(&st->input->decode);
             frame_reset(&st->input->frame);
+            sync_am_mer_clear(st);          // HiDef Radio patch (2026-12-11): a new frame count starts
             st->offset_history = 0;
         }
     }
@@ -890,6 +948,8 @@ void sync_process_am(sync_t *st)
             }
         }
 
+        am_mer_block(st, primary_index, secondary_index, tertiary_index);   // HiDef Radio patch (2026-12-11)
+
         decode_push_pl_pu_s_t(
             &st->input->decode,
             pl, pu, s, t, st->bc
@@ -960,6 +1020,7 @@ void sync_reset(sync_t *st)
     st->mer_cnt = 0;
     st->error_lb = 0;
     st->error_ub = 0;
+    sync_am_mer_clear(st);          // HiDef Radio patch (2026-12-11)
 }
 
 void sync_init(sync_t *st, input_t *input)
