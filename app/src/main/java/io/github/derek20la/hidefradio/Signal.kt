@@ -154,6 +154,18 @@ data class Signal(
     //   "rest" = it gets none          "look" = one of the short looks between two rests
     val hdSearch: String,
     val hdLookIn: Int,        // while resting: seconds until the next look
+    // P3 line (dev builds, 2026-12-11): AM figures over the last ~15 s (engine.cpp, AmFigures).
+    // Shown only by the debug build (MainActivity.amMer / p3Row).
+    val p3Frames: Int = 0,          // AM frames that carried P3 since the tune
+    val amWinFrames: Int = 0,       // AM frames in the window (0 = none since the sync)
+    val amMerLower: Float = -99f,   // primary carriers, true sides, dB (-99 = none)
+    val amMerUpper: Float = -99f,
+    val p3MerS: Float = -99f,       // secondary / tertiary carriers, dB
+    val p3MerT: Float = -99f,
+    val p3HdrOk: Int = 0,           // P3 headers fixed / all
+    val p3Hdr: Int = 0,
+    val p3PktOk: Int = 0,           // P3 audio packets with a good CRC / all
+    val p3Pkt: Int = 0,
 ) {
     /** Build 9: the HD search has gone to rest on this station (resting, or taking a look). */
     val hdResting: Boolean
@@ -370,6 +382,16 @@ data class Signal(
                 sourceLost = bool("sourceLost"),                       // 1.2
                 hdSearch = str("hdSearch").ifEmpty { "on" },           // build 9
                 hdLookIn = long("hdLookIn", 0).toInt(),
+                p3Frames = long("p3Frames", 0).toInt(),                // P3 line (dev builds)
+                amWinFrames = long("amWinFrames", 0).toInt(),
+                amMerLower = float("amMerLower", -99f),
+                amMerUpper = float("amMerUpper", -99f),
+                p3MerS = float("p3MerS", -99f),
+                p3MerT = float("p3MerT", -99f),
+                p3HdrOk = long("p3HdrOk", 0).toInt(),
+                p3Hdr = long("p3Hdr", 0).toInt(),
+                p3PktOk = long("p3PktOk", 0).toInt(),
+                p3Pkt = long("p3Pkt", 0).toInt(),
             )
         }
 
