@@ -73,6 +73,16 @@ android {
         getByName("debug") {
             applicationIdSuffix = ".debug"
             versionNameSuffix = "-dev"
+            // 1.5.2: the R8 test - `gradlew assembleDebug -PhidefR8` gives the one dev app the release
+            // build's R8 and keep rules, so every feature can be tried minified on the phone first.
+            if (project.hasProperty("hidefR8")) {
+                optimization {
+                    enable = true
+                    keepRules {
+                        files.add(file("proguard-rules.pro"))
+                    }
+                }
+            }
         }
         release {
             // 1.5.2 (Google Play's DEX rule, enforced from Feb 15, 2027: > 10 MB of DEX needs >= 25 %
