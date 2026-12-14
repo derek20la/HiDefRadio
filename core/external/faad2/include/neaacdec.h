@@ -197,6 +197,10 @@ typedef struct NeAACDecFrameInfo
 
     /* PS: 0: off, 1: on */
     unsigned char ps;
+
+    /* HiDef Radio: AM HD enhanced layer in this frame (NeAACDecDecodeHDC):
+       0: no enhanced packet given, 1: used, 2: given but could not be decoded */
+    unsigned char hdc_enhanced;
 } NeAACDecFrameInfo;
 
 NEAACDECAPI char* NeAACDecGetErrorMessage(unsigned char errcode);

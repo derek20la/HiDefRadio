@@ -24,6 +24,7 @@ struct nrsc5_t
     int mode;
     int gain;
     int auto_gain;
+    int enhanced_audio;   // HiDef Radio patch (2026-12-13): decode the AM HD enhanced layer (P3)
     int stopped;
     int worker_stopped;
     int closed;

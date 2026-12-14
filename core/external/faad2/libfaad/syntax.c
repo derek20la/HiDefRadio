@@ -693,6 +693,7 @@ static void hdc_enhanced_block(NeAACDecStruct *hDecoder, NeAACDecFrameInfo *hInf
     }
     if (!enh_ok)
         hdc_neutral_enhanced(hDecoder, ics, &cpe, spec_data1, spec_data2);
+    hInfo->hdc_enhanced = enh_ok ? 1 : (hDecoder->hdc_enh_buf ? 2 : 0);
 
     hDecoder->hdc_enh_sbr_ld = NULL;
     if (enh_ok && faad_getbits(&enh, 4) == 0xD)

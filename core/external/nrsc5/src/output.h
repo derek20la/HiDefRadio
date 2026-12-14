@@ -116,12 +116,42 @@ typedef struct
     int audio_offset;
 } elastic_buffer_t;
 
+// HiDef Radio patch (2026-12-13): AM HD enhanced layer (P3, stream 1).
+// Enhanced packets arrive about one AM frame (16..79 core packets) before the core
+// packet they belong to, in bursts. The 64-slot elastic buffer is too short to hold
+// them until then, so finished enhanced packets are kept in this ring, each with its
+// sequence number and an arrival stamp (how many core packets had arrived by then).
+// 256 entries also hold a two-frame lead (about 112 packets) plus the core's wait.
+#define ENH_RING_LEN 256
+#define ENH_MAX_PKT 1024
+
+typedef struct
+{
+    unsigned int used;
+    unsigned int seq;
+    unsigned int arrival;
+    unsigned int size;
+    uint8_t data[ENH_MAX_PKT];
+} enh_packet_t;
+
 typedef struct
 {
     nrsc5_t *radio;
     elastic_buffer_t elastic[MAX_PROGRAMS][MAX_STREAMS];
+    // HiDef Radio patch (2026-12-13): AM HD enhanced layer, program 0 only (AM has one program)
+    unsigned int core_arrivals;
+    unsigned int core_arrival_at[ELASTIC_BUFFER_LEN];
+    unsigned int enh_front_arrival[ELASTIC_BUFFER_LEN];
+    enh_packet_t enh_ring[ENH_RING_LEN];
+    unsigned int enh_ring_next;
+    unsigned int enh_history;
+    unsigned int enh_window;          // 0: lead 16..79 (one AM frame), 1: lead 80..143 (two)
+    unsigned int enh_eval_frames;
+    unsigned int enh_eval_fails;
+    int enh_window_fails[2];          // failures per 64 frames last seen in each window, -1 = not tried
 #ifdef HAVE_FAAD2
     NeAACDecHandle aacdec[MAX_PROGRAMS];
+    int aacdec_enh[MAX_PROGRAMS];
     int16_t silence[NRSC5_AUDIO_FRAME_SAMPLES * 2];
 #endif
     sig_service_t services[MAX_SIG_SERVICES];

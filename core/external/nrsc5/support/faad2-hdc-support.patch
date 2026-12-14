@@ -56,7 +56,7 @@ index 895ed18..18aefb7 100644
                          showHelp = 1;
                      }
 diff --git a/include/neaacdec.h b/include/neaacdec.h
-index f7d5f67..20adc18 100644
+index f7d5f67..a51d30f 100644
 --- a/include/neaacdec.h
 +++ b/include/neaacdec.h
 @@ -60,7 +60,7 @@ extern "C" {
@@ -76,7 +76,18 @@ index f7d5f67..20adc18 100644
  
  /* header types */
  #define RAW        0
-@@ -227,6 +228,22 @@ NEAACDECAPI char NeAACDecInit2(NeAACDecHandle hDecoder,
+@@ -196,6 +197,10 @@ typedef struct NeAACDecFrameInfo
+ 
+     /* PS: 0: off, 1: on */
+     unsigned char ps;
++
++    /* HiDef Radio: AM HD enhanced layer in this frame (NeAACDecDecodeHDC):
++       0: no enhanced packet given, 1: used, 2: given but could not be decoded */
++    unsigned char hdc_enhanced;
+ } NeAACDecFrameInfo;
+ 
+ NEAACDECAPI char* NeAACDecGetErrorMessage(unsigned char errcode);
+@@ -227,6 +232,22 @@ NEAACDECAPI char NeAACDecInit2(NeAACDecHandle hDecoder,
  NEAACDECAPI char NeAACDecInitDRM(NeAACDecHandle *hDecoder, unsigned long samplerate,
                                   unsigned char channels);
  
@@ -946,7 +957,7 @@ index 3abc888..fdd7233 100644
  	const unsigned char *cmes;
  } NeAACDecStruct;
 diff --git a/libfaad/syntax.c b/libfaad/syntax.c
-index 56ae310..d986f36 100644
+index 56ae310..ccaff0a 100644
 --- a/libfaad/syntax.c
 +++ b/libfaad/syntax.c
 @@ -86,7 +86,7 @@ static void gain_control_data(bitfile *ld, ic_stream *ics);
@@ -958,7 +969,7 @@ index 56ae310..d986f36 100644
  #ifdef LTP_DEC
  static uint8_t ltp_data(NeAACDecStruct *hDecoder, ic_stream *ics, ltp_info *ltp, bitfile *ld);
  #endif
-@@ -446,6 +446,389 @@ static void decode_cpe(NeAACDecStruct *hDecoder, NeAACDecFrameInfo *hInfo, bitfi
+@@ -446,6 +446,390 @@ static void decode_cpe(NeAACDecStruct *hDecoder, NeAACDecFrameInfo *hInfo, bitfi
      hDecoder->fr_ch_ele++;
  }
  
@@ -1209,6 +1220,7 @@ index 56ae310..d986f36 100644
 +    }
 +    if (!enh_ok)
 +        hdc_neutral_enhanced(hDecoder, ics, &cpe, spec_data1, spec_data2);
++    hInfo->hdc_enhanced = enh_ok ? 1 : (hDecoder->hdc_enh_buf ? 2 : 0);
 +
 +    hDecoder->hdc_enh_sbr_ld = NULL;
 +    if (enh_ok && faad_getbits(&enh, 4) == 0xD)
@@ -1348,7 +1360,7 @@ index 56ae310..d986f36 100644
  void raw_data_block(NeAACDecStruct *hDecoder, NeAACDecFrameInfo *hInfo,
                      bitfile *ld, program_config *pce, drc_info *drc)
  {
-@@ -1172,6 +1555,14 @@ static uint8_t fill_element(NeAACDecStruct *hDecoder, bitfile *ld, drc_info *drc
+@@ -1172,6 +1556,14 @@ static uint8_t fill_element(NeAACDecStruct *hDecoder, bitfile *ld, drc_info *drc
                  hDecoder->ps_used_global = 1;
              }
  #endif
@@ -1363,7 +1375,7 @@ index 56ae310..d986f36 100644
          } else {
  #endif
  #ifndef DRM
-@@ -1362,12 +1753,12 @@ void DRM_aac_scalable_main_element(NeAACDecStruct *hDecoder, NeAACDecFrameInfo *
+@@ -1362,12 +1754,12 @@ void DRM_aac_scalable_main_element(NeAACDecStruct *hDecoder, NeAACDecFrameInfo *
      }
      /* Stereo4 / Mono2 */
      if (ics1->tns_data_present)
@@ -1378,7 +1390,7 @@ index 56ae310..d986f36 100644
      }
  
  #ifdef DRM
-@@ -1617,7 +2008,7 @@ static uint8_t side_info(NeAACDecStruct *hDecoder, element *ele,
+@@ -1617,7 +2009,7 @@ static uint8_t side_info(NeAACDecStruct *hDecoder, element *ele,
  #ifdef ERROR_RESILIENCE
              if (hDecoder->object_type < ER_OBJECT_START)
  #endif
@@ -1387,7 +1399,7 @@ index 56ae310..d986f36 100644
          }
  
          /* get gain control data */
-@@ -1681,7 +2072,7 @@ static uint8_t individual_channel_stream(NeAACDecStruct *hDecoder, element *ele,
+@@ -1681,7 +2073,7 @@ static uint8_t individual_channel_stream(NeAACDecStruct *hDecoder, element *ele,
      if (hDecoder->object_type >= ER_OBJECT_START)
      {
          if (ics->tns_data_present)
@@ -1396,7 +1408,7 @@ index 56ae310..d986f36 100644
      }
  
  #ifdef DRM
-@@ -2016,7 +2407,7 @@ static uint8_t scale_factor_data(NeAACDecStruct *hDecoder, ic_stream *ics, bitfi
+@@ -2016,7 +2408,7 @@ static uint8_t scale_factor_data(NeAACDecStruct *hDecoder, ic_stream *ics, bitfi
  }
  
  /* Table 4.4.27 */
@@ -1405,7 +1417,7 @@ index 56ae310..d986f36 100644
  {
      uint8_t w, filt, i, coef_bits;
      uint8_t n_filt_bits = 2;
-@@ -2033,6 +2424,11 @@ static void tns_data(ic_stream *ics, tns_info *tns, bitfile *ld)
+@@ -2033,6 +2425,11 @@ static void tns_data(ic_stream *ics, tns_info *tns, bitfile *ld)
      for (w = 0; w < ics->num_windows; w++)
      {
          uint8_t start_coef_bits = 3;

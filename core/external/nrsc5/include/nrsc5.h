@@ -854,6 +854,21 @@ NRSC5_API int nrsc5_set_gain(nrsc5_t *st, float gain);
 NRSC5_API void nrsc5_set_auto_gain(nrsc5_t *st, int enabled);
 
 /**
+ * HiDef Radio patch (2026-12-13): decode the AM HD enhanced layer.
+ *
+ * AM stations in full digital bandwidth (MA1) can send a second audio stream
+ * (stream 1, carried on P3) that refines the core audio and can add stereo.
+ * When enabled, an AM program 0 is decoded from both streams; a frame whose
+ * enhanced packet is missing plays the core alone, faded in and out.
+ * FM is not affected. Off by default.
+ *
+ * @param[in] st  pointer to an `nrsc5_t` session object
+ * @param[in] enabled  1 to decode the enhanced layer, 0 for the core only
+ *
+ */
+NRSC5_API void nrsc5_set_enhanced_audio(nrsc5_t *st, int enabled);
+
+/**
  * Establish a callback function.
  *
  * @param[in] st  pointer to an `nrsc5_t` session object

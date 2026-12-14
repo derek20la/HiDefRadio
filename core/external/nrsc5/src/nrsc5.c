@@ -582,6 +582,12 @@ void nrsc5_set_auto_gain(nrsc5_t *st, int enabled)
     st->gain = -1;
 }
 
+// HiDef Radio patch (2026-12-13): decode the AM HD enhanced layer (see nrsc5.h).
+void nrsc5_set_enhanced_audio(nrsc5_t *st, int enabled)
+{
+    st->enhanced_audio = enabled ? 1 : 0;
+}
+
 void nrsc5_set_callback(nrsc5_t *st, nrsc5_callback_t callback, void *opaque)
 {
     if (using_worker(st))
