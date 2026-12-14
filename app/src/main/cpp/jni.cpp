@@ -168,6 +168,7 @@ JNI_FN(void, setBlendUnmatchedNative)(JNIEnv *, jobject, jboolean playHd) {
 }
 JNI_FN(void, setStereoModeNative)(JNIEnv *, jobject, jint mode) { hidef_set_stereo_mode((int)mode); }
 JNI_FN(void, setDeemphasisNative)(JNIEnv *, jobject, jint us) { hidef_set_deemphasis((int)us); }
+JNI_FN(void, setEnhancedAudioNative)(JNIEnv *, jobject, jboolean on) { hidef_set_enhanced_audio(on == JNI_TRUE); }
 JNI_FN(void, setAmBandwidthNative)(JNIEnv *, jobject, jint hz) { hidef_set_am_bandwidth((int)hz); }
 JNI_FN(void, setAmDeemphasisNative)(JNIEnv *, jobject, jboolean on) { hidef_set_am_deemphasis(on == JNI_TRUE); }
 JNI_FN(jint, measureAlignmentNative)(JNIEnv *, jobject) { return (jint)hidef_measure_alignment(); }

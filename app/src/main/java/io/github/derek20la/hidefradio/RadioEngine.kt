@@ -164,6 +164,12 @@ object RadioEngine {
     external fun setDeemphasisNative(us: Int)
 
     /**
+     * P3 audio (dev): also decode the AM HD enhanced layer (P3) of a station in full
+     * digital bandwidth. Dev (debug) builds only for now. Takes effect at the next tune.
+     */
+    external fun setEnhancedAudioNative(on: Boolean)
+
+    /**
      * Build 19 (the native side is build 18): the analog AM audio bandwidth, 2,000 .. 10,000 Hz
      * (default 5,000), from Settings -> AM audio bandwidth. Works live. Any thread.
      */

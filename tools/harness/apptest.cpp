@@ -72,6 +72,7 @@ int main(int argc, char **argv) {
     // STEREO=mono / STEREO=stereo: the FM stereo setting (default Auto, as the app ships)
     // build 21: NRSC-1 de-emphasis on analog AM - on unless AMDEEMPH=off (the app's default is on)
     hidef_set_am_deemphasis(!(getenv("AMDEEMPH") && strcmp(getenv("AMDEEMPH"), "off") == 0));
+    hidef_set_enhanced_audio(getenv("P3AUDIO") ? 1 : 0);   // P3 audio (dev): the AM enhanced layer
     hidef_set_stereo_mode(getenv("STEREO") && strcmp(getenv("STEREO"), "mono") == 0 ? 1 : getenv("STEREO") && strcmp(getenv("STEREO"), "stereo") == 0 ? 2 : 0);
     // DRIFT=off: no clock correction (drift.hpp) - the engine as it was before build 6.
     if (getenv("DRIFT") && strcmp(getenv("DRIFT"), "off") == 0) hidef_set_clock_correction(false);

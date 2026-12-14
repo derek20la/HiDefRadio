@@ -401,6 +401,7 @@ static std::atomic<float> g_fmQuietDb{-99.0f};            // 9k: FM quieting (no
 // and the stereo amount in use (0 = mono ... 1 = full stereo; the blend on noisy signals).
 static std::atomic<int> g_stereoMode{fm::STEREO_AUTO};
 static std::atomic<int> g_deemphUs{75};                    // 11b step 2: 75 (Americas) or 50 us, by region
+static std::atomic<int> g_enhancedAudio{0};                // P3 audio (dev): decode the AM HD enhanced layer
 static std::atomic<int> g_fmPilot{0};
 static std::atomic<float> g_fmPilotLevel{0.0f};
 static std::atomic<float> g_fmStereo{0.0f};
@@ -2277,6 +2278,7 @@ static bool openHd() {
         return false;
     }
     nrsc5_set_mode(g_nrsc5, g_mode);         // FM, or AM (9c)
+    nrsc5_set_enhanced_audio(g_nrsc5, g_enhancedAudio.load());   // P3 audio (dev builds)
     nrsc5_set_callback(g_nrsc5, onNrsc5Event, nullptr);
     g_hdOn = true;
     return true;
@@ -3885,6 +3887,15 @@ void hidef_set_stereo_mode(int mode) {
 void hidef_set_deemphasis(int us) {
     int v = us == 50 ? 50 : 75;
     if (g_deemphUs.exchange(v) != v) LOGI("FM de-emphasis: %d us", v);
+}
+
+// Kotlin (RadioEngine): external fun setEnhancedAudioNative(on: Boolean)
+// P3 audio (dev): also decode the AM HD enhanced layer (P3, stream 1) of a station in full
+// digital bandwidth - finer audio, and stereo if the station sends it. Off in release builds
+// for now. Takes effect when the HD decoder is opened (each tune). Any thread.
+void hidef_set_enhanced_audio(int on) {
+    int v = on ? 1 : 0;
+    if (g_enhancedAudio.exchange(v) != v) LOGI("AM HD enhanced layer (P3): %s", v ? "decoded" : "off");
 }
 
 // Kotlin (RadioEngine): external fun setAmBandwidthNative(hz: Int)
