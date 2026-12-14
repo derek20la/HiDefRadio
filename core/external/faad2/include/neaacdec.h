@@ -231,6 +231,19 @@ NEAACDECAPI char NeAACDecInitDRM(NeAACDecHandle *hDecoder, unsigned long sampler
 /* Init the library for HDC */
 NEAACDECAPI char NeAACDecInitHDC(NeAACDecHandle *hDecoder);
 
+/* HiDef Radio: AM HD enhanced layer (P3, stream 1).
+   NeAACDecSetHDCEnhanced(h, 1) makes block types 5/6 decode as a two-channel
+   element. NeAACDecDecodeHDC passes the matching enhanced packet (or NULL if it
+   is missing) and a 0..1 gain that fades the enhancement in and out. */
+NEAACDECAPI void NeAACDecSetHDCEnhanced(NeAACDecHandle hDecoder, unsigned char enable);
+NEAACDECAPI void* NeAACDecDecodeHDC(NeAACDecHandle hDecoder,
+                                    NeAACDecFrameInfo *hInfo,
+                                    unsigned char *buffer,
+                                    unsigned long buffer_size,
+                                    unsigned char *enh_buffer,
+                                    unsigned long enh_buffer_size,
+                                    float refine_gain);
+
 NEAACDECAPI void NeAACDecPostSeekReset(NeAACDecHandle hDecoder, long frame);
 
 NEAACDECAPI void NeAACDecClose(NeAACDecHandle hDecoder);

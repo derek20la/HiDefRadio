@@ -435,6 +435,15 @@ typedef struct
     int64_t scalefac_cycles;
     int64_t requant_cycles;
 #endif
+#ifdef HDC
+    /* HiDef Radio: AM HD enhanced layer (P3) */
+    uint8_t hdc_enh_mode;
+    uint8_t hdc_enh_frame;
+    unsigned char *hdc_enh_buf;
+    unsigned long hdc_enh_len;
+    float hdc_refine_gain;
+    void *hdc_enh_sbr_ld;
+#endif
 	const unsigned char *cmes;
 } NeAACDecStruct;
 

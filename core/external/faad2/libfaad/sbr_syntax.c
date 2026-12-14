@@ -58,6 +58,9 @@ static uint8_t sbr_data(bitfile *ld, sbr_info *sbr);
 static uint16_t sbr_extension(bitfile *ld, sbr_info *sbr,
                               uint8_t bs_extension_id, uint16_t num_bits_left);
 static uint8_t sbr_single_channel_element(bitfile *ld, sbr_info *sbr);
+#ifdef HDC
+static void hdc_sbr_enhanced_channel(sbr_info *sbr);
+#endif
 static uint8_t sbr_channel_pair_element(bitfile *ld, sbr_info *sbr);
 static uint8_t sbr_grid(bitfile *ld, sbr_info *sbr, uint8_t ch);
 static void sbr_dtdf(bitfile *ld, sbr_info *sbr, uint8_t ch);
@@ -365,6 +368,12 @@ static uint8_t sbr_data(bitfile *ld, sbr_info *sbr)
 
     sbr->rate = (sbr->bs_samplerate_mode) ? 2 : 1;
 
+#ifdef HDC
+    /* AM HD enhanced frame: core channel as usual, enhanced channel added after it */
+    if (sbr->Is_HDC_SBR && sbr->hdc_enh_frame)
+        return sbr_single_channel_element(ld, sbr);
+#endif
+
     switch (sbr->id_aac)
     {
     case ID_SCE:
@@ -385,6 +394,11 @@ static uint8_t sbr_single_channel_element(bitfile *ld, sbr_info *sbr)
 {
     uint8_t result;
 
+#ifdef HDC
+    if (sbr->Is_HDC_SBR && sbr->hdc_enh_frame)
+        sbr->bs_coupling = 0;   /* the core channel is uncoupled */
+#endif
+
     if (faad_get1bit(ld
         DEBUGVAR(1,220,"sbr_single_channel_element(): bs_data_extra")))
     {
@@ -402,7 +416,8 @@ static uint8_t sbr_single_channel_element(bitfile *ld, sbr_info *sbr)
 #ifdef HDC
     if (sbr->Is_HDC_SBR)
     {
-        faad_get1bit(ld);
+        /* bs_coupling for the enhanced (P3) channel; unused without it */
+        sbr->hdc_coupling_bit = faad_get1bit(ld);
     }
 #endif
 
@@ -496,6 +511,11 @@ static uint8_t sbr_single_channel_element(bitfile *ld, sbr_info *sbr)
                 DEBUGVAR(1,280,"sbr_single_channel_element(): nr_bits_left"));
         }
     }
+
+#ifdef HDC
+    if (sbr->Is_HDC_SBR && sbr->hdc_enh_frame)
+        hdc_sbr_enhanced_channel(sbr);
+#endif
 
     return 0;
 }
@@ -935,5 +955,95 @@ static void sinusoidal_coding(bitfile *ld, sbr_info *sbr, uint8_t ch)
     }
 }
 
+#ifdef HDC
+/* HiDef Radio: the second SBR channel of an AM HD enhanced (P3) frame.
+   It is sent like the second channel of a CPE with bs_coupling = 1 (a balance
+   against the core channel), and it shares the core channel's grid. Without a
+   usable enhanced packet the balance is set to the centre. A refine gain below 1
+   moves the balance toward the centre; the raw values are restored afterwards so
+   time-differential decoding of the next frame is unaffected. */
+static void hdc_sbr_enhanced_channel(sbr_info *sbr)
+{
+    bitfile *enh = (bitfile *)sbr->hdc_enh_ld;
+    uint8_t n, l, k;
+
+    if (!sbr->hdc_coupling_bit)
+        enh = NULL;   /* uncoupled enhanced SBR has not been seen; use the centre */
+
+    sbr->bs_frame_class[1] = sbr->bs_frame_class[0];
+    sbr->L_E[1] = sbr->L_E[0];
+    sbr->L_Q[1] = sbr->L_Q[0];
+    sbr->bs_pointer[1] = sbr->bs_pointer[0];
+    for (n = 0; n <= sbr->L_E[0]; n++)
+    {
+        sbr->t_E[1][n] = sbr->t_E[0][n];
+        sbr->f[1][n] = sbr->f[0][n];
+    }
+    for (n = 0; n <= sbr->L_Q[0]; n++)
+        sbr->t_Q[1][n] = sbr->t_Q[0][n];
+    for (n = 0; n < sbr->N_Q; n++)
+        sbr->bs_invf_mode[1][n] = sbr->bs_invf_mode[0][n];
+
+    sbr->bs_coupling = 1;
+    memset(sbr->bs_add_harmonic[1], 0, 64*sizeof(uint8_t));
+    sbr->bs_add_harmonic_flag[1] = 0;
+
+    if (enh)
+    {
+        sbr_dtdf(enh, sbr, 1);
+        sbr_envelope(enh, sbr, 1);
+        sbr_noise(enh, sbr, 1);
+        sbr->bs_add_harmonic_flag[1] = faad_get1bit(enh
+            DEBUGVAR(1,232,"hdc_sbr_enhanced_channel(): bs_add_harmonic_flag[1]"));
+        if (sbr->bs_add_harmonic_flag[1])
+            sinusoidal_coding(enh, sbr, 1);
+    } else {
+        sbr->amp_res[1] = ((sbr->L_E[1] == 1) && (sbr->bs_frame_class[1] == FIXFIX)) ? 0 : sbr->bs_amp_res;
+        for (l = 0; l < sbr->L_E[1]; l++)
+        {
+            sbr->bs_df_env[1][l] = 0;
+            sbr->E[1][0][l] = sbr->amp_res[1] ? 12 : 24;
+            for (k = 1; k < sbr->n[sbr->f[1][l]]; k++)
+                sbr->E[1][k][l] = 0;
+        }
+        for (l = 0; l < sbr->L_Q[1]; l++)
+        {
+            sbr->bs_df_noise[1][l] = 0;
+            sbr->Q[1][0][l] = 12;
+            for (k = 1; k < sbr->N_Q; k++)
+                sbr->Q[1][k][l] = 0;
+        }
+        extract_envelope_data(sbr, 1);
+        extract_noise_floor_data(sbr, 1);
+    }
+
+#ifndef FIXED_POINT
+    {
+        int16_t E1[64][MAX_L_E];
+        int32_t Q1[64][2];
+        int16_t ec = sbr->amp_res[1] ? 12 : 24;
+        float g = enh ? sbr->hdc_refine_gain : 1.0f;
+
+        memcpy(E1, sbr->E[1], sizeof(E1));
+        memcpy(Q1, sbr->Q[1], sizeof(Q1));
+        if (g < 1.0f)
+        {
+            if (g < 0.0f)
+                g = 0.0f;
+            for (l = 0; l < sbr->L_E[1]; l++)
+                for (k = 0; k < sbr->n[sbr->f[1][l]]; k++)
+                    sbr->E[1][k][l] = (int16_t)(ec + g * (sbr->E[1][k][l] - ec) + (sbr->E[1][k][l] >= ec ? 0.5f : -0.5f));
+            for (l = 0; l < sbr->L_Q[1]; l++)
+                for (k = 0; k < sbr->N_Q; k++)
+                    sbr->Q[1][k][l] = (int32_t)(12 + g * (sbr->Q[1][k][l] - 12) + (sbr->Q[1][k][l] >= 12 ? 0.5f : -0.5f));
+        }
+        envelope_noise_dequantisation(sbr, 1);
+        unmap_envelope_noise(sbr);
+        memcpy(sbr->E[1], E1, sizeof(E1));
+        memcpy(sbr->Q[1], Q1, sizeof(Q1));
+    }
+#endif
+}
+#endif
 
 #endif /* SBR_DEC */
