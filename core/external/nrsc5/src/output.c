@@ -267,7 +267,10 @@ void output_advance(output_t *st)
             // HiDef Radio patch (2026-12-13): the matching AM enhanced packet, and a gain that
             // fades the enhancement over 3 frames before and after a frame without one
             // (enhanced packets arrive early, so the next 3 frames are already known).
-            int use_enh = (program == 0) && enhanced_on(st);
+            // Only for stations in full digital bandwidth (RDBI 0, known from sync before any
+            // audio), so the decoder is enhanced from the first frame (no restart when P3
+            // appears), and stations in reduced bandwidth keep the plain decoding, bit for bit.
+            int use_enh = (program == 0) && enhanced_on(st) && st->radio->input.sync.rdbi == 0;
             enh_packet_t *ep = NULL;
             float enh_gain = 1.0f;
 
@@ -306,7 +309,10 @@ void output_advance(output_t *st)
                 if (!st->aacdec[program] || st->aacdec_enh[program] != use_enh)
                 {
                     if (st->aacdec[program])
+                    {
                         NeAACDecClose(st->aacdec[program]);
+                        st->aacdec[program] = NULL;   // NeAACDecInitHDC closes a non-NULL handle itself
+                    }
                     NeAACDecInitHDC(&st->aacdec[program]);
                     // HiDef Radio patch (2026-12-13): AM enhanced layer
                     if (use_enh)
