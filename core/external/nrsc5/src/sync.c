@@ -87,6 +87,163 @@ static uint8_t qam64(complex float cf)
     return gray8(crealf(cf)) | (gray8(cimagf(cf)) << 3);
 }
 
+// ---- HiDef Radio patch (2026-12-17): soft decisions for AM (P1, P3 and the PIDS) ---------------
+// The AM symbols used to be sliced to hard bits (qpsk / qam16 / qam64 above), which the K=9 Viterbi
+// got as +-1. Now each bit is a max-log LLR weighted by its own carrier's noise variance in this
+// block (channel state information), as int8: q = clamp(round(K * d / var), -64, +64), + = bit 1.
+//   d     = the max-log distance difference of the bit, in nrsc5's unit spacing (levels +-0.5,
+//           +-1.5, ...) and nrsc5's bit order (gray4 / gray8 / qpsk, bit p = (value >> p) & 1).
+//   var   = the complex noise variance of the carrier: the mean |y - nearest point|^2 over the
+//           block's 30 data symbols (the 2 training symbols skipped), smoothed from block to block
+//           (old weight AM_EMA, 0 for T), never below a floor. No debias table (measured worse).
+//   K     = 3 for P3 (MA1) and the PIDS, 2 for P1 and MA3's 64-QAM S and T.
+//   +-64  = the int16 path metrics of nrsc5's generic K=9 Viterbi stay far from wrapping.
+// A data bit is never 0: if q rounds to 0 it is +-1 by the old hard slicer's bit, so the sign of
+// every soft bit equals the old hard bit and bit_errors (the AM BER the gain keeper reads) keeps
+// its meaning. A NaN (corrupt input) gives the hard bit too; a non-finite variance is not kept.
+#define AM_SOFT_MAX 64
+#define AM_EMA 0.5f                 // weight of the previous variance (S, PL, PU, PIDS)
+#define AM_VAR_BAD 1e4f             // variance used for a block whose estimate is not finite
+#define AM_FLOOR_QPSK 0.005f        // T (MA1)
+#define AM_FLOOR_QAM16 0.025f       // S (MA1), PIDS
+#define AM_FLOOR_QAM64 0.042f       // PL, PU; S and T in MA3
+#define AM_K_P3 3.0f                // S and T in MA1 (one Viterbi: the same K for both)
+#define AM_K_PIDS 3.0f
+#define AM_K_QAM64 2.0f             // PL, PU; S and T in MA3
+
+static inline int8_t am_soft_bit(float d, float var, float k, int hard_bit)
+{
+    float x = k * (d / var);
+    long q = 0;
+    if (!isnan(x))
+        q = lroundf(fmaxf(fminf(x, AM_SOFT_MAX), -AM_SOFT_MAX));
+    if (q == 0)
+        q = hard_bit ? 1 : -1;
+    return (int8_t)q;
+}
+
+// one axis, d per bit (+ = bit 1)
+static inline void am_axis_qam16(float y, float d[2])
+{
+    d[0] = (y < -1) ? 4*y + 2 : (y > 1) ? 4*y - 2 : 2*y;
+    d[1] = 2 * (1 - fabsf(y));
+}
+
+static inline void am_axis_qam64(float y, float d[3])
+{
+    const float a = fabsf(y), s = (y >= 0) ? 1 : -1;
+    d[0] = s * ((a <= 1) ? 2*a : (a <= 2) ? 4*a - 2 : (a <= 3) ? 6*a - 6 : 8*a - 12);
+    d[1] = (a <= 1) ? 6 - 4*a : (a <= 3) ? 4 - 2*a : 10 - 4*a;
+    d[2] = 2 * (1 - fabsf(a - 2));
+}
+
+// the soft bits of one symbol; writes 2 (QPSK), 4 (16-QAM) or 6 (64-QAM) values
+static void am_soft_qpsk(complex float y, float var, float k, int8_t *out)
+{
+    const uint8_t h = qpsk(y);
+    out[0] = am_soft_bit(2 * crealf(y), var, k, h & 1);
+    out[1] = am_soft_bit(2 * cimagf(y), var, k, (h >> 1) & 1);
+}
+
+static void am_soft_qam16(complex float y, float var, float k, int8_t *out)
+{
+    const uint8_t h = qam16(y);
+    float d[4];
+    am_axis_qam16(crealf(y), d);
+    am_axis_qam16(cimagf(y), d + 2);
+    for (int p = 0; p < 4; p++)
+        out[p] = am_soft_bit(d[p], var, k, (h >> p) & 1);
+}
+
+static void am_soft_qam64(complex float y, float var, float k, int8_t *out)
+{
+    const uint8_t h = qam64(y);
+    float d[6];
+    am_axis_qam64(crealf(y), d);
+    am_axis_qam64(cimagf(y), d + 3);
+    for (int p = 0; p < 6; p++)
+        out[p] = am_soft_bit(d[p], var, k, (h >> p) & 1);
+}
+
+// nearest constellation level on one axis (levels +-0.5 ... +-maxv)
+static inline float am_nearest(float v, float maxv)
+{
+    float r = floorf(v) + 0.5f;
+    return fmaxf(fminf(r, maxv), -maxv);
+}
+
+// decision-directed noise variance of one carrier over the block, skipping two symbols
+static float am_dd_var(const float complex *y, float maxv, int skip1, int skip2)
+{
+    float e = 0;
+    int n_used = 0;
+    for (int n = 0; n < BLKSZ; n++)
+    {
+        if (n == skip1 || n == skip2)
+            continue;
+        const float dr = crealf(y[n]) - am_nearest(crealf(y[n]), maxv);
+        const float di = cimagf(y[n]) - am_nearest(cimagf(y[n]), maxv);
+        e += dr*dr + di*di;
+        n_used++;
+    }
+    return e / n_used;
+}
+
+// smooths the new estimate into *state (negative = none yet) and returns the variance to use
+static float am_var_update(float *state, float v_now, float w, float floor)
+{
+    float v;
+    if (!isfinite(v_now))
+        v = (*state >= 0) ? *state : AM_VAR_BAD;    // keep the old estimate, store nothing new
+    else
+    {
+        v = (*state >= 0) ? w * *state + (1 - w) * v_now : v_now;
+        *state = v;
+    }
+    return (v < floor) ? floor : v;
+}
+
+static void am_var_reset(sync_t *st)
+{
+    for (int col = 0; col < PARTITION_WIDTH_AM; col++)
+    {
+        st->am_var_pl[col] = -1;
+        st->am_var_pu[col] = -1;
+        st->am_var_s[col] = -1;
+        st->am_var_t[col] = -1;
+    }
+    st->am_var_pids[0] = -1;
+    st->am_var_pids[1] = -1;
+}
+
+// one group of 25 carriers (bins bin0, bin0 + dir, ...): variance per carrier, then soft bits
+// at out[(n * PARTITION_WIDTH_AM + col) * AM_SOFT_BITS + p]; the unused p are 0
+static void am_soft_group(sync_t *st, int8_t *out, float *var_state, int bin0, int dir, int qam,
+                          float w, float floor, float k)
+{
+    const float maxv = (qam == 64) ? 3.5f : (qam == 16) ? 1.5f : 0.5f;
+    for (int col = 0; col < PARTITION_WIDTH_AM; col++)
+    {
+        const float complex *y = st->buffer[bin0 + dir * col];
+        const int train1 = (5 + 11*col) % 32;
+        const int train2 = (21 + 11*col) % 32;
+        const float var = am_var_update(&var_state[col], am_dd_var(y, maxv, train1, train2), w, floor);
+
+        for (int n = 0; n < BLKSZ; n++)
+        {
+            int8_t *o = out + (n * PARTITION_WIDTH_AM + col) * AM_SOFT_BITS;
+            memset(o, 0, AM_SOFT_BITS);
+            if (qam == 64)
+                am_soft_qam64(y[n], var, k, o);
+            else if (qam == 16)
+                am_soft_qam16(y[n], var, k, o);
+            else
+                am_soft_qpsk(y[n], var, k, o);
+        }
+    }
+}
+// ---- end of the HiDef Radio patch helpers (2026-12-17) --------------------------------------
+
 static void adjust_ref(sync_t *st, unsigned int ref, int cfo)
 {
     unsigned int n;
@@ -795,29 +952,42 @@ void sync_process_am(sync_t *st)
             decode_reset(&st->input->decode);
             frame_reset(&st->input->frame);
             st->offset_history = 0;
+            am_var_reset(st);    // HiDef Radio patch (2026-12-17): a new fine sync starts a new noise estimate
         }
     }
 
     if (st->input->sync_state == SYNC_STATE_FINE)
     {
+        // HiDef Radio patch (2026-12-17): MA1 <-> MA3 changes the constellations; start a new estimate
+        if (st->psmi != st->am_var_psmi)
+        {
+            am_var_reset(st);
+            st->am_var_psmi = st->psmi;
+        }
+
         const int pids1_index = (st->psmi != SERVICE_MODE_MA3) ? PIDS_INNER_INDEX_AM : -PIDS_INNER_INDEX_AM;
         const int pids2_index = (st->psmi != SERVICE_MODE_MA3) ? PIDS_OUTER_INDEX_AM : PIDS_INNER_INDEX_AM;
 
         const float complex pids1_mult = 2 * CMPLXF(1.5, -0.5) / (st->buffer[CENTER_AM + pids1_index][8] + st->buffer[CENTER_AM + pids1_index][24]);
         const float complex pids2_mult = 2 * CMPLXF(1.5, -0.5) / (st->buffer[CENTER_AM + pids2_index][8] + st->buffer[CENTER_AM + pids2_index][24]);
-        uint8_t pids[2 * BLKSZ];
-        int pids_out = 0;
 
         for (int n = 0; n < BLKSZ; n++)
         {
             st->buffer[CENTER_AM + pids1_index][n] *= pids1_mult;
-            pids[pids_out++] = qam16(st->buffer[CENTER_AM + pids1_index][n]);
-
             st->buffer[CENTER_AM + pids2_index][n] *= pids2_mult;
-            pids[pids_out++] = qam16(st->buffer[CENTER_AM + pids2_index][n]);
         }
 
-        decode_process_pids_am(&st->input->decode, pids);
+        // HiDef Radio patch (2026-12-17): soft PIDS bits, [(n*2 + c)*4 + p] (c = 0 PIDS-1, 1 PIDS-2);
+        // the variance skips the training symbols 8 and 24 (decode_process_pids_am reads the other 30)
+        for (int c = 0; c < 2; c++)
+        {
+            const float complex *y = st->buffer[CENTER_AM + (c == 0 ? pids1_index : pids2_index)];
+            const float var = am_var_update(&st->am_var_pids[c], am_dd_var(y, 1.5f, 8, 24), AM_EMA, AM_FLOOR_QAM16);
+            for (int n = 0; n < BLKSZ; n++)
+                am_soft_qam16(y[n], var, AM_K_PIDS, &st->am_soft_pids[(n*2 + c) * 4]);
+        }
+
+        decode_process_pids_am(&st->input->decode, st->am_soft_pids);
 
         float complex pl_mult[PARTITION_WIDTH_AM];
         float complex pu_mult[PARTITION_WIDTH_AM];
@@ -856,11 +1026,6 @@ void sync_process_am(sync_t *st)
         samperr = samperr / (2 * (PARTITION_WIDTH_AM-1)) * FFT_AM / (2 * M_PI);
         st->samperr = roundf(samperr);
 
-        uint8_t pl[BLKSZ * PARTITION_WIDTH_AM];
-        uint8_t pu[BLKSZ * PARTITION_WIDTH_AM];
-        uint8_t s[BLKSZ * PARTITION_WIDTH_AM];
-        uint8_t t[BLKSZ * PARTITION_WIDTH_AM];
-
         for (int n = 0; n < BLKSZ; n++)
         {
             for (int col = 0; col < PARTITION_WIDTH_AM; col++)
@@ -872,27 +1037,27 @@ void sync_process_am(sync_t *st)
                     st->buffer[CENTER_AM + tertiary_index + col][n] *= t_mult[col];
                 else
                     st->buffer[CENTER_AM - tertiary_index - col][n] *= t_mult[col];
-
-                if (st->psmi != SERVICE_MODE_MA3)
-                {
-                    pl[n * PARTITION_WIDTH_AM + col] = qam64(st->buffer[CENTER_AM - primary_index - col][n]);
-                    pu[n * PARTITION_WIDTH_AM + col] = qam64(st->buffer[CENTER_AM + primary_index + col][n]);
-                    s[n * PARTITION_WIDTH_AM + col] = qam16(st->buffer[CENTER_AM + secondary_index + col][n]);
-                    t[n * PARTITION_WIDTH_AM + col] = qpsk(st->buffer[CENTER_AM + tertiary_index + col][n]);
-                }
-                else
-                {
-                    pl[n * PARTITION_WIDTH_AM + col] = qam64(st->buffer[CENTER_AM - primary_index - col][n]);
-                    pu[n * PARTITION_WIDTH_AM + col] = qam64(st->buffer[CENTER_AM + primary_index + col][n]);
-                    s[n * PARTITION_WIDTH_AM + col] = qam64(st->buffer[CENTER_AM + secondary_index + col][n]);
-                    t[n * PARTITION_WIDTH_AM + col] = qam64(st->buffer[CENTER_AM - tertiary_index - col][n]);
-                }
             }
+        }
+
+        // HiDef Radio patch (2026-12-17): soft bits with per-carrier, per-block noise variance
+        // instead of the hard slicers (MA1: S 16-QAM, T QPSK; MA3: S and T 64-QAM)
+        am_soft_group(st, st->am_soft_pl, st->am_var_pl, CENTER_AM - primary_index, -1, 64, AM_EMA, AM_FLOOR_QAM64, AM_K_QAM64);
+        am_soft_group(st, st->am_soft_pu, st->am_var_pu, CENTER_AM + primary_index, +1, 64, AM_EMA, AM_FLOOR_QAM64, AM_K_QAM64);
+        if (st->psmi != SERVICE_MODE_MA3)
+        {
+            am_soft_group(st, st->am_soft_s, st->am_var_s, CENTER_AM + secondary_index, +1, 16, AM_EMA, AM_FLOOR_QAM16, AM_K_P3);
+            am_soft_group(st, st->am_soft_t, st->am_var_t, CENTER_AM + tertiary_index, +1, 4, 0, AM_FLOOR_QPSK, AM_K_P3);
+        }
+        else
+        {
+            am_soft_group(st, st->am_soft_s, st->am_var_s, CENTER_AM + secondary_index, +1, 64, AM_EMA, AM_FLOOR_QAM64, AM_K_QAM64);
+            am_soft_group(st, st->am_soft_t, st->am_var_t, CENTER_AM - tertiary_index, -1, 64, 0, AM_FLOOR_QAM64, AM_K_QAM64);
         }
 
         decode_push_pl_pu_s_t(
             &st->input->decode,
-            pl, pu, s, t, st->bc
+            st->am_soft_pl, st->am_soft_pu, st->am_soft_s, st->am_soft_t, st->bc
         );
 
         st->bc = (st->bc + 1) % 8;
@@ -960,6 +1125,13 @@ void sync_reset(sync_t *st)
     st->mer_cnt = 0;
     st->error_lb = 0;
     st->error_ub = 0;
+
+    // HiDef Radio patch (2026-12-17): no stale values after a retune (acquire.c reads both on its
+    // first fine pass), and the AM noise estimate starts again
+    st->samperr = 0;
+    st->angle = 0;
+    am_var_reset(st);
+    st->am_var_psmi = st->psmi;
 }
 
 void sync_init(sync_t *st, input_t *input)
