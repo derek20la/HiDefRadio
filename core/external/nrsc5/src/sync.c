@@ -292,7 +292,9 @@ static void am_impulse_weights(sync_t *st, int pl0, int pu0, float *weight)
     for (int n = 0; n < BLKSZ; n++)
     {
         const float r = e[n] / e_med;
-        weight[n] = (r > AM_HIT_RATIO) ? r : 1;     // NaN cannot occur (counted as +inf above)
+        // e[n] = +inf (every carrier NaN): r = +inf, a hit, and its soft bits fall back to the hard bit;
+        // e[n] = e_med = +inf: r = NaN, not a hit (the test is false for NaN), weight 1
+        weight[n] = (r > AM_HIT_RATIO) ? r : 1;
     }
 }
 
