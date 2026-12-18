@@ -170,6 +170,9 @@ int main(void)
                     {
                         CHECK(o[p] != 0 && o[p] >= -AM_SOFT_MAX && o[p] <= AM_SOFT_MAX, "odd input m %d (%g,%g) p %d q %d", m, odd[i], odd[j], p, o[p]);
                         CHECK((o[p] > 0) == ((h >> p) & 1), "odd input sign m %d (%g,%g) p %d q %d hard %d", m, odd[i], odd[j], p, o[p], (h >> p) & 1);
+                        const float axis = (p < nbits(m)) ? odd[i] : odd[j];       // NaN / +-Inf: exactly +-1
+                        if (!isfinite(axis))
+                            CHECK(o[p] == 1 || o[p] == -1, "non-finite input gives +-1: m %d (%g,%g) p %d q %d", m, odd[i], odd[j], p, o[p]);
                     }
                 }
     // a NaN variance (cannot happen: am_var_update never returns one) still gives the hard bit
@@ -183,12 +186,18 @@ int main(void)
     // 5. the variance update and the decision-directed estimate
     {
         float s = -1;
-        CHECK(am_var_update(&s, NAN, AM_EMA, AM_FLOOR_QAM64) == AM_VAR_BAD && s == -1, "NaN, no state: %g / %g", am_var_update(&s, NAN, AM_EMA, AM_FLOOR_QAM64), s);
+        const float vn = am_var_update(&s, NAN, AM_EMA, AM_FLOOR_QAM64);
+        CHECK(vn == AM_VAR_BAD && s == -1, "NaN, no state: %g / %g", vn, s);
         CHECK(am_var_update(&s, INFINITY, AM_EMA, AM_FLOOR_QAM64) == AM_VAR_BAD && s == -1, "Inf, no state");
+        s = 0.2f;
+        const float vi = am_var_update(&s, INFINITY, AM_EMA, AM_FLOOR_QAM64);
+        CHECK(vi == AM_VAR_BAD && s == 0.2f, "Inf with a state: AM_VAR_BAD, state kept (%g / %g)", vi, s);
+        s = -1;
         CHECK(am_var_update(&s, 0.01f, AM_EMA, AM_FLOOR_QAM64) == AM_FLOOR_QAM64 && s == 0.01f, "first block: floor, raw state %g", s);
         s = 0.1f;
         CHECK(fabsf(am_var_update(&s, 0.3f, AM_EMA, AM_FLOOR_QAM64) - 0.2f) < 1e-6f && fabsf(s - 0.2f) < 1e-6f, "EMA 0.5: %g", s);
-        CHECK(am_var_update(&s, NAN, AM_EMA, AM_FLOOR_QAM64) == s && fabsf(s - 0.2f) < 1e-6f, "NaN keeps the state %g", s);
+        const float vk = am_var_update(&s, NAN, AM_EMA, AM_FLOOR_QAM64);
+        CHECK(vk == s && fabsf(s - 0.2f) < 1e-6f, "NaN keeps the state %g / %g", vk, s);
         s = 0.1f;
         CHECK(am_var_update(&s, 0.3f, 0, AM_FLOOR_QPSK) == 0.3f && s == 0.3f, "T: no smoothing");
         CHECK(am_var_update(&s, 1e6f, 0, AM_FLOOR_QPSK) == 1e6f, "no upper cap");
@@ -208,6 +217,23 @@ int main(void)
     {
         CHECK(am_clamp(10, 4.5f) == 4.5f && am_clamp(-10, 4.5f) == -4.5f && am_clamp(1, 4.5f) == 1, "clamp");
         CHECK(isnan(am_clamp(NAN, 4.5f)), "clamp keeps NaN");
+        CHECK(isnan(am_clamp(INFINITY, 4.5f)) && isnan(am_clamp(-INFINITY, 4.5f)), "clamp: +-Inf -> NaN");
+        CHECK(isnan(am_nearest(NAN, 3.5f)), "nearest keeps NaN");
+        CHECK(am_nearest(INFINITY, 3.5f) == 3.5f && am_nearest(-INFINITY, 3.5f) == -3.5f, "nearest: +-Inf -> +-maxv");
+        CHECK(isinf(am_dd_err(CMPLXF(INFINITY, 0), 3.5f)) && am_dd_err(CMPLXF(INFINITY, 0), 3.5f) > 0, "err of an Inf sample is +Inf");
+        CHECK(isinf(am_dd_err(CMPLXF(1e30f, 0), 3.5f)), "err of a huge sample overflows to +Inf");
+        {   // a blown-up carrier after a clean block: +-1, not +-64, and the clean estimate is kept
+            float complex yb[BLKSZ];
+            float w1[BLKSZ], st0 = 0.05f;
+            for (int n = 0; n < BLKSZ; n++) { yb[n] = CMPLXF(1e30f * ((n & 1) ? 1 : -1), 3e29f); w1[n] = 1; }
+            const float vb = am_block_var(&st0, yb, 3.5f, 5, 21, w1, AM_EMA, AM_FLOOR_QAM64);
+            CHECK(vb == AM_VAR_BAD && st0 == 0.05f, "blown-up carrier: var %g, state %g", vb, st0);
+            int8_t ob[6];
+            am_soft_qam64(yb[0], vb, AM_K_P3, ob);
+            int ok = 1;
+            for (int p = 0; p < 6; p++) ok &= (ob[p] == 1 || ob[p] == -1);
+            CHECK(ok, "blown-up carrier: soft bits +-1");
+        }
         int8_t a[6], b[6];
         am_soft_qam64(CMPLXF(100, -100), 0.1f, 2, a);
         am_soft_qam64(CMPLXF(4.5f, -4.5f), 0.1f, 2, b);

@@ -18,6 +18,11 @@
 #include <math.h>
 #include <string.h>
 
+// HiDef Radio patch (2026-12-17): the AM soft decisions rely on IEEE NaN / Inf (isnan, isfinite, INFINITY)
+#if defined(__FAST_MATH__) || (defined(__FINITE_MATH_ONLY__) && __FINITE_MATH_ONLY__)
+#error "nrsc5 must not be built with -ffast-math / -ffinite-math-only (the AM soft decisions test NaN and Inf)"
+#endif
+
 #include "defines.h"
 #include "input.h"
 #include "private.h"
@@ -119,9 +124,13 @@ static uint8_t qam64(complex float cf)
 #define AM_HIT_RATIO 3.0f           // a symbol whose error is this many times the block's median: hit
 #define AM_MIN_USED 16              // fewer unhit data symbols than this: keep the stored estimate
 
-// y limited to +-lim (the outer level + 1); NaN stays NaN (fminf / fmaxf would turn it into a number)
+// y limited to +-lim (the outer level + 1). NaN and +-Inf give NaN, so the bit falls back to the hard
+// bit (+-1) - an infinite sample must not get the outer level's full confidence. (fminf / fmaxf would
+// turn a NaN into a number.)
 static inline float am_clamp(float y, float lim)
 {
+    if (!isfinite(y))
+        return NAN;
     if (y > lim)
         y = lim;
     else if (y < -lim)
@@ -187,7 +196,11 @@ static void am_soft_qam64(complex float y, float var, float k, int8_t *out)
 static inline float am_nearest(float v, float maxv)
 {
     float r = floorf(v) + 0.5f;
-    return fmaxf(fminf(r, maxv), -maxv);
+    if (r > maxv)           // if / else: NaN stays NaN; +-Inf goes to +-maxv, so its error stays +Inf
+        r = maxv;
+    else if (r < -maxv)
+        r = -maxv;
+    return r;
 }
 
 // |y - nearest point|^2 of one symbol
@@ -220,8 +233,10 @@ static float am_dd_var(const float complex *y, float maxv, int skip1, int skip2,
 static float am_var_update(float *state, float v_now, float w, float floor)
 {
     float v;
-    if (!isfinite(v_now))
-        v = (*state >= 0) ? *state : AM_VAR_BAD;    // keep the old estimate, store nothing new
+    if (isinf(v_now))
+        v = AM_VAR_BAD;                             // a blown-up carrier (err overflowed): ~+-1 this block, nothing stored
+    else if (isnan(v_now))
+        v = (*state >= 0) ? *state : AM_VAR_BAD;    // NaN samples (already +-1): keep the old estimate, store nothing
     else
     {
         v = (*state >= 0) ? w * *state + (1 - w) * v_now : v_now;
@@ -1064,9 +1079,11 @@ void sync_process_am(sync_t *st)
             am_var_reset(st);
             st->am_var_psmi = st->psmi;
         }
+        // HiDef Radio patch (2026-12-17): the mode read once, so equalizing and slicing always agree
+        const int is_ma3 = (st->psmi == SERVICE_MODE_MA3);
 
-        const int pids1_index = (st->psmi != SERVICE_MODE_MA3) ? PIDS_INNER_INDEX_AM : -PIDS_INNER_INDEX_AM;
-        const int pids2_index = (st->psmi != SERVICE_MODE_MA3) ? PIDS_OUTER_INDEX_AM : PIDS_INNER_INDEX_AM;
+        const int pids1_index = (!is_ma3) ? PIDS_INNER_INDEX_AM : -PIDS_INNER_INDEX_AM;
+        const int pids2_index = (!is_ma3) ? PIDS_OUTER_INDEX_AM : PIDS_INNER_INDEX_AM;
 
         const float complex pids1_mult = 2 * CMPLXF(1.5, -0.5) / (st->buffer[CENTER_AM + pids1_index][8] + st->buffer[CENTER_AM + pids1_index][24]);
         const float complex pids2_mult = 2 * CMPLXF(1.5, -0.5) / (st->buffer[CENTER_AM + pids2_index][8] + st->buffer[CENTER_AM + pids2_index][24]);
@@ -1083,9 +1100,9 @@ void sync_process_am(sync_t *st)
         float complex s_mult[PARTITION_WIDTH_AM];
         float complex t_mult[PARTITION_WIDTH_AM];
 
-        const int primary_index = (st->psmi != SERVICE_MODE_MA3) ? OUTER_PARTITION_START_AM : INNER_PARTITION_START_AM;
+        const int primary_index = (!is_ma3) ? OUTER_PARTITION_START_AM : INNER_PARTITION_START_AM;
         const int secondary_index = MIDDLE_PARTITION_START_AM;
-        const int tertiary_index = (st->psmi != SERVICE_MODE_MA3) ? INNER_PARTITION_START_AM : MIDDLE_PARTITION_START_AM;
+        const int tertiary_index = (!is_ma3) ? INNER_PARTITION_START_AM : MIDDLE_PARTITION_START_AM;
 
         float samperr = 0;
         for (int col = 0; col < PARTITION_WIDTH_AM; col++)
@@ -1095,7 +1112,7 @@ void sync_process_am(sync_t *st)
 
             pl_mult[col] = 2 * CMPLXF(2.5, -2.5) / (st->buffer[CENTER_AM - primary_index - col][train1] + st->buffer[CENTER_AM - primary_index - col][train2]);
             pu_mult[col] = 2 * CMPLXF(2.5, -2.5) / (st->buffer[CENTER_AM + primary_index + col][train1] + st->buffer[CENTER_AM + primary_index + col][train2]);
-            if (st->psmi != SERVICE_MODE_MA3)
+            if (!is_ma3)
             {
                 s_mult[col] = 2 * CMPLXF(1.5, -0.5) / (st->buffer[CENTER_AM + secondary_index + col][train1] + st->buffer[CENTER_AM + secondary_index + col][train2]);
                 t_mult[col] = 2 * CMPLXF(-0.5, 0.5) / (st->buffer[CENTER_AM + tertiary_index + col][train1] + st->buffer[CENTER_AM + tertiary_index + col][train2]);
@@ -1122,7 +1139,7 @@ void sync_process_am(sync_t *st)
                 st->buffer[CENTER_AM - primary_index - col][n] *= pl_mult[col];
                 st->buffer[CENTER_AM + primary_index + col][n] *= pu_mult[col];
                 st->buffer[CENTER_AM + secondary_index + col][n] *= s_mult[col];
-                if (st->psmi != SERVICE_MODE_MA3)
+                if (!is_ma3)
                     st->buffer[CENTER_AM + tertiary_index + col][n] *= t_mult[col];
                 else
                     st->buffer[CENTER_AM - tertiary_index - col][n] *= t_mult[col];
@@ -1150,7 +1167,7 @@ void sync_process_am(sync_t *st)
         // instead of the hard slicers (MA1: S 16-QAM, T QPSK; MA3: S and T 64-QAM)
         am_soft_group(st, st->am_soft_pl, st->am_var_pl, CENTER_AM - primary_index, -1, 64, AM_EMA, AM_FLOOR_QAM64, AM_K_QAM64, weight);
         am_soft_group(st, st->am_soft_pu, st->am_var_pu, CENTER_AM + primary_index, +1, 64, AM_EMA, AM_FLOOR_QAM64, AM_K_QAM64, weight);
-        if (st->psmi != SERVICE_MODE_MA3)
+        if (!is_ma3)
         {
             am_soft_group(st, st->am_soft_s, st->am_var_s, CENTER_AM + secondary_index, +1, 16, AM_EMA, AM_FLOOR_QAM16, AM_K_P3, weight);
             am_soft_group(st, st->am_soft_t, st->am_var_t, CENTER_AM + tertiary_index, +1, 4, 0, AM_FLOOR_QPSK, AM_K_P3, weight);
