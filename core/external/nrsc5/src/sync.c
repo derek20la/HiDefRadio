@@ -774,7 +774,11 @@ void sync_process_am(sync_t *st)
             st->cfo_wait = 8;
         }
     }
-    else
+    // HiDef Radio patch (2026-12-17): count down only while waiting (as FM does). It used to count
+    // down in every block, also in fine sync, so after a lost sync cfo_wait was far below 0, the
+    // test above never held again and the block offset was never searched for: AM could stay in
+    // coarse sync for good (until a retune) after a few seconds of noise.
+    else if (st->cfo_wait > 0)
     {
         st->cfo_wait--;
     }
