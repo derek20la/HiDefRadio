@@ -107,6 +107,11 @@ ships, HiDef Radio's nrsc5 patches included (until build 26 it downloaded them f
 
 `blendtest` (`build/blendtest`) tests `blend.hpp` alone with made-up audio.
 
+`softllrtest` (`build/softllrtest`, 2026-12-17) checks the AM soft decisions in nrsc5's `sync.c` on their
+own: every soft bit against a brute-force max-log over the constellation and against the hard slicer it
+replaces (the same sign, never 0, within +-64), on a fine grid, on every decision boundary, and with NaN /
+Inf input; plus the noise-variance update and `sync_reset`. It prints PASS or FAIL (exit code 0 / 1).
+
 ## The NEON step (build 14): what changed, what is still bit for bit, what is not
 
 Build 14 made the FM demodulator work a block at a time with four floats per instruction
