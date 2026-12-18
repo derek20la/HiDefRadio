@@ -106,12 +106,17 @@ static uint8_t qam64(complex float cf)
 // A data bit is never 0: if q rounds to 0 it is +-1 by the old hard slicer's bit, so the sign of
 // every soft bit equals the old hard bit and bit_errors (the AM BER the gain keeper reads) keeps
 // its meaning. A NaN (corrupt input) gives the hard bit too; a non-finite variance is not kept.
-// Impulses (a burst hits every carrier in 1-3 symbols): per symbol n, the median error over the
-// 50 primary carriers, e[n], against the block's median of e[n]: a symbol with r[n] = e[n] / median
-// above AM_HIT_RATIO is "hit" - every carrier's variance is multiplied by r[n] in that symbol, and
-// hit symbols are left out of the variance estimate (with fewer than AM_MIN_USED symbols left the
-// stored estimate is kept). And y is clamped at the outer level + 1 before d, so a symbol far off
-// the grid cannot outweigh the good ones.
+// Impulses (a burst hits every carrier in the same symbols): per symbol n, the median error over
+// the 50 primary carriers, e[n], against a reference: a symbol with r[n] = e[n] / reference above
+// AM_HIT_RATIO is "hit" - every carrier's variance is multiplied by r[n] in that symbol, and hit
+// symbols are left out of the variance estimate (with fewer than AM_MIN_USED symbols left the
+// stored estimate is kept). The reference is the block's median of e[n], but never more than
+// AM_REF_C times the clean median of the past blocks, so a burst over half the block or more is
+// still seen (reset to the block's median after AM_REF_BAD_BLKS blocks in a row with too few
+// unhit symbols, so a real drop in signal is followed). A carrier whose training symbol is hit has
+// a spoilt equalizer for the whole block: AM_VAR_BAD for that block, its estimate left as it is.
+// And y is clamped at the outer level + 1 before d, so a symbol far off the grid cannot outweigh
+// the good ones.
 #define AM_SOFT_MAX 64.0f
 #define AM_EMA 0.5f                 // weight of the previous variance (S, PL, PU, PIDS; T in MA3)
 #define AM_VAR_BAD 1e4f             // variance used for a block whose estimate is not finite
@@ -123,6 +128,9 @@ static uint8_t qam64(complex float cf)
 #define AM_K_QAM64 2.0f             // PL, PU; S and T in MA3
 #define AM_HIT_RATIO 3.0f           // a symbol whose error is this many times the block's median: hit
 #define AM_MIN_USED 16              // fewer unhit data symbols than this: keep the stored estimate
+#define AM_REF_C 2.0f               // the burst reference: at most this many times the past clean median
+#define AM_REF_EMA 0.5f             // ... which follows the clean medians with this old weight
+#define AM_REF_BAD_BLKS 3           // ... and is reset after this many blocks in a row with few unhit symbols
 
 // y limited to +-lim (the outer level + 1). NaN and +-Inf give NaN, so the bit falls back to the hard
 // bit (+-1) - an infinite sample must not get the outer level's full confidence. (fminf / fmaxf would
@@ -283,7 +291,8 @@ static float am_median(float *v, int n)
 
 // impulse weights of the block's symbols: weight[n] = r[n] for a hit symbol, else 1. e[n] = the
 // median error of symbol n over the 50 primary carriers (bins pl0 - col and pu0 + col), each
-// carrier's two training symbols left out; r[n] = e[n] / the median of e[n] over the block.
+// carrier's two training symbols left out; r[n] = e[n] / the reference (see the top: the block's
+// median of e[n], at most AM_REF_C times st->am_e_med, the clean median of the past blocks).
 // The primary carriers only: S and T carry the analog audio (and nothing on some stations).
 static void am_impulse_weights(sync_t *st, int pl0, int pu0, float *weight)
 {
@@ -303,13 +312,46 @@ static void am_impulse_weights(sync_t *st, int pl0, int pu0, float *weight)
     }
     float sorted[BLKSZ];
     memcpy(sorted, e, sizeof(sorted));
-    const float e_med = fmaxf(am_median(sorted, BLKSZ), 0.5f * AM_FLOOR_QAM64);
+    const float e_blk = am_median(sorted, BLKSZ);       // NaN counted as +inf: e_blk is a number or +inf
+    float e_ref = e_blk;
+    if (st->am_e_med >= 0)
+        e_ref = fminf(e_blk, AM_REF_C * st->am_e_med);
+    const float e_med = fmaxf(e_ref, 0.5f * AM_FLOOR_QAM64);
+    int unhit = 0;
     for (int n = 0; n < BLKSZ; n++)
     {
         const float r = e[n] / e_med;
         // e[n] = +inf (every carrier NaN): r = +inf, a hit, and its soft bits fall back to the hard bit;
         // e[n] = e_med = +inf: r = NaN, not a hit (the test is false for NaN), weight 1
         weight[n] = (r > AM_HIT_RATIO) ? r : 1;
+        unhit += (weight[n] == 1);
+    }
+
+    // the clean median of the past blocks; only ever a finite number (or -1: none yet)
+    if (st->am_e_med < 0)
+    {
+        if (isfinite(e_blk))
+            st->am_e_med = e_blk;
+    }
+    else if (unhit >= AM_MIN_USED)
+    {
+        float v[BLKSZ];
+        int k = 0;
+        for (int n = 0; n < BLKSZ; n++)
+            if (weight[n] == 1)
+                v[k++] = e[n];
+        const float e_clean = am_median(v, k);
+        if (isfinite(e_clean))
+        {
+            st->am_e_med = AM_REF_EMA * st->am_e_med + (1 - AM_REF_EMA) * e_clean;
+            st->am_e_bad_blks = 0;
+        }
+    }
+    else if (++st->am_e_bad_blks >= AM_REF_BAD_BLKS)
+    {
+        if (isfinite(e_blk))
+            st->am_e_med = e_blk;
+        st->am_e_bad_blks = 0;
     }
 }
 
@@ -324,6 +366,8 @@ static void am_var_reset(sync_t *st)
     }
     st->am_var_pids[0] = -1;
     st->am_var_pids[1] = -1;
+    st->am_e_med = -1;
+    st->am_e_bad_blks = 0;
 }
 
 // one group of 25 carriers (bins bin0, bin0 + dir, ...): variance per carrier, then soft bits
@@ -337,7 +381,9 @@ static void am_soft_group(sync_t *st, int8_t *out, float *var_state, int bin0, i
         const float complex *y = st->buffer[bin0 + dir * col];
         const int train1 = (5 + 11*col) % 32;
         const int train2 = (21 + 11*col) % 32;
-        const float var = am_block_var(&var_state[col], y, maxv, train1, train2, weight, w, floor);
+        // a hit training symbol spoils this carrier's equalizer for the whole block: about +-1, estimate kept
+        const float var = (weight[train1] > 1 || weight[train2] > 1) ? AM_VAR_BAD
+                        : am_block_var(&var_state[col], y, maxv, train1, train2, weight, w, floor);
 
         for (int n = 0; n < BLKSZ; n++)
         {
@@ -1156,7 +1202,8 @@ void sync_process_am(sync_t *st)
         for (int c = 0; c < 2; c++)
         {
             const float complex *y = st->buffer[CENTER_AM + (c == 0 ? pids1_index : pids2_index)];
-            const float var = am_block_var(&st->am_var_pids[c], y, 1.5f, 8, 24, weight, AM_EMA, AM_FLOOR_QAM16);
+            const float var = (weight[8] > 1 || weight[24] > 1) ? AM_VAR_BAD     // a hit training symbol
+                            : am_block_var(&st->am_var_pids[c], y, 1.5f, 8, 24, weight, AM_EMA, AM_FLOOR_QAM16);
             for (int n = 0; n < BLKSZ; n++)
                 am_soft_qam16(y[n], var * weight[n], AM_K_PIDS, &st->am_soft_pids[(n*2 + c) * 4]);
         }

@@ -117,6 +117,33 @@ static void check_point(int m, float y, int exact_d)
         }
 }
 
+// the 50 primary carriers of st: ideal 64-QAM points + uniform noise (+-noise/2 per axis), plus off on
+// the symbols lo .. hi-1
+static uint64_t rng = 987654321;
+static float urand(void)
+{
+    rng = rng * 6364136223846793005ULL + 1442695040888963407ULL;
+    return ((rng >> 40) & 0xffff) / 65536.0f - 0.5f;
+}
+static void fill_primary(sync_t *st, int pl0, int pu0, float noise, int lo, int hi, float complex off)
+{
+    for (int col = 0; col < PARTITION_WIDTH_AM; col++)
+        for (int n = 0; n < BLKSZ; n++)
+            for (int side = 0; side < 2; side++)
+            {
+                float complex y = CMPLXF(-3.5f + ((col + n + side) % 8) + noise * urand(), 0.5f + noise * urand());
+                if (n >= lo && n < hi)
+                    y += off;
+                st->buffer[side ? pu0 + col : pl0 - col][n] = y;
+            }
+}
+static int hits(const float *w)
+{
+    int h = 0;
+    for (int n = 0; n < BLKSZ; n++) h += w[n] > 1;
+    return h;
+}
+
 int main(void)
 {
     const int ms[3] = { 2, 4, 8 };
@@ -288,6 +315,84 @@ int main(void)
         CHECK(state == -1 && vall > 0.01f, "most hit, no estimate yet: all symbols, not stored (%g)", vall);
     }
 
+    // 6b. a hit training symbol (E1) and the cross-block burst reference (E2)
+    {
+        static sync_t st;
+        memset(&st, 0, sizeof(st));
+        const int pl0 = CENTER_AM - OUTER_PARTITION_START_AM, pu0 = CENTER_AM + OUTER_PARTITION_START_AM;
+        const float complex off = CMPLXF(0.3f, 0.3f);      // a burst: |err|^2 ~ 0.18 against ~0.005 clean
+        float w[BLKSZ];
+
+        // (a) E1: an impulse in symbol 5 = train1 of carrier 0 and train2 of carrier 16
+        am_var_reset(&st);
+        fill_primary(&st, pl0, pu0, 0.2f, 5, 6, off);
+        am_impulse_weights(&st, pl0, pu0, w);
+        CHECK(hits(w) == 1 && w[5] > AM_HIT_RATIO, "E1 setup: %d hits", hits(w));
+        for (int col = 0; col < PARTITION_WIDTH_AM; col++) st.am_var_pl[col] = 0.05f;
+        am_soft_group(&st, st.am_soft_pl, st.am_var_pl, pl0, -1, 64, AM_EMA, AM_FLOOR_QAM64, AM_K_QAM64, w);
+        CHECK(st.am_var_pl[0] == 0.05f && st.am_var_pl[16] == 0.05f, "E1: estimate of the hit-training carriers kept (%g, %g)", st.am_var_pl[0], st.am_var_pl[16]);
+        CHECK(st.am_var_pl[1] != 0.05f, "E1: the other carriers update (%g)", st.am_var_pl[1]);
+        int pm1 = 1, big = 0;
+        for (int n = 0; n < BLKSZ; n++)
+            for (int p = 0; p < 6; p++)
+            {
+                const int8_t q0 = st.am_soft_pl[(n * PARTITION_WIDTH_AM + 0) * AM_SOFT_BITS + p];
+                const int8_t q16 = st.am_soft_pl[(n * PARTITION_WIDTH_AM + 16) * AM_SOFT_BITS + p];
+                pm1 &= (q0 == 1 || q0 == -1) && (q16 == 1 || q16 == -1);
+                big += abs(st.am_soft_pl[(n * PARTITION_WIDTH_AM + 1) * AM_SOFT_BITS + p]) > 1;
+            }
+        CHECK(pm1, "E1: carriers 0 and 16 give +-1 for the whole block");
+        CHECK(big > 0, "E1: carrier 1 keeps its confidence");
+
+        // (b) E2: a 24-symbol burst - missed by the block median alone, caught with the past reference
+        am_var_reset(&st);
+        fill_primary(&st, pl0, pu0, 0.2f, 0, 24, off);
+        am_impulse_weights(&st, pl0, pu0, w);
+        CHECK(hits(w) == 0, "no reference yet: the 24-symbol burst is not seen (%d hits)", hits(w));
+        am_var_reset(&st);
+        fill_primary(&st, pl0, pu0, 0.2f, 0, 0, off);
+        am_impulse_weights(&st, pl0, pu0, w);
+        CHECK(hits(w) == 0 && st.am_e_med > 0 && st.am_e_med < 0.02f, "clean block: reference %g", st.am_e_med);
+        const float ref = st.am_e_med;
+        fill_primary(&st, pl0, pu0, 0.2f, 0, 24, off);
+        am_impulse_weights(&st, pl0, pu0, w);
+        CHECK(hits(w) == 24 && w[0] > AM_HIT_RATIO && w[24] == 1, "E2: 24-symbol burst caught (%d hits)", hits(w));
+        CHECK(st.am_e_med == ref && st.am_e_bad_blks == 1, "E2: reference kept through the burst (%g, %d)", st.am_e_med, st.am_e_bad_blks);
+
+        // (c) anti-latch-up: a permanent step in the noise - hits for 3 blocks, then the reference follows
+        am_var_reset(&st);
+        fill_primary(&st, pl0, pu0, 0.2f, 0, 0, off);
+        am_impulse_weights(&st, pl0, pu0, w);
+        int h[4];
+        for (int b = 0; b < 4; b++)
+        {
+            fill_primary(&st, pl0, pu0, 0.2f, 0, BLKSZ, off);
+            am_impulse_weights(&st, pl0, pu0, w);
+            h[b] = hits(w);
+        }
+        CHECK(h[0] == 32 && h[1] == 32 && h[2] == 32 && h[3] == 0, "anti-latch-up: hits %d %d %d %d", h[0], h[1], h[2], h[3]);
+        CHECK(st.am_e_med > 0.1f && st.am_e_bad_blks == 0, "anti-latch-up: reference %g, bad blocks %d", st.am_e_med, st.am_e_bad_blks);
+
+        // (d) a non-finite block never poisons the reference
+        am_var_reset(&st);
+        for (int col = 0; col < PARTITION_WIDTH_AM; col++)
+            for (int n = 0; n < BLKSZ; n++)
+                st.buffer[pl0 - col][n] = st.buffer[pu0 + col][n] = CMPLXF(NAN, NAN);
+        am_impulse_weights(&st, pl0, pu0, w);
+        CHECK(st.am_e_med == -1, "all-NaN first block: no reference (%g)", st.am_e_med);
+        fill_primary(&st, pl0, pu0, 0.2f, 0, 0, off);
+        am_impulse_weights(&st, pl0, pu0, w);
+        const float ref2 = st.am_e_med;
+        for (int b = 0; b < 4; b++)
+        {
+            for (int col = 0; col < PARTITION_WIDTH_AM; col++)
+                for (int n = 0; n < BLKSZ; n++)
+                    st.buffer[pl0 - col][n] = st.buffer[pu0 + col][n] = CMPLXF(NAN, NAN);
+            am_impulse_weights(&st, pl0, pu0, w);
+        }
+        CHECK(isfinite(st.am_e_med) && st.am_e_med == ref2, "all-NaN blocks: reference kept finite (%g)", st.am_e_med);
+    }
+
     // 7. sync_reset clears the new state
     {
         static sync_t st;
@@ -297,6 +402,7 @@ int main(void)
         for (int c = 0; c < PARTITION_WIDTH_AM; c++)
             ok &= st.am_var_pl[c] < 0 && st.am_var_pu[c] < 0 && st.am_var_s[c] < 0 && st.am_var_t[c] < 0;
         ok &= st.am_var_pids[0] < 0 && st.am_var_pids[1] < 0;
+        ok &= st.am_e_med < 0 && st.am_e_bad_blks == 0;
         CHECK(ok, "sync_reset leaves state");
     }
 

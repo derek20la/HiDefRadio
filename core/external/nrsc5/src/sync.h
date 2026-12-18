@@ -40,6 +40,10 @@ typedef struct
     float am_var_t[PARTITION_WIDTH_AM];
     float am_var_pids[2];
     int am_var_psmi;
+    // the clean median error of the past blocks, the impulse rule's reference (-1 = none yet), and
+    // the blocks in a row with too few unhit symbols
+    float am_e_med;
+    int am_e_bad_blks;
     // the soft bits of one block, AM_SOFT_BITS per symbol (in sync_t, not on the stack)
     int8_t am_soft_pl[BLKSZ * PARTITION_WIDTH_AM * AM_SOFT_BITS];
     int8_t am_soft_pu[BLKSZ * PARTITION_WIDTH_AM * AM_SOFT_BITS];
