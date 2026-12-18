@@ -101,8 +101,14 @@ static uint8_t qam64(complex float cf)
 // A data bit is never 0: if q rounds to 0 it is +-1 by the old hard slicer's bit, so the sign of
 // every soft bit equals the old hard bit and bit_errors (the AM BER the gain keeper reads) keeps
 // its meaning. A NaN (corrupt input) gives the hard bit too; a non-finite variance is not kept.
-#define AM_SOFT_MAX 64
-#define AM_EMA 0.5f                 // weight of the previous variance (S, PL, PU, PIDS)
+// Impulses (a burst hits every carrier in 1-3 symbols): per symbol n, the median error over the
+// 50 primary carriers, e[n], against the block's median of e[n]: a symbol with r[n] = e[n] / median
+// above AM_HIT_RATIO is "hit" - every carrier's variance is multiplied by r[n] in that symbol, and
+// hit symbols are left out of the variance estimate (with fewer than AM_MIN_USED symbols left the
+// stored estimate is kept). And y is clamped at the outer level + 1 before d, so a symbol far off
+// the grid cannot outweigh the good ones.
+#define AM_SOFT_MAX 64.0f
+#define AM_EMA 0.5f                 // weight of the previous variance (S, PL, PU, PIDS; T in MA3)
 #define AM_VAR_BAD 1e4f             // variance used for a block whose estimate is not finite
 #define AM_FLOOR_QPSK 0.005f        // T (MA1)
 #define AM_FLOOR_QAM16 0.025f       // S (MA1), PIDS
@@ -110,6 +116,18 @@ static uint8_t qam64(complex float cf)
 #define AM_K_P3 3.0f                // S and T in MA1 (one Viterbi: the same K for both)
 #define AM_K_PIDS 3.0f
 #define AM_K_QAM64 2.0f             // PL, PU; S and T in MA3
+#define AM_HIT_RATIO 3.0f           // a symbol whose error is this many times the block's median: hit
+#define AM_MIN_USED 16              // fewer unhit data symbols than this: keep the stored estimate
+
+// y limited to +-lim (the outer level + 1); NaN stays NaN (fminf / fmaxf would turn it into a number)
+static inline float am_clamp(float y, float lim)
+{
+    if (y > lim)
+        y = lim;
+    else if (y < -lim)
+        y = -lim;
+    return y;
+}
 
 static inline int8_t am_soft_bit(float d, float var, float k, int hard_bit)
 {
@@ -141,16 +159,16 @@ static inline void am_axis_qam64(float y, float d[3])
 static void am_soft_qpsk(complex float y, float var, float k, int8_t *out)
 {
     const uint8_t h = qpsk(y);
-    out[0] = am_soft_bit(2 * crealf(y), var, k, h & 1);
-    out[1] = am_soft_bit(2 * cimagf(y), var, k, (h >> 1) & 1);
+    out[0] = am_soft_bit(2 * am_clamp(crealf(y), 1.5f), var, k, h & 1);
+    out[1] = am_soft_bit(2 * am_clamp(cimagf(y), 1.5f), var, k, (h >> 1) & 1);
 }
 
 static void am_soft_qam16(complex float y, float var, float k, int8_t *out)
 {
     const uint8_t h = qam16(y);
     float d[4];
-    am_axis_qam16(crealf(y), d);
-    am_axis_qam16(cimagf(y), d + 2);
+    am_axis_qam16(am_clamp(crealf(y), 2.5f), d);
+    am_axis_qam16(am_clamp(cimagf(y), 2.5f), d + 2);
     for (int p = 0; p < 4; p++)
         out[p] = am_soft_bit(d[p], var, k, (h >> p) & 1);
 }
@@ -159,8 +177,8 @@ static void am_soft_qam64(complex float y, float var, float k, int8_t *out)
 {
     const uint8_t h = qam64(y);
     float d[6];
-    am_axis_qam64(crealf(y), d);
-    am_axis_qam64(cimagf(y), d + 3);
+    am_axis_qam64(am_clamp(crealf(y), 4.5f), d);
+    am_axis_qam64(am_clamp(cimagf(y), 4.5f), d + 3);
     for (int p = 0; p < 6; p++)
         out[p] = am_soft_bit(d[p], var, k, (h >> p) & 1);
 }
@@ -172,21 +190,30 @@ static inline float am_nearest(float v, float maxv)
     return fmaxf(fminf(r, maxv), -maxv);
 }
 
-// decision-directed noise variance of one carrier over the block, skipping two symbols
-static float am_dd_var(const float complex *y, float maxv, int skip1, int skip2)
+// |y - nearest point|^2 of one symbol
+static inline float am_dd_err(float complex y, float maxv)
+{
+    const float dr = crealf(y) - am_nearest(crealf(y), maxv);
+    const float di = cimagf(y) - am_nearest(cimagf(y), maxv);
+    return dr*dr + di*di;
+}
+
+// decision-directed noise variance of one carrier over the block, skipping two symbols and, with
+// a weight table, the symbols hit by an impulse (weight > 1); *n_used = the symbols it is made of
+static float am_dd_var(const float complex *y, float maxv, int skip1, int skip2, const float *weight, int *n_used)
 {
     float e = 0;
-    int n_used = 0;
+    int used = 0;
     for (int n = 0; n < BLKSZ; n++)
     {
-        if (n == skip1 || n == skip2)
+        if (n == skip1 || n == skip2 || (weight && weight[n] > 1))
             continue;
-        const float dr = crealf(y[n]) - am_nearest(crealf(y[n]), maxv);
-        const float di = cimagf(y[n]) - am_nearest(cimagf(y[n]), maxv);
-        e += dr*dr + di*di;
-        n_used++;
+        e += am_dd_err(y[n], maxv);
+        used++;
     }
-    return e / n_used;
+    if (n_used)
+        *n_used = used;
+    return used ? e / used : NAN;
 }
 
 // smooths the new estimate into *state (negative = none yet) and returns the variance to use
@@ -201,6 +228,72 @@ static float am_var_update(float *state, float v_now, float w, float floor)
         *state = v;
     }
     return (v < floor) ? floor : v;
+}
+
+// the variance of one carrier in this block: the unhit symbols' estimate, smoothed into *state;
+// after an impulse over most of the block (fewer than AM_MIN_USED unhit symbols) the stored
+// estimate is used and kept as it is (none yet: all the block's data symbols, not stored)
+static float am_block_var(float *state, const float complex *y, float maxv, int skip1, int skip2,
+                          const float *weight, float w, float floor)
+{
+    int used;
+    const float v_now = am_dd_var(y, maxv, skip1, skip2, weight, &used);
+    if (used >= AM_MIN_USED)
+        return am_var_update(state, v_now, w, floor);
+    float v = (*state >= 0) ? *state : am_dd_var(y, maxv, skip1, skip2, NULL, NULL);
+    if (!isfinite(v))
+        v = AM_VAR_BAD;
+    return (v < floor) ? floor : v;
+}
+
+// median of n values (sorts them); a NaN counts as larger than any number
+static float am_median(float *v, int n)
+{
+    for (int i = 0; i < n; i++)
+        if (isnan(v[i]))
+            v[i] = INFINITY;
+    for (int i = 1; i < n; i++)
+    {
+        const float x = v[i];
+        int j = i - 1;
+        while (j >= 0 && v[j] > x)
+        {
+            v[j + 1] = v[j];
+            j--;
+        }
+        v[j + 1] = x;
+    }
+    return (n % 2) ? v[n / 2] : 0.5f * (v[n / 2 - 1] + v[n / 2]);
+}
+
+// impulse weights of the block's symbols: weight[n] = r[n] for a hit symbol, else 1. e[n] = the
+// median error of symbol n over the 50 primary carriers (bins pl0 - col and pu0 + col), each
+// carrier's two training symbols left out; r[n] = e[n] / the median of e[n] over the block.
+// The primary carriers only: S and T carry the analog audio (and nothing on some stations).
+static void am_impulse_weights(sync_t *st, int pl0, int pu0, float *weight)
+{
+    float e[BLKSZ];
+    for (int n = 0; n < BLKSZ; n++)
+    {
+        float v[2 * PARTITION_WIDTH_AM];
+        int cnt = 0;
+        for (int col = 0; col < PARTITION_WIDTH_AM; col++)
+        {
+            if (n == (5 + 11*col) % 32 || n == (21 + 11*col) % 32)
+                continue;
+            v[cnt++] = am_dd_err(st->buffer[pl0 - col][n], 3.5f);
+            v[cnt++] = am_dd_err(st->buffer[pu0 + col][n], 3.5f);
+        }
+        e[n] = am_median(v, cnt);
+    }
+    float sorted[BLKSZ];
+    memcpy(sorted, e, sizeof(sorted));
+    const float e_med = fmaxf(am_median(sorted, BLKSZ), 0.5f * AM_FLOOR_QAM64);
+    for (int n = 0; n < BLKSZ; n++)
+    {
+        const float r = e[n] / e_med;
+        weight[n] = (r > AM_HIT_RATIO) ? r : 1;     // NaN cannot occur (counted as +inf above)
+    }
 }
 
 static void am_var_reset(sync_t *st)
@@ -219,7 +312,7 @@ static void am_var_reset(sync_t *st)
 // one group of 25 carriers (bins bin0, bin0 + dir, ...): variance per carrier, then soft bits
 // at out[(n * PARTITION_WIDTH_AM + col) * AM_SOFT_BITS + p]; the unused p are 0
 static void am_soft_group(sync_t *st, int8_t *out, float *var_state, int bin0, int dir, int qam,
-                          float w, float floor, float k)
+                          float w, float floor, float k, const float *weight)
 {
     const float maxv = (qam == 64) ? 3.5f : (qam == 16) ? 1.5f : 0.5f;
     for (int col = 0; col < PARTITION_WIDTH_AM; col++)
@@ -227,18 +320,19 @@ static void am_soft_group(sync_t *st, int8_t *out, float *var_state, int bin0, i
         const float complex *y = st->buffer[bin0 + dir * col];
         const int train1 = (5 + 11*col) % 32;
         const int train2 = (21 + 11*col) % 32;
-        const float var = am_var_update(&var_state[col], am_dd_var(y, maxv, train1, train2), w, floor);
+        const float var = am_block_var(&var_state[col], y, maxv, train1, train2, weight, w, floor);
 
         for (int n = 0; n < BLKSZ; n++)
         {
             int8_t *o = out + (n * PARTITION_WIDTH_AM + col) * AM_SOFT_BITS;
             memset(o, 0, AM_SOFT_BITS);
+            const float var_n = var * weight[n];
             if (qam == 64)
-                am_soft_qam64(y[n], var, k, o);
+                am_soft_qam64(y[n], var_n, k, o);
             else if (qam == 16)
-                am_soft_qam16(y[n], var, k, o);
+                am_soft_qam16(y[n], var_n, k, o);
             else
-                am_soft_qpsk(y[n], var, k, o);
+                am_soft_qpsk(y[n], var_n, k, o);
         }
     }
 }
@@ -977,17 +1071,6 @@ void sync_process_am(sync_t *st)
             st->buffer[CENTER_AM + pids2_index][n] *= pids2_mult;
         }
 
-        // HiDef Radio patch (2026-12-17): soft PIDS bits, [(n*2 + c)*4 + p] (c = 0 PIDS-1, 1 PIDS-2);
-        // the variance skips the training symbols 8 and 24 (decode_process_pids_am reads the other 30)
-        for (int c = 0; c < 2; c++)
-        {
-            const float complex *y = st->buffer[CENTER_AM + (c == 0 ? pids1_index : pids2_index)];
-            const float var = am_var_update(&st->am_var_pids[c], am_dd_var(y, 1.5f, 8, 24), AM_EMA, AM_FLOOR_QAM16);
-            for (int n = 0; n < BLKSZ; n++)
-                am_soft_qam16(y[n], var, AM_K_PIDS, &st->am_soft_pids[(n*2 + c) * 4]);
-        }
-
-        decode_process_pids_am(&st->input->decode, st->am_soft_pids);
 
         float complex pl_mult[PARTITION_WIDTH_AM];
         float complex pu_mult[PARTITION_WIDTH_AM];
@@ -1040,19 +1123,36 @@ void sync_process_am(sync_t *st)
             }
         }
 
+        // HiDef Radio patch (2026-12-17): the impulse weight of each symbol, from the primary carriers
+        float weight[BLKSZ];
+        am_impulse_weights(st, CENTER_AM - primary_index, CENTER_AM + primary_index, weight);
+
+        // HiDef Radio patch (2026-12-17): soft PIDS bits, [(n*2 + c)*4 + p] (c = 0 PIDS-1, 1 PIDS-2);
+        // the variance skips the training symbols 8 and 24 (decode_process_pids_am reads the other 30).
+        // Made here, after the primary carriers, for the impulse weights; decoded before P1 as before.
+        for (int c = 0; c < 2; c++)
+        {
+            const float complex *y = st->buffer[CENTER_AM + (c == 0 ? pids1_index : pids2_index)];
+            const float var = am_block_var(&st->am_var_pids[c], y, 1.5f, 8, 24, weight, AM_EMA, AM_FLOOR_QAM16);
+            for (int n = 0; n < BLKSZ; n++)
+                am_soft_qam16(y[n], var * weight[n], AM_K_PIDS, &st->am_soft_pids[(n*2 + c) * 4]);
+        }
+
+        decode_process_pids_am(&st->input->decode, st->am_soft_pids);
+
         // HiDef Radio patch (2026-12-17): soft bits with per-carrier, per-block noise variance
         // instead of the hard slicers (MA1: S 16-QAM, T QPSK; MA3: S and T 64-QAM)
-        am_soft_group(st, st->am_soft_pl, st->am_var_pl, CENTER_AM - primary_index, -1, 64, AM_EMA, AM_FLOOR_QAM64, AM_K_QAM64);
-        am_soft_group(st, st->am_soft_pu, st->am_var_pu, CENTER_AM + primary_index, +1, 64, AM_EMA, AM_FLOOR_QAM64, AM_K_QAM64);
+        am_soft_group(st, st->am_soft_pl, st->am_var_pl, CENTER_AM - primary_index, -1, 64, AM_EMA, AM_FLOOR_QAM64, AM_K_QAM64, weight);
+        am_soft_group(st, st->am_soft_pu, st->am_var_pu, CENTER_AM + primary_index, +1, 64, AM_EMA, AM_FLOOR_QAM64, AM_K_QAM64, weight);
         if (st->psmi != SERVICE_MODE_MA3)
         {
-            am_soft_group(st, st->am_soft_s, st->am_var_s, CENTER_AM + secondary_index, +1, 16, AM_EMA, AM_FLOOR_QAM16, AM_K_P3);
-            am_soft_group(st, st->am_soft_t, st->am_var_t, CENTER_AM + tertiary_index, +1, 4, 0, AM_FLOOR_QPSK, AM_K_P3);
+            am_soft_group(st, st->am_soft_s, st->am_var_s, CENTER_AM + secondary_index, +1, 16, AM_EMA, AM_FLOOR_QAM16, AM_K_P3, weight);
+            am_soft_group(st, st->am_soft_t, st->am_var_t, CENTER_AM + tertiary_index, +1, 4, 0, AM_FLOOR_QPSK, AM_K_P3, weight);
         }
-        else
+        else    // MA3 is all digital (no analog audio under T): T smoothed like the others
         {
-            am_soft_group(st, st->am_soft_s, st->am_var_s, CENTER_AM + secondary_index, +1, 64, AM_EMA, AM_FLOOR_QAM64, AM_K_QAM64);
-            am_soft_group(st, st->am_soft_t, st->am_var_t, CENTER_AM - tertiary_index, -1, 64, 0, AM_FLOOR_QAM64, AM_K_QAM64);
+            am_soft_group(st, st->am_soft_s, st->am_var_s, CENTER_AM + secondary_index, +1, 64, AM_EMA, AM_FLOOR_QAM64, AM_K_QAM64, weight);
+            am_soft_group(st, st->am_soft_t, st->am_var_t, CENTER_AM - tertiary_index, -1, 64, AM_EMA, AM_FLOOR_QAM64, AM_K_QAM64, weight);
         }
 
         decode_push_pl_pu_s_t(

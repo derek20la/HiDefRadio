@@ -7,6 +7,8 @@
 //     where the old slicers take the region above y (the asymmetric values in the plan)
 //   - NaN / Inf / huge inputs give a finite soft bit with the hard bit's sign
 //   - the variance update: smoothing, floors, a non-finite estimate kept out of the state
+//   - the impulse rule: the |y| clamp at the outer level + 1 (NaN stays NaN), the median, the
+//     per-symbol weights (a hit symbol found, none on clean blocks), the block variance fallback
 // sync.c is included whole (its helpers are static); the few functions it calls elsewhere are stubs.
 //
 //   cd tools/harness && sh build.sh && build/softllrtest        (prints PASS / FAIL, exit code 0 / 1)
@@ -92,9 +94,11 @@ static void check_point(int m, float y, int exact_d)
     const float complex sym = CMPLXF(y, -y);
     const int hs = hard_symbol(m, sym);
     const int nb = 2 * nbits(m);
+    // the soft bits use y clamped at the outer level + 1
+    const float lim = (m == 2) ? 1.5f : (m == 4) ? 2.5f : 4.5f;
     float dq[6];
-    axis_d(m, y, dq);
-    axis_d(m, -y, dq + nbits(m));
+    axis_d(m, am_clamp(y, lim), dq);
+    axis_d(m, am_clamp(-y, lim), dq + nbits(m));
     for (unsigned v = 0; v < sizeof(VARS) / sizeof(VARS[0]); v++)
         for (unsigned kk = 0; kk < sizeof(KS) / sizeof(KS[0]); kk++)
         {
@@ -191,16 +195,74 @@ int main(void)
 
         float complex y[BLKSZ];
         for (int n = 0; n < BLKSZ; n++) y[n] = CMPLXF(-3.5f + (n % 8), 1.5f - (n % 4));   // ideal 64-QAM points
-        CHECK(am_dd_var(y, 3.5f, 5, 21) == 0, "perfect points: %g", am_dd_var(y, 3.5f, 5, 21));
+        CHECK(am_dd_var(y, 3.5f, 5, 21, NULL, NULL) == 0, "perfect points: %g", am_dd_var(y, 3.5f, 5, 21, NULL, NULL));
         for (int n = 0; n < BLKSZ; n++) y[n] += CMPLXF(0.1f, -0.2f);
-        CHECK(fabsf(am_dd_var(y, 3.5f, 5, 21) - 0.05f) < 1e-5f, "offset (0.1,-0.2): %g", am_dd_var(y, 3.5f, 5, 21));
+        CHECK(fabsf(am_dd_var(y, 3.5f, 5, 21, NULL, NULL) - 0.05f) < 1e-5f, "offset (0.1,-0.2): %g", am_dd_var(y, 3.5f, 5, 21, NULL, NULL));
         y[5] = CMPLXF(NAN, 0); y[21] = CMPLXF(100, 100);                                          // skipped
-        CHECK(fabsf(am_dd_var(y, 3.5f, 5, 21) - 0.05f) < 1e-5f, "training symbols skipped: %g", am_dd_var(y, 3.5f, 5, 21));
+        CHECK(fabsf(am_dd_var(y, 3.5f, 5, 21, NULL, NULL) - 0.05f) < 1e-5f, "training symbols skipped: %g", am_dd_var(y, 3.5f, 5, 21, NULL, NULL));
         y[0] = CMPLXF(5.0f, 0.3f);                                                                 // beyond the outer level
-        CHECK(fabsf(am_dd_var(y, 3.5f, 5, 21) - (0.05f * 29 + 1.5f * 1.5f + 0.2f * 0.2f) / 30) < 1e-5f, "outer clamp: %g", am_dd_var(y, 3.5f, 5, 21));
+        CHECK(fabsf(am_dd_var(y, 3.5f, 5, 21, NULL, NULL) - (0.05f * 29 + 1.5f * 1.5f + 0.2f * 0.2f) / 30) < 1e-5f, "outer clamp: %g", am_dd_var(y, 3.5f, 5, 21, NULL, NULL));
     }
 
-    // 6. sync_reset clears the new state
+    // 6. the impulse rule
+    {
+        CHECK(am_clamp(10, 4.5f) == 4.5f && am_clamp(-10, 4.5f) == -4.5f && am_clamp(1, 4.5f) == 1, "clamp");
+        CHECK(isnan(am_clamp(NAN, 4.5f)), "clamp keeps NaN");
+        int8_t a[6], b[6];
+        am_soft_qam64(CMPLXF(100, -100), 0.1f, 2, a);
+        am_soft_qam64(CMPLXF(4.5f, -4.5f), 0.1f, 2, b);
+        CHECK(memcmp(a, b, 6) == 0, "far off the grid = the outer level + 1");
+        float v[5] = { 3, NAN, 1, 2, 5 };
+        CHECK(am_median(v, 5) == 3, "median with NaN as +inf: %g", v[2]);
+        float v2[4] = { 4, 1, 3, 2 };
+        CHECK(am_median(v2, 4) == 2.5f, "median of 4");
+
+        static sync_t st;
+        memset(&st, 0, sizeof(st));
+        const int pl0 = CENTER_AM - OUTER_PARTITION_START_AM, pu0 = CENTER_AM + OUTER_PARTITION_START_AM;
+        uint64_t s = 12345;
+        for (int col = 0; col < PARTITION_WIDTH_AM; col++)
+            for (int n = 0; n < BLKSZ; n++)
+                for (int side = 0; side < 2; side++)
+                {
+                    s = s * 6364136223846793005ULL + 1442695040888963407ULL;
+                    const float nr = ((s >> 40) & 0xffff) / 65536.0f - 0.5f, ni = ((s >> 24) & 0xffff) / 65536.0f - 0.5f;
+                    st.buffer[side ? pu0 + col : pl0 - col][n] = CMPLXF(-3.5f + (s >> 61) + 0.2f * nr, 0.5f + 0.2f * ni);
+                }
+        float w[BLKSZ];
+        am_impulse_weights(&st, pl0, pu0, w);
+        int hits = 0;
+        for (int n = 0; n < BLKSZ; n++) hits += w[n] > 1;
+        CHECK(hits == 0, "clean block: %d hits", hits);
+        for (int col = 0; col < PARTITION_WIDTH_AM; col++)       // an impulse in symbol 7
+        {
+            st.buffer[pl0 - col][7] += CMPLXF(0.45f, -0.4f);
+            st.buffer[pu0 + col][7] += CMPLXF(-0.4f, 0.45f);
+        }
+        am_impulse_weights(&st, pl0, pu0, w);
+        hits = 0;
+        for (int n = 0; n < BLKSZ; n++) hits += w[n] > 1;
+        CHECK(hits == 1 && w[7] > AM_HIT_RATIO, "impulse in symbol 7: %d hits, w[7] %g", hits, w[7]);
+        st.buffer[pl0][3] = CMPLXF(NAN, 0);                     // one NaN carrier: not a hit by itself
+        am_impulse_weights(&st, pl0, pu0, w);
+        CHECK(w[3] == 1 && w[7] > AM_HIT_RATIO, "one NaN carrier: w[3] %g", w[3]);
+
+        // the block variance: hit symbols left out; most of the block hit -> the stored estimate kept
+        float complex y[BLKSZ];
+        float wt[BLKSZ];
+        for (int n = 0; n < BLKSZ; n++) { y[n] = CMPLXF(0.5f + 0.1f, -0.5f); wt[n] = 1; }
+        y[9] = CMPLXF(3, 3); wt[9] = 50;
+        float state = -1;
+        CHECK(fabsf(am_block_var(&state, y, 3.5f, 5, 21, wt, AM_EMA, 0.001f) - 0.01f) < 1e-6f && fabsf(state - 0.01f) < 1e-6f, "hit symbol left out: state %g", state);
+        for (int n = 0; n < 20; n++) wt[n] = 10;
+        state = 0.3f;
+        CHECK(am_block_var(&state, y, 3.5f, 5, 21, wt, AM_EMA, 0.001f) == 0.3f && state == 0.3f, "most hit: stored estimate kept");
+        state = -1;
+        const float vall = am_block_var(&state, y, 3.5f, 5, 21, wt, AM_EMA, 0.001f);
+        CHECK(state == -1 && vall > 0.01f, "most hit, no estimate yet: all symbols, not stored (%g)", vall);
+    }
+
+    // 7. sync_reset clears the new state
     {
         static sync_t st;
         memset(&st, 0x55, sizeof(st));
