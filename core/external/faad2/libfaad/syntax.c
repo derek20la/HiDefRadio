@@ -524,6 +524,15 @@ static uint8_t hdc_sbr_data_block(NeAACDecStruct *hDecoder, bitfile *ld)
         return 14;
     }
 
+    /* HiDef Radio (beta review): an SBR state made for the other channel count (a bad frame that
+       passed CRC8 right after a reset) would make every later frame fail (sbrDecodeCoupleFrame /
+       sbrDecodeSingleFrame refuse it) until the next reset: start it again with the right one. */
+    if (hDecoder->sbr[0] && hDecoder->sbr[0]->id_aac != hDecoder->element_id[0])
+    {
+        sbrDecodeEnd(hDecoder->sbr[0]);
+        hDecoder->sbr[0] = NULL;
+    }
+
     if (!hDecoder->sbr[0])
     {
         hDecoder->sbr[0] = sbrDecodeInit(hDecoder->frameLength,

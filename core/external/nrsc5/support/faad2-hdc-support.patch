@@ -226,7 +226,7 @@ index de3b169..11d82c5 100644
  void NeAACDecClose(NeAACDecHandle hpDecoder)
  {
      uint8_t i;
-@@ -827,6 +866,35 @@ void* NeAACDecDecode(NeAACDecHandle hpDecoder,
+@@ -827,6 +866,37 @@ void* NeAACDecDecode(NeAACDecHandle hpDecoder,
      return aac_frame_decode(hDecoder, hInfo, buffer, buffer_size, NULL, 0);
  }
  
@@ -248,6 +248,8 @@ index de3b169..11d82c5 100644
 +{
 +    NeAACDecStruct* hDecoder = (NeAACDecStruct*)hpDecoder;
 +    void *out;
++    if (hDecoder == NULL)
++        return NULL;
 +
 +    hDecoder->hdc_enh_buf = enh_buffer;
 +    hDecoder->hdc_enh_len = enh_buffer ? enh_buffer_size : 0;
@@ -262,7 +264,7 @@ index de3b169..11d82c5 100644
  void* NeAACDecDecode2(NeAACDecHandle hpDecoder,
                                    NeAACDecFrameInfo *hInfo,
                                    unsigned char *buffer,
-@@ -987,7 +1055,20 @@ static void* aac_frame_decode(NeAACDecStruct *hDecoder,
+@@ -987,7 +1057,20 @@ static void* aac_frame_decode(NeAACDecStruct *hDecoder,
          DRM_aac_scalable_main_element(hDecoder, hInfo, &ld, &hDecoder->pce, hDecoder->drc);
      } else {
  #endif
@@ -969,7 +971,7 @@ index 56ae310..ccaff0a 100644
  #ifdef LTP_DEC
  static uint8_t ltp_data(NeAACDecStruct *hDecoder, ic_stream *ics, ltp_info *ltp, bitfile *ld);
  #endif
-@@ -446,6 +446,390 @@ static void decode_cpe(NeAACDecStruct *hDecoder, NeAACDecFrameInfo *hInfo, bitfi
+@@ -446,6 +446,399 @@ static void decode_cpe(NeAACDecStruct *hDecoder, NeAACDecFrameInfo *hInfo, bitfi
      hDecoder->fr_ch_ele++;
  }
  
@@ -1049,6 +1051,15 @@ index 56ae310..ccaff0a 100644
 +    if (bitsconsumed > buffer_size*8)
 +    {
 +        return 14;
++    }
++
++    /* HiDef Radio (beta review): an SBR state made for the other channel count (a bad frame that
++       passed CRC8 right after a reset) would make every later frame fail (sbrDecodeCoupleFrame /
++       sbrDecodeSingleFrame refuse it) until the next reset: start it again with the right one. */
++    if (hDecoder->sbr[0] && hDecoder->sbr[0]->id_aac != hDecoder->element_id[0])
++    {
++        sbrDecodeEnd(hDecoder->sbr[0]);
++        hDecoder->sbr[0] = NULL;
 +    }
 +
 +    if (!hDecoder->sbr[0])
@@ -1360,7 +1371,7 @@ index 56ae310..ccaff0a 100644
  void raw_data_block(NeAACDecStruct *hDecoder, NeAACDecFrameInfo *hInfo,
                      bitfile *ld, program_config *pce, drc_info *drc)
  {
-@@ -1172,6 +1556,14 @@ static uint8_t fill_element(NeAACDecStruct *hDecoder, bitfile *ld, drc_info *drc
+@@ -1172,6 +1565,14 @@ static uint8_t fill_element(NeAACDecStruct *hDecoder, bitfile *ld, drc_info *drc
                  hDecoder->ps_used_global = 1;
              }
  #endif
@@ -1375,7 +1386,7 @@ index 56ae310..ccaff0a 100644
          } else {
  #endif
  #ifndef DRM
-@@ -1362,12 +1754,12 @@ void DRM_aac_scalable_main_element(NeAACDecStruct *hDecoder, NeAACDecFrameInfo *
+@@ -1362,12 +1763,12 @@ void DRM_aac_scalable_main_element(NeAACDecStruct *hDecoder, NeAACDecFrameInfo *
      }
      /* Stereo4 / Mono2 */
      if (ics1->tns_data_present)
@@ -1390,7 +1401,7 @@ index 56ae310..ccaff0a 100644
      }
  
  #ifdef DRM
-@@ -1617,7 +2009,7 @@ static uint8_t side_info(NeAACDecStruct *hDecoder, element *ele,
+@@ -1617,7 +2018,7 @@ static uint8_t side_info(NeAACDecStruct *hDecoder, element *ele,
  #ifdef ERROR_RESILIENCE
              if (hDecoder->object_type < ER_OBJECT_START)
  #endif
@@ -1399,7 +1410,7 @@ index 56ae310..ccaff0a 100644
          }
  
          /* get gain control data */
-@@ -1681,7 +2073,7 @@ static uint8_t individual_channel_stream(NeAACDecStruct *hDecoder, element *ele,
+@@ -1681,7 +2082,7 @@ static uint8_t individual_channel_stream(NeAACDecStruct *hDecoder, element *ele,
      if (hDecoder->object_type >= ER_OBJECT_START)
      {
          if (ics->tns_data_present)
@@ -1408,7 +1419,7 @@ index 56ae310..ccaff0a 100644
      }
  
  #ifdef DRM
-@@ -2016,7 +2408,7 @@ static uint8_t scale_factor_data(NeAACDecStruct *hDecoder, ic_stream *ics, bitfi
+@@ -2016,7 +2417,7 @@ static uint8_t scale_factor_data(NeAACDecStruct *hDecoder, ic_stream *ics, bitfi
  }
  
  /* Table 4.4.27 */
@@ -1417,7 +1428,7 @@ index 56ae310..ccaff0a 100644
  {
      uint8_t w, filt, i, coef_bits;
      uint8_t n_filt_bits = 2;
-@@ -2033,6 +2425,11 @@ static void tns_data(ic_stream *ics, tns_info *tns, bitfile *ld)
+@@ -2033,6 +2434,11 @@ static void tns_data(ic_stream *ics, tns_info *tns, bitfile *ld)
      for (w = 0; w < ics->num_windows; w++)
      {
          uint8_t start_coef_bits = 3;

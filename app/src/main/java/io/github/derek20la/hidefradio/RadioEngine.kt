@@ -175,8 +175,8 @@ object RadioEngine {
     external fun setDeemphasisNative(us: Int)
 
     /**
-     * P3 audio (dev): also decode the AM HD enhanced layer (P3) of a station in full
-     * digital bandwidth. Dev (debug) builds only for now. Takes effect at the next tune.
+     * P3 audio: also decode the AM HD enhanced layer (P3) of a station in full
+     * digital bandwidth. On in every build from 1.5.1. Takes effect at the next tune.
      */
     external fun setEnhancedAudioNative(on: Boolean)
 

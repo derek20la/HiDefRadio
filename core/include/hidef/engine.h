@@ -112,7 +112,7 @@ void hidef_set_audio_source(int source);
 void hidef_set_blend_unmatched(bool playHd);
 void hidef_set_stereo_mode(int mode);       // RadioEngine.kt's numbers (auto / mono ...)
 void hidef_set_deemphasis(int us);          // FM de-emphasis in microseconds (75 in the US)
-void hidef_set_enhanced_audio(int on);      // P3 audio (dev): decode the AM HD enhanced layer too
+void hidef_set_enhanced_audio(int on);      // P3 audio: decode the AM HD enhanced layer too (on in all builds from 1.5.1)
 void hidef_set_am_bandwidth(int hz);        // the analog AM audio bandwidth
 void hidef_set_am_deemphasis(bool on);
 

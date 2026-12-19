@@ -884,6 +884,8 @@ void* NeAACDecDecodeHDC(NeAACDecHandle hpDecoder,
 {
     NeAACDecStruct* hDecoder = (NeAACDecStruct*)hpDecoder;
     void *out;
+    if (hDecoder == NULL)
+        return NULL;
 
     hDecoder->hdc_enh_buf = enh_buffer;
     hDecoder->hdc_enh_len = enh_buffer ? enh_buffer_size : 0;
