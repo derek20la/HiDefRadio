@@ -251,7 +251,8 @@ char *hidef_gain_log_header(int freqHz, const char *station, int program, const 
 // The queued changes as the file's lines ("0:00:12   33.8 -> 28.0 dB   clipping\n" ...), timed
 // from startMs (hidef_clock_ms() when the recording started); takes them from the queue. NULL if
 // there were none. Free with hidef_free(). Before a recording starts, call it once and drop the
-// answer: what is queued from before is not this recording's.
+// answer: what is queued from before is not this recording's. If the header had no station, the
+// first call after the name arrives adds "0:00:07   Station: XEKA" (once per recording).
 char *hidef_gain_log_take(int64_t startMs);
 
 // ---- pictures -------------------------------------------------------------------------------

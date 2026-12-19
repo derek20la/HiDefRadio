@@ -329,7 +329,13 @@ static std::string gainLogGain(int tenths) {
     return b;
 }
 
+// 1.5.2: a header written before the station's name arrived (an HD name comes a few seconds
+// after the tune) gets it later as one line of the table, "0:00:07   Station: XEKA" - see
+// hidef_gain_log_take. Set by the header, cleared once that line is written.
+static std::atomic<bool> g_gainLogNeedsStation{false};
+
 char *hidef_gain_log_header(int freqHz, const char *station, int program, const char *what) {
+    g_gainLogNeedsStation = station == nullptr || station[0] == 0;
     char b[160];
     std::string s = "HiDef Radio gain log\n";
     if (freqHz < AM_BELOW_HZ) snprintf(b, sizeof(b), "Frequency: %d kHz AM", (freqHz + 500) / 1000);
@@ -353,7 +359,12 @@ char *hidef_gain_log_take(int64_t startMs) {
         "no-sync walk down", "walk back", "MER/BER try", "set by hand", "new tune/search"};
     hidef_gain_change c[GAIN_LOG_MAX];
     const int n = hidef_take_gain_changes(c, (int)GAIN_LOG_MAX);
-    if (n == 0) return nullptr;
+    std::string name;
+    if (g_gainLogNeedsStation) {
+        std::lock_guard<std::mutex> lock(g_statusMutex);
+        name = g_status.stationName;
+    }
+    if (n == 0 && name.empty()) return nullptr;
     std::string s;
     char b[160];
     for (int k = 0; k < n; k++) {
@@ -363,6 +374,12 @@ char *hidef_gain_log_take(int64_t startMs) {
         snprintf(b, sizeof(b), "%lld:%02lld:%02lld   %-15s  %s%s\n", sec / 3600, sec / 60 % 60, sec % 60,
                  gains.c_str(), why,
                  c[k].fromAuto == c[k].autoGain ? "" : c[k].autoGain ? " (now Auto)" : " (now Manual)");
+        s += b;
+    }
+    if (!name.empty()) {            // after this batch's changes: they happened before it arrived
+        g_gainLogNeedsStation = false;
+        const long long sec = std::max<long long>(0, (hidef_clock_ms() - startMs) / 1000);
+        snprintf(b, sizeof(b), "%lld:%02lld:%02lld   Station: %s\n", sec / 3600, sec / 60 % 60, sec % 60, name.c_str());
         s += b;
     }
     return dupText(s);
