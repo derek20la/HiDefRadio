@@ -404,6 +404,8 @@
     <string name="setting_rec_folder">Recordings folder</string>
     <string name="setting_rec_folder_none">Not chosen yet - tap to choose where recordings are saved.</string>
     <string name="setting_rec_folder_summary">%1$s - tap to choose another.</string>
+    <string name="setting_rec_gain_log">Save a gain log with recordings</string>
+    <string name="setting_rec_gain_log_help">A small text file next to each recording, with the same name: every change of the tuner gain, when, and why.</string>
     <string name="setting_rec_iq_limit">IQ recording limit</string>
     <string-array name="rec_iq_limit_names">
         <item>30 seconds</item>

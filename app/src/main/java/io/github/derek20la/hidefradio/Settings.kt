@@ -43,6 +43,7 @@ object Settings {
     const val KEY_REC_WHAT = "rec_what"           // REC_AUDIO (default) / REC_IQ / REC_BOTH: what ⏺ records
     const val KEY_REC_FOLDER = "rec_folder"       // the recordings folder's address (a content:// tree URI), see Recordings
     const val KEY_REC_IQ_LIMIT = "rec_iq_limit"   // IQ stops after this many seconds, as text ("60"); "0" = no limit
+    const val KEY_REC_GAIN_LOG = "rec_gain_log"   // 1.5.2: a gain log (.txt) next to each recording; off by default
     const val REC_AUDIO = "audio"
     const val REC_IQ = "iq"
     const val REC_BOTH = "both"
@@ -184,6 +185,9 @@ object Settings {
     /** 1.3: IQ recordings stop after this many seconds (default 60 - IQ is ~180 MB a minute); 0 = no limit. */
     fun recIqLimitS(context: Context): Int =
         prefs(context).getString(KEY_REC_IQ_LIMIT, "60")?.toIntOrNull()?.takeIf { it >= 0 } ?: 60
+
+    /** 1.5.2 (build 89): save a gain log (.txt) next to each recording? Off by default (Recorder.kt). */
+    fun recGainLog(context: Context): Boolean = prefs(context).getBoolean(KEY_REC_GAIN_LOG, false)
 
     /** 11d: play an HD signal that doesn't match the analog? (for RadioEngine.setBlendUnmatchedNative) */
     fun unmatchedPlaysHd(context: Context): Boolean =

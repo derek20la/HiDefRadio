@@ -198,6 +198,43 @@ static std::atomic<bool> g_direct{false};
 // still, nothing goes into GainMemory). Only on the rtl_tcp source AND on AM: on USB the driver
 // tells us (g_direct), and on FM the tuner is always in use.
 static std::atomic<bool> g_gainNoEffect{false};
+
+// 1.5.2 (build 89): THE GAIN LOG's queue (engine.h: hidef_take_gain_changes). Every real gain
+// change goes through noteGain(): it sets g_gainTenths / g_gainAuto as before and queues the change
+// with why, if the gain or the mode changed. Read-only for everything else: no decision looks here.
+static std::mutex g_gainLogMutex;
+static std::deque<hidef_gain_change> g_gainLog;            // oldest first, at most GAIN_LOG_MAX
+constexpr size_t GAIN_LOG_MAX = 64;
+static_assert(HIDEF_GAIN_CLIP == gainkeeper::CAUSE_CLIP && HIDEF_GAIN_NEAR_TOP == gainkeeper::CAUSE_NEAR_TOP &&
+              HIDEF_GAIN_QUIET_UP == gainkeeper::CAUSE_QUIET_UP && HIDEF_GAIN_SYNC_WALK == gainkeeper::CAUSE_SYNC_WALK &&
+              HIDEF_GAIN_BACK == gainkeeper::CAUSE_BACK && HIDEF_GAIN_TRY == gainkeeper::CAUSE_TRY,
+              "gainkeeper.hpp's CAUSE_... must match engine.h's HIDEF_GAIN_...");
+
+int64_t hidef_clock_ms(void) {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now().time_since_epoch()).count();
+}
+
+static void noteGain(int toTenths, bool autoGain, int cause) {
+    const int from = g_gainTenths.exchange(toTenths);
+    const bool wasAuto = g_gainAuto.exchange(autoGain);
+    if (from == toTenths && wasAuto == autoGain) return;
+    std::lock_guard<std::mutex> lock(g_gainLogMutex);
+    if (g_gainLog.size() >= GAIN_LOG_MAX) g_gainLog.pop_front();
+    g_gainLog.push_back(hidef_gain_change{hidef_clock_ms(), from, toTenths, cause, wasAuto, autoGain});
+}
+
+int hidef_take_gain_changes(hidef_gain_change *out, int max) {
+    if (out == nullptr || max <= 0) return 0;
+    std::lock_guard<std::mutex> lock(g_gainLogMutex);
+    int n = 0;
+    while (n < max && !g_gainLog.empty()) { out[n++] = g_gainLog.front(); g_gainLog.pop_front(); }
+    return n;
+}
+
+int hidef_get_gain_now(bool *autoGain) {
+    if (autoGain != nullptr) *autoGain = g_gainAuto.load();
+    return g_gainTenths.load();
+}
 // M10c: how the auto-gain found its starting gain on this tune.
 static std::atomic<bool> g_gainRemembered{false};   // true = the remembered gain was fine (no search)
 static std::atomic<int> g_gainSearchMs{-1};         // how long the auto-gain took (-1 = manual gain)
@@ -283,6 +320,53 @@ void hidef_free(void *p) { std::free(p); }
 // The version step: "1.4.2 (build 44)" - put together by the compiler from the generated header,
 // so it is a constant (nothing to free).
 const char *hidef_version(void) { return HIDEF_VERSION " (build " HIDEF_BUILD_TEXT ")"; }
+
+// 1.5.2 (build 89): the gain log's text (engine.h). A gain as the file shows it.
+static std::string gainLogGain(int tenths) {
+    if (tenths < 0) return "none";                          // tuner AGC / direct sampling
+    char b[16];
+    snprintf(b, sizeof(b), "%.1f", tenths / 10.0f);
+    return b;
+}
+
+char *hidef_gain_log_header(int freqHz, const char *station, int program, const char *what) {
+    char b[160];
+    std::string s = "HiDef Radio gain log\n";
+    if (freqHz < AM_BELOW_HZ) snprintf(b, sizeof(b), "Frequency: %d kHz AM", (freqHz + 500) / 1000);
+    else snprintf(b, sizeof(b), "Frequency: %.1f MHz FM", freqHz / 1e6);
+    s += b;
+    if (program > 0) { snprintf(b, sizeof(b), ", HD%d", program + 1); s += b; }
+    s += "\n";
+    if (station != nullptr && station[0] != 0) { s += "Station: "; s += station; s += "\n"; }
+    s += "App: HiDef Radio "; s += hidef_version(); s += "\n";
+    if (what != nullptr && what[0] != 0) { s += "Recording: "; s += what; s += "\n"; }
+    bool autoGain = true;
+    const int gain = hidef_get_gain_now(&autoGain);
+    s += "Gain mode: "; s += autoGain ? "Auto" : "Manual"; s += "\n";
+    s += "Starting gain: "; s += gain < 0 ? "none (tuner AGC or direct sampling)" : gainLogGain(gain) + " dB"; s += "\n\n";
+    s += "Time      Gain (dB)        Why\n";
+    return dupText(s);
+}
+
+char *hidef_gain_log_take(int64_t startMs) {
+    static const char *const WHY[] = {"watchdog", "clipping", "near the top", "too quiet (up)",
+        "no-sync walk down", "walk back", "MER/BER try", "set by hand", "new tune/search"};
+    hidef_gain_change c[GAIN_LOG_MAX];
+    const int n = hidef_take_gain_changes(c, (int)GAIN_LOG_MAX);
+    if (n == 0) return nullptr;
+    std::string s;
+    char b[160];
+    for (int k = 0; k < n; k++) {
+        const long long sec = std::max<long long>(0, (c[k].atMs - startMs) / 1000);
+        const std::string gains = gainLogGain(c[k].fromTenths) + " -> " + gainLogGain(c[k].toTenths);
+        const char *why = c[k].cause >= 0 && c[k].cause <= HIDEF_GAIN_TUNE ? WHY[c[k].cause] : "watchdog";
+        snprintf(b, sizeof(b), "%lld:%02lld:%02lld   %-15s  %s%s\n", sec / 3600, sec / 60 % 60, sec % 60,
+                 gains.c_str(), why,
+                 c[k].fromAuto == c[k].autoGain ? "" : c[k].autoGain ? " (now Auto)" : " (now Manual)");
+        s += b;
+    }
+    return dupText(s);
+}
 
 // "HD1" .. "HD8"
 static std::string hdName(int program) {
@@ -2449,8 +2533,7 @@ char *hidef_start_stream(int freqHz, int gainTenthsDb, int hintTenthsDb, int hin
     g_gainQuality = -1; g_gainSweptTenths = -1;           // build 39a
     if (direct) {
         gainText = "no tuner gain (direct sampling)";
-        g_gainTenths = -1;                                // nothing to show, nothing to watch
-        g_gainAuto = gainTenthsDb < 0;                    // (what the setting says; unused)
+        noteGain(-1, gainTenthsDb < 0, HIDEF_GAIN_TUNE);   // nothing to show, nothing to watch (auto: what the setting says; unused)
         g_gainRemembered = false;
         g_gainSearchMs = -1;
     } else if (gainTenthsDb >= 0) {
@@ -2459,8 +2542,7 @@ char *hidef_start_stream(int freqHz, int gainTenthsDb, int hintTenthsDb, int hin
         int actual = g_src->gain();
         snprintf(gbuf, sizeof(gbuf), "gain %.1f dB (manual)", actual / 10.0f);
         gainText = gbuf;
-        g_gainTenths = actual;                            // 9d
-        g_gainAuto = false;
+        noteGain(actual, false, HIDEF_GAIN_TUNE);         // 9d
         g_gainRemembered = false;                         // M10c
         g_gainSearchMs = -1;
     } else {
@@ -2494,8 +2576,7 @@ char *hidef_start_stream(int freqHz, int gainTenthsDb, int hintTenthsDb, int hin
             g_gainSwept = swept;                          // build 39 (build 42: AM too)
             if (swept) { g_gainQuality = am && !amByHd ? -1 : quality; g_gainSweptTenths = chosen; }   // build 39a
         }
-        g_gainTenths = chosen;                            // 9d (-1 = tuner AGC)
-        g_gainAuto = true;
+        noteGain(chosen, true, HIDEF_GAIN_TUNE);          // 9d (-1 = tuner AGC)
         g_gainRemembered = usedHint;                      // M10c
         g_gainSearchMs = (int)msSince(searchStart);
         g_src->flush();                                   // discard auto-gain leftovers
@@ -3118,8 +3199,7 @@ int hidef_set_gain(int gainTenthsDb) {
     g_src->setGainMode(true);                           // manual gain
     g_src->setGain(gainTenthsDb);
     int actual = g_src->gain();
-    g_gainTenths = actual;                              // shown in the signal details
-    g_gainAuto = false;
+    noteGain(actual, false, HIDEF_GAIN_HAND);           // shown in the signal details
     g_gainSwept = false;                                // build 39: a gain set by hand
     LOGI("Manual gain: asked %.1f dB, now %.1f dB", gainTenthsDb / 10.0f, actual / 10.0f);
     return actual;
@@ -3155,14 +3235,16 @@ int *hidef_get_gain_steps(int *count) {
 // Like setGainNative, but it's the watchdog moving the AUTO gain: the gain
 // stays "auto" in the details. Live, no gap. Returns the gain now set, or -1.
 // Must run on the engine thread (never at the same time as a tune).
-int hidef_set_auto_gain(int gainTenthsDb) {
+static int setAutoGain(int gainTenthsDb, int cause);
+int hidef_set_auto_gain(int gainTenthsDb) { return setAutoGain(gainTenthsDb, HIDEF_GAIN_WATCHDOG); }
+// The same, with why (the gain log): hidef_watch_gain() gives the keeper's reason.
+static int setAutoGain(int gainTenthsDb, int cause) {
     if (g_src == nullptr || !g_streaming || gainTenthsDb < 0) return -1;
     if (g_direct) return -1;                            // 14c: direct sampling - the tuner is off
     int before = g_gainTenths.load();
     g_src->setGain(gainTenthsDb);                       // still in manual mode since doAutoGain
     int actual = g_src->gain();
-    g_gainTenths = actual;
-    g_gainAuto = true;
+    noteGain(actual, true, cause);
     g_peakMax = -99.0f;                                 // measure the new gain from scratch
     LOGI("Gain watchdog: %.1f -> %.1f dB", before / 10.0f, actual / 10.0f);
     return actual;
@@ -3315,7 +3397,7 @@ static bool watchGain(int64_t nowMs, hidef_gain_watch *out) {
         w.action = HIDEF_WATCH_CHANGED;
         w.fromTenths = gain;
         w.toTenths = newGain;
-        hidef_set_auto_gain(newGain);        // live, no gap (it also starts the next peak afresh)
+        setAutoGain(newGain, g_keeper->lastCause());   // live, no gap (it also starts the next peak afresh)
         keeperState(&w);
         *out = w;
         return true;

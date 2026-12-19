@@ -122,6 +122,17 @@ object RadioEngine {
      */
     external fun watchGainNative(nowMs: Long): DoubleArray
 
+    // ---- 1.5.2 (build 89): the gain log next to a recording (Recorder.kt, engine.h) ----
+
+    /** A steady millisecond clock (the engine's): read when a recording starts. */
+    external fun clockMsNative(): Long
+
+    /** The gain log's first lines: [what] = "Audio" / "IQ" / "Audio and IQ"; [program] 0 = HD1. */
+    external fun gainLogHeaderNative(freqHz: Int, station: String, program: Int, what: String): String
+
+    /** The gain changes since the last call as the log's lines, timed from [startMs]; null = none. */
+    external fun gainLogTakeNative(startMs: Long): String?
+
     /** The loudest peak (dBFS) since the last call, then starts over. -99 = no samples. */
     external fun takePeakMaxNative(): Float
 

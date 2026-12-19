@@ -30,6 +30,7 @@ enum Prefs {
     static let recWhat = "recWhat"          // 2f: what ⏺ records - "audio" (default) / "iq" / "both"
     static let recFolder = "recFolder"      // 2f: the recordings folder's path ("" = ~/Music/HiDef Radio)
     static let recIqLimit = "recIqLimit"    // 2f: IQ stops after this many seconds; 0 = no limit
+    static let recGainLog = "recGainLog"    // 1.5.2: a gain log (.txt) next to each recording; off by default
     static let programNames = "programNames"  // build 68: your program names, "95500000_1" -> "Deep Tracks"
     static let appearance = "appearance"    // build 68: "system" (default) / "light" / "dark" (Appearance)
     static let detailsOpen = "detailsOpen"  // build 70: the signal details panel is out (Android's details_open)
@@ -89,6 +90,7 @@ struct SettingsView: View {
     @AppStorage(Prefs.recWhat) private var recWhat = Recorder.What.audio.rawValue      // 2f
     @AppStorage(Prefs.recFolder) private var recFolder = ""                           // 2f
     @AppStorage(Prefs.recIqLimit) private var recIqLimit = Prefs.defaultRecIqLimit     // 2f
+    @AppStorage(Prefs.recGainLog) private var recGainLog = false                          // 1.5.2
     /// hidef_list_dongles()'s lines: "index<TAB>maker<TAB>product<TAB>serial".
     @State private var dongles: [String] = []
     @State private var looking = false
@@ -360,6 +362,11 @@ struct SettingsView: View {
                     if !recFolder.isEmpty {
                         Button("Use ~/Music/HiDef Radio") { recFolder = "" }
                     }
+                }
+                // 1.5.2 (build 89): a checkbox on the Mac; Android's text.
+                Toggle(isOn: $recGainLog) {
+                    Text("Save a gain log with recordings")
+                    Text("A small text file next to each recording, with the same name: every change of the tuner gain, when, and why.")
                 }
                 Picker("IQ recording limit", selection: $recIqLimit) {
                     Text("30 seconds").tag(30)
