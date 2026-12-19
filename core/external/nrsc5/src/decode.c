@@ -439,7 +439,7 @@ void decode_push_px2(decode_t* st, const int8_t* sbit, const unsigned int len, c
 }
 
 // HiDef Radio patch (2026-12-17): AM soft decisions - AM_SOFT_BITS soft bits per symbol
-void decode_push_pl_pu_s_t(decode_t* st,
+void decode_store_pl_pu_s_t(decode_t* st,
     const int8_t* sym_pl, const int8_t* sym_pu, const int8_t* sym_s,
     const int8_t* sym_t, const unsigned int bc)
 {
@@ -448,7 +448,13 @@ void decode_push_pl_pu_s_t(decode_t* st,
     memcpy(st->buffer_pu + bc * len, sym_pu, len);
     memcpy(st->buffer_s + bc * len, sym_s, len);
     memcpy(st->buffer_t + bc * len, sym_t, len);
+}
 
+void decode_push_pl_pu_s_t(decode_t* st,
+    const int8_t* sym_pl, const int8_t* sym_pu, const int8_t* sym_s,
+    const int8_t* sym_t, const unsigned int bc)
+{
+    decode_store_pl_pu_s_t(st, sym_pl, sym_pu, sym_s, sym_t, bc);
     decode_process_p1_p3_am(st, bc);
 }
 

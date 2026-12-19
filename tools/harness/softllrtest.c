@@ -24,6 +24,9 @@ void decode_push_px2(decode_t *st, const int8_t *sbit, unsigned int len, unsigne
 void decode_process_pids_am(decode_t *st, const int8_t *sbit) { (void)st; (void)sbit; }
 void decode_push_pl_pu_s_t(decode_t *st, const int8_t *a, const int8_t *b, const int8_t *c, const int8_t *d, unsigned int bc)
 { (void)st; (void)a; (void)b; (void)c; (void)d; (void)bc; }
+void decode_store_pl_pu_s_t(decode_t *st, const int8_t *a, const int8_t *b, const int8_t *c, const int8_t *d, unsigned int bc)
+{ (void)st; (void)a; (void)b; (void)c; (void)d; (void)bc; }
+void decode_process_p1_p3_am(decode_t *st, unsigned int bc) { (void)st; (void)bc; }
 void decode_reset(decode_t *st) { (void)st; }
 void frame_reset(frame_t *st) { (void)st; }
 void input_set_sync_state(input_t *st, unsigned int new_state) { (void)st; (void)new_state; }

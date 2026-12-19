@@ -77,6 +77,11 @@ void decode_push_px2(decode_t *st, const int8_t* sbit, unsigned int len, unsigne
 void decode_push_pl_pu_s_t(decode_t *st,
     const int8_t* sym_pl, const int8_t* sym_pu, const int8_t* sym_s, const int8_t* sym_t,
     unsigned int bc);
+// HiDef Radio patch (2026-12-19): stores block bc's soft bits without decoding (AM step (b) fills the
+// whole frame at its last block; decode_process_p1_p3_am still runs once per block)
+void decode_store_pl_pu_s_t(decode_t *st,
+    const int8_t* sym_pl, const int8_t* sym_pu, const int8_t* sym_s, const int8_t* sym_t,
+    unsigned int bc);
 
 void decode_reset(decode_t *st);
 void decode_init(decode_t *st, struct input_t *input);

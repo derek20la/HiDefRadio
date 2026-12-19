@@ -57,7 +57,34 @@ typedef struct
     int8_t am_soft_s[BLKSZ * PARTITION_WIDTH_AM * AM_SOFT_BITS];
     int8_t am_soft_t[BLKSZ * PARTITION_WIDTH_AM * AM_SOFT_BITS];
     int8_t am_soft_pids[2 * BLKSZ * 4];
+
+    // HiDef Radio patch (2026-12-19): (a2) the T canceller (MA1, see sync.c). C of this block (saved
+    // before the fold), the sums of the frame so far, the smoothed state and the alpha in use, per T carrier
+    float complex am_tc_c[PARTITION_WIDTH_AM][BLKSZ];
+    int am_tc_saved;
+    int am_tc_used;
+    double complex am_tc_dc[PARTITION_WIDTH_AM];
+    double am_tc_c2[PARTITION_WIDTH_AM];
+    double am_tc_d2[PARTITION_WIDTH_AM];
+    double complex am_tc_num[PARTITION_WIDTH_AM];
+    double am_tc_den[PARTITION_WIDTH_AM];
+    float complex am_tc_alpha[PARTITION_WIDTH_AM];
+
+    // HiDef Radio patch (2026-12-19): (b) one channel estimate per AM frame (MA1, see sync.c). The raw
+    // folded symbols of the frame's blocks before the equalizer (~200 KB, so here and not on the stack),
+    // nrsc5's 2-pilot multipliers, step (a)'s impulse weights, the timing steps, which blocks are stored,
+    // and the multipliers the frame estimate gives
+    float complex am_fh_raw[8][4][PARTITION_WIDTH_AM][BLKSZ];
+    float complex am_fh_mult[8][4][PARTITION_WIDTH_AM];
+    float complex am_fh_meff[8][4][PARTITION_WIDTH_AM];
+    float am_fh_weight[8][BLKSZ];
+    int am_fh_adj[8];
+    int am_fh_pend;
+    unsigned int am_fh_mask;
 } sync_t;
+
+// HiDef Radio patch (2026-12-19): (a2) option B, the analog carrier's window leak taken off an AM FFT
+void sync_am_option_b(sync_t *st, float complex *fftout);
 
 void sync_adjust(sync_t *st, int sample_adj);
 void sync_am_mer_clear(sync_t *st);   // HiDef Radio patch (2026-12-11): see sync.c

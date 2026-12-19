@@ -253,6 +253,8 @@ void acquire_process(acquire_t *st)
 
         fftwf_execute((st->mode == NRSC5_MODE_FM) ? st->fft_plan_fm : st->fft_plan_am);
         fftshift(st->fftout, st->fft);
+        if (st->mode == NRSC5_MODE_AM)
+            sync_am_option_b(&st->input->sync, st->fftout);   // HiDef Radio patch (2026-12-19): (a2), see sync.c
         sync_push(&st->input->sync, st->fftout);
     }
 

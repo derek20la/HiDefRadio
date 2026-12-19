@@ -16,6 +16,7 @@
 #include "config.h"
 
 #include <math.h>
+#include <stdlib.h>
 #include <string.h>
 
 // HiDef Radio patch (2026-12-17): the AM soft decisions rely on IEEE NaN / Inf (isnan, isfinite, INFINITY)
@@ -355,6 +356,8 @@ static void am_impulse_weights(sync_t *st, int pl0, int pu0, float *weight)
     }
 }
 
+static void am_tc_reset(sync_t *st);    // HiDef Radio patch (2026-12-19), below
+
 static void am_var_reset(sync_t *st)
 {
     for (int col = 0; col < PARTITION_WIDTH_AM; col++)
@@ -368,6 +371,7 @@ static void am_var_reset(sync_t *st)
     st->am_var_pids[1] = -1;
     st->am_e_med = -1;
     st->am_e_bad_blks = 0;
+    am_tc_reset(st);                // HiDef Radio patch (2026-12-19): (a2) restarts with the noise estimate
 }
 
 // one group of 25 carriers (bins bin0, bin0 + dir, ...): variance per carrier, then soft bits
@@ -400,6 +404,489 @@ static void am_soft_group(sync_t *st, int8_t *out, float *var_state, int bin0, i
     }
 }
 // ---- end of the HiDef Radio patch helpers (2026-12-17) --------------------------------------
+
+// ---- HiDef Radio patch (2026-12-19): AM HD, steps (a2) and (b) ------------------------------
+// Offline prototypes and measurements: the app's private notes (P3 soft decisions, Addenda 5 and 6).
+// Two switches, read once from the environment (for A/B checks with the command-line decoder);
+// both on unless set to 0: HIDEF_AM_A2, HIDEF_AM_B.
+//
+// (a2) MA1 with P3 on the air (RDBI 0) only: the analog audio's leak into the digital carriers.
+//   Option B: the analog carrier's own window leak, Y[C+-k] -= Y[C] * c[k] on every AM FFT, c[k] =
+//     the window's transform at bin k over bin 0 (the 14-sample overlap-added taper at 121..134).
+//   The T canceller (T = bins 2..26): C = Y(+k) - (-conj Y(-k)) (the digital part cancels, the
+//     audio stays) is saved before the fold, D = the fold. Per frame, from the raw D and C before
+//     the equalizer, symbols hit by an impulse left out: when P_C >= AM_TC_GATE * P_D, the sums are
+//     normalized by the frame's P_D and added with decay AM_TC_DECAY; alpha = num / (den +
+//     AM_TC_RIDGE), |alpha| <= AM_TC_MAX, smoothed [0.25 0.5 0.25] across the carriers. The next
+//     frame's blocks get D -= alpha * C on every symbol (causal). Reset with the noise variance.
+// (b) MA1: one channel estimate per frame from the 16 training symbols of each carrier, instead of
+//   each block's own 2. Each block's raw folded symbols are kept; at the frame's last block:
+//   - H_b of every block, turned to block 7's timing by the timing steps recorded in sync_adjust
+//     (rotate by exp(-j * d_b * k * 2pi/256), d_b = the steps before blocks b+1 .. 7);
+//   - PL and PU: the common phase of each block taken out;
+//   - per carrier, the mean of the blocks, a block left out if |H_b| > 2.5x or < 0.4x the median
+//     (and a block whose training symbol an impulse hit; T: weights 1 / (noise / |H|^2 + 0.005));
+//   - 5-tap smoothing across the carriers (phase slope taken out first; a tap more than 2x the
+//     local median magnitude skipped); T only when (a2) is on (else the carrier leak, alternating
+//     from bin to bin, would be smeared into the estimate);
+//   - a blend toward each block's own H_b when the channel moves: w = 1 - 1/r, r = the median over
+//     the carriers of the blocks' spread over the pilots' noise, 0 below AM_FH_DZ; a left-out block
+//     never leans toward its own H_b;
+//   - a group fade (more than half the carriers of a block below 0.4x) keeps the block's own H_b;
+//   - a carrier with fewer than 2 blocks kept, or a frame not stored whole: the block's own H_b.
+//   Then the 8 blocks are equalized again and their soft bits made in block order (the noise state
+//   steps through the blocks exactly as before), all at the last block; decode_process_p1_p3_am
+//   still runs once per block (the interleaver reads the frame at its last block).
+#define AM_TC_GATE 16.0
+#define AM_TC_DECAY 0.875
+#define AM_TC_RIDGE 480.0
+#define AM_TC_MAX 0.25
+#define AM_FH_REJ_HI 2.5f
+#define AM_FH_REJ_LO 0.4f
+#define AM_FH_DZ 1.5f
+#define AM_FH_TW_FLOOR 0.005f
+
+static int hidef_am_a2 = -1, hidef_am_b = -1;
+static float complex hidef_optb_c[MAX_INDEX_AM + 1];
+
+static void hidef_am_init(void)
+{
+    if (hidef_am_a2 < 0)
+    {
+        const char *e = getenv("HIDEF_AM_A2");
+        hidef_am_a2 = e ? (atoi(e) != 0) : 1;
+        e = getenv("HIDEF_AM_B");
+        hidef_am_b = e ? (atoi(e) != 0) : 1;
+    }
+    // option B's table, from the exact window
+    double w[FFT_AM];
+    for (int n = 0; n < FFT_AM; n++)
+        w[n] = 1;
+    for (int j = 0; j < CP_AM; j++)
+        w[(j + (FFT_AM - CP_AM) / 2) % FFT_AM] = sin(M_PI / 2 * j / CP_AM) + cos(M_PI / 2 * j / CP_AM);
+    double b0 = 0;
+    for (int n = 0; n < FFT_AM; n++)
+        b0 += w[n];
+    for (int k = 1; k <= MAX_INDEX_AM; k++)
+    {
+        double re = 0, im = 0;
+        for (int n = 0; n < FFT_AM; n++)
+        {
+            re += w[n] * cos(-2 * M_PI * k * n / FFT_AM);
+            im += w[n] * sin(-2 * M_PI * k * n / FFT_AM);
+        }
+        hidef_optb_c[k] = CMPLXF((float)(re / b0), (float)(im / b0));
+    }
+    hidef_optb_c[0] = 0;
+}
+
+// (a2) is on for this station: switch on, MA1, and the station says P3 is on the air
+static int am_a2_active(const sync_t *st)
+{
+    return hidef_am_a2 > 0 && st->psmi != SERVICE_MODE_MA3 && st->rdbi == 0;
+}
+
+void sync_am_option_b(sync_t *st, float complex *fftout)
+{
+    if (!am_a2_active(st))
+        return;
+    const float complex y0 = fftout[CENTER_AM];
+    for (int k = 1; k <= MAX_INDEX_AM; k++)
+    {
+        fftout[CENTER_AM + k] -= y0 * hidef_optb_c[k];
+        fftout[CENTER_AM - k] -= y0 * conjf(hidef_optb_c[k]);
+    }
+}
+
+static void am_tc_reset(sync_t *st)
+{
+    memset(st->am_tc_dc, 0, sizeof(st->am_tc_dc));
+    memset(st->am_tc_c2, 0, sizeof(st->am_tc_c2));
+    memset(st->am_tc_d2, 0, sizeof(st->am_tc_d2));
+    memset(st->am_tc_num, 0, sizeof(st->am_tc_num));
+    memset(st->am_tc_den, 0, sizeof(st->am_tc_den));
+    memset(st->am_tc_alpha, 0, sizeof(st->am_tc_alpha));
+    st->am_tc_used = 0;
+    st->am_tc_saved = 0;
+}
+
+// before the fold (the lower half already -conj): C of the T carriers
+static void am_tc_save(sync_t *st)
+{
+    st->am_tc_saved = am_a2_active(st);
+    if (!st->am_tc_saved)
+        return;
+    for (int col = 0; col < PARTITION_WIDTH_AM; col++)
+    {
+        const int k = INNER_PARTITION_START_AM + col;
+        for (int n = 0; n < BLKSZ; n++)
+            st->am_tc_c[col][n] = st->buffer[CENTER_AM + k][n] - st->buffer[CENTER_AM - k][n];
+    }
+}
+
+// the frame's update of alpha (at its last block)
+static void am_tc_update(sync_t *st)
+{
+    double complex raw[PARTITION_WIDTH_AM];
+    const int used = st->am_tc_used;
+    for (int col = 0; col < PARTITION_WIDTH_AM; col++)
+    {
+        const double complex dc = st->am_tc_dc[col];
+        const double c2 = st->am_tc_c2[col], d2 = st->am_tc_d2[col];
+        if (used > 0 && isfinite(creal(dc)) && isfinite(cimag(dc)) && isfinite(c2) && isfinite(d2))
+        {
+            const double pc = c2 / used, pd = d2 / used;
+            if (pd > 0 && pc >= AM_TC_GATE * pd)
+            {
+                st->am_tc_num[col] = AM_TC_DECAY * st->am_tc_num[col] + dc / pd;
+                st->am_tc_den[col] = AM_TC_DECAY * st->am_tc_den[col] + c2 / pd;
+            }
+        }
+        raw[col] = st->am_tc_num[col] / (st->am_tc_den[col] + AM_TC_RIDGE);
+        const double m = cabs(raw[col]);
+        if (m > AM_TC_MAX)
+            raw[col] *= AM_TC_MAX / m;
+        st->am_tc_dc[col] = 0;
+        st->am_tc_c2[col] = 0;
+        st->am_tc_d2[col] = 0;
+    }
+    st->am_tc_used = 0;
+    for (int col = 0; col < PARTITION_WIDTH_AM; col++)
+    {
+        double complex s = 0.5 * raw[col];
+        double w = 0.5;
+        if (col > 0) { s += 0.25 * raw[col - 1]; w += 0.25; }
+        if (col < PARTITION_WIDTH_AM - 1) { s += 0.25 * raw[col + 1]; w += 0.25; }
+        st->am_tc_alpha[col] = (float complex)(s / w);
+    }
+}
+
+// fine sync, MA1, after the fold, before the T carriers are equalized: sums, then D -= alpha * C
+static void am_tc_apply(sync_t *st, const float *weight)
+{
+    int used = 0;
+    for (int n = 0; n < BLKSZ; n++)
+        used += !(weight[n] > 1);
+    for (int col = 0; col < PARTITION_WIDTH_AM; col++)
+    {
+        float complex *D = st->buffer[CENTER_AM + INNER_PARTITION_START_AM + col];
+        const float complex *C = st->am_tc_c[col];
+        double complex dc = 0;
+        double c2 = 0, d2 = 0;
+        for (int n = 0; n < BLKSZ; n++)
+        {
+            if (weight[n] > 1)
+                continue;
+            dc += D[n] * conjf(C[n]);
+            c2 += crealf(C[n] * conjf(C[n]));
+            d2 += crealf(D[n] * conjf(D[n]));
+        }
+        st->am_tc_dc[col] += dc;
+        st->am_tc_c2[col] += c2;
+        st->am_tc_d2[col] += d2;
+        const float complex al = st->am_tc_alpha[col];
+        if (al != 0)
+            for (int n = 0; n < BLKSZ; n++)
+                D[n] -= al * C[n];
+    }
+    st->am_tc_used += used;
+    if (st->bc == 7)
+        am_tc_update(st);
+}
+
+static inline int am_cfinite(float complex z) { return isfinite(crealf(z)) && isfinite(cimagf(z)); }
+static inline float am_norm(float complex z) { return crealf(z) * crealf(z) + cimagf(z) * cimagf(z); }
+
+// (b) 5-tap smoothing of one group's 25-carrier estimate, in place, on the valid carriers only
+static void am_fh_smooth(float complex *H, const unsigned char *valid)
+{
+    static const float TAP[5] = {0.15f, 0.20f, 0.30f, 0.20f, 0.15f};
+    const int W = PARTITION_WIDTH_AM;
+    float complex acc = 0;
+    for (int c = 1; c < W; c++)
+        if (valid[c] && valid[c - 1])
+            acc += H[c] * conjf(H[c - 1]);
+    const float th = cargf(acc);
+    float complex D[PARTITION_WIDTH_AM], O[PARTITION_WIDTH_AM];
+    float mag[PARTITION_WIDTH_AM], med3[PARTITION_WIDTH_AM];
+    for (int c = 0; c < W; c++)
+    {
+        D[c] = valid[c] ? H[c] * cexpf(-I * th * c) : 0;
+        mag[c] = cabsf(D[c]);
+    }
+    for (int c = 0; c < W; c++)
+    {
+        float v[3];
+        int n = 0;
+        for (int i = c - 1; i <= c + 1; i++)
+            if (i >= 0 && i < W && valid[i])
+                v[n++] = mag[i];
+        med3[c] = n ? am_median(v, n) : 0;
+    }
+    for (int c = 0; c < W; c++)
+    {
+        if (!valid[c])
+            continue;
+        float complex s = 0;
+        float ws = 0;
+        for (int i = -2; i <= 2; i++)
+        {
+            const int j = c + i;
+            if (j < 0 || j >= W || !valid[j])
+                continue;
+            if (i != 0 && mag[j] > 2 * med3[j])          // jammer gate
+                continue;
+            s += TAP[i + 2] * D[j];
+            ws += TAP[i + 2];
+        }
+        O[c] = s / ws;
+    }
+    for (int c = 0; c < W; c++)
+        if (valid[c])
+            H[c] = O[c] * cexpf(I * th * c);
+}
+
+// (b) one group's multipliers for the frame's 8 blocks, into st->am_fh_meff[b][g][...] (only carriers
+// that get a frame estimate are written: the caller fills in the blocks' own multipliers first)
+static void am_fh_group(sync_t *st, int g, int k0, float complex xtr, int cp_on, int fs_on, int tw_on, const int *d)
+{
+    const int W = PARTITION_WIDTH_AM;
+    float complex Hb[8][PARTITION_WIDTH_AM], Dt[8][PARTITION_WIDTH_AM], rot[8][PARTITION_WIDTH_AM], cp[8];
+    unsigned char ok[8][PARTITION_WIDTH_AM], keep[8][PARTITION_WIDTH_AM];
+
+    for (int b = 0; b < 8; b++)
+        for (int c = 0; c < W; c++)
+        {
+            const int t1 = (5 + 11*c) % 32, t2 = (21 + 11*c) % 32;
+            const float complex y1 = st->am_fh_raw[b][g][c][t1], y2 = st->am_fh_raw[b][g][c][t2];
+            const float ang = -(float)d[b] * (k0 + c) * 2 * (float)M_PI / FFT_AM;
+            rot[b][c] = CMPLXF(cosf(ang), sinf(ang));
+            Hb[b][c] = (y1 + y2) / (2 * xtr) * rot[b][c];       // in block 7's timing
+            Dt[b][c] = (y1 - y2) / (2 * xtr);
+            ok[b][c] = am_cfinite(Hb[b][c]) && am_cfinite(Dt[b][c])
+                    && !(st->am_fh_weight[b][t1] > 1 || st->am_fh_weight[b][t2] > 1);   // a hit training symbol
+        }
+
+    // the common phase of each block
+    float complex Hm[PARTITION_WIDTH_AM];
+    for (int pass = 0; pass < 2; pass++)
+    {
+        for (int c = 0; c < W; c++)
+        {
+            float complex s = 0;
+            int n = 0;
+            for (int b = 0; b < 8; b++)
+                if (ok[b][c]) { s += Hb[b][c]; n++; }
+            Hm[c] = n ? s / n : 0;
+        }
+        if (pass == 1)
+            break;
+        for (int b = 0; b < 8; b++)
+        {
+            cp[b] = 1;
+            if (!cp_on)
+                continue;
+            float complex a = 0;
+            for (int c = 0; c < W; c++)
+                if (ok[b][c])
+                    a += Hb[b][c] * conjf(Hm[c]);
+            const float m = cabsf(a);
+            if (m > 0 && isfinite(m))
+            {
+                cp[b] = a / m;
+                for (int c = 0; c < W; c++)
+                    Hb[b][c] *= conjf(cp[b]);
+            }
+        }
+    }
+
+    // T: block weights from the pilots' noise
+    float wblk[8];
+    for (int b = 0; b < 8; b++)
+    {
+        wblk[b] = 1;
+        if (!tw_on)
+            continue;
+        float s = 0;
+        int n = 0;
+        for (int c = 0; c < W; c++)
+            if (ok[b][c]) { s += am_norm(Dt[b][c]) / (am_norm(Hm[c]) + 1e-30f); n++; }
+        if (n)
+            wblk[b] = 1 / (s / n + AM_FH_TW_FLOOR);
+        if (!isfinite(wblk[b]))
+            wblk[b] = 0;
+    }
+
+    // per carrier: the mean of the kept blocks; the blocks far below the median counted (group fade)
+    float complex Hf[PARTITION_WIDTH_AM];
+    int nok[PARTITION_WIDTH_AM], nlo[8] = {0};
+    unsigned char valid[PARTITION_WIDTH_AM];
+    for (int c = 0; c < W; c++)
+    {
+        float mg[8], mt[8];
+        int n = 0;
+        for (int b = 0; b < 8; b++)
+        {
+            mg[b] = cabsf(Hb[b][c]);
+            if (ok[b][c])
+                mt[n++] = mg[b];
+        }
+        const float med = n ? am_median(mt, n) : 0;
+        float complex s = 0;
+        float ws = 0;
+        nok[c] = 0;
+        for (int b = 0; b < 8; b++)
+        {
+            keep[b][c] = 0;
+            if (!ok[b][c])
+                continue;
+            if (mg[b] < AM_FH_REJ_LO * med)
+                nlo[b]++;
+            if (mg[b] > AM_FH_REJ_HI * med || mg[b] < AM_FH_REJ_LO * med)
+                continue;
+            keep[b][c] = 1;
+            s += wblk[b] * Hb[b][c];
+            ws += wblk[b];
+            nok[c]++;
+        }
+        Hf[c] = ws > 0 ? s / ws : 0;
+        valid[c] = nok[c] >= 2 && am_cfinite(Hf[c]) && am_norm(Hf[c]) > 0;
+    }
+
+    // the blend: the blocks' spread over the pilots' noise, kept blocks only
+    float ratio[PARTITION_WIDTH_AM];
+    int nr = 0;
+    for (int c = 0; c < W; c++)
+    {
+        if (!valid[c])
+            continue;
+        float complex mk = 0;
+        for (int b = 0; b < 8; b++)
+            if (keep[b][c])
+                mk += Hb[b][c];
+        mk /= nok[c];
+        float vm = 0, vp = 0;
+        for (int b = 0; b < 8; b++)
+            if (keep[b][c]) { vm += am_norm(Hb[b][c] - mk); vp += am_norm(Dt[b][c]); }
+        vm /= nok[c] - 1;
+        vp /= nok[c];
+        ratio[nr++] = vm / (vp + 1e-30f);
+    }
+    const float r = nr ? am_median(ratio, nr) : 0;
+    const float w = (r < AM_FH_DZ || !isfinite(r)) ? 0 : 1 - 1 / r;
+
+    if (fs_on)
+        am_fh_smooth(Hf, valid);
+
+    for (int b = 0; b < 8; b++)
+    {
+        if (nlo[b] > W / 2)             // a group fade: the block keeps its own H_b
+            continue;
+        for (int c = 0; c < W; c++)
+        {
+            if (!valid[c])
+                continue;
+            float complex He = keep[b][c] ? w * Hb[b][c] + (1 - w) * Hf[c] : Hf[c];
+            He *= cp[b] * conjf(rot[b][c]);                     // back to block b's phase and timing
+            const float complex m = conjf(He) / (am_norm(He) * (1 + 1e-6f) + 1e-30f);
+            if (am_cfinite(m))
+                st->am_fh_meff[b][g][c] = m;
+        }
+    }
+}
+
+static int am_fh_bin(int g, int col, int pidx, int sidx, int tidx)
+{
+    return g == 0 ? CENTER_AM - pidx - col : g == 1 ? CENTER_AM + pidx + col
+         : g == 2 ? CENTER_AM + sidx + col : CENTER_AM + tidx + col;
+}
+
+// (b) before the S and T carriers are equalized: keep a group's raw symbols and multipliers
+static void am_fh_store(sync_t *st, int g, int bin0, int dir, const float complex *mult)
+{
+    const int b = (int)st->bc;
+    for (int col = 0; col < PARTITION_WIDTH_AM; col++)
+    {
+        memcpy(st->am_fh_raw[b][g][col], st->buffer[bin0 + dir * col], sizeof(st->am_fh_raw[b][g][col]));
+        st->am_fh_mult[b][g][col] = mult[col];
+    }
+}
+
+// the soft bits of the block in st->buffer (already equalized), as step (a) makes them
+static void am_soft_block(sync_t *st, int is_ma3, int primary_index, int secondary_index, int tertiary_index,
+                          const float *weight)
+{
+    am_soft_group(st, st->am_soft_pl, st->am_var_pl, CENTER_AM - primary_index, -1, 64, AM_EMA, AM_FLOOR_QAM64, AM_K_QAM64, weight);
+    am_soft_group(st, st->am_soft_pu, st->am_var_pu, CENTER_AM + primary_index, +1, 64, AM_EMA, AM_FLOOR_QAM64, AM_K_QAM64, weight);
+    if (!is_ma3)
+    {
+        am_soft_group(st, st->am_soft_s, st->am_var_s, CENTER_AM + secondary_index, +1, 16, AM_EMA, AM_FLOOR_QAM16, AM_K_P3, weight);
+        am_soft_group(st, st->am_soft_t, st->am_var_t, CENTER_AM + tertiary_index, +1, 4, 0, AM_FLOOR_QPSK, AM_K_P3, weight);
+    }
+    else    // MA3 is all digital (no analog audio under T): T smoothed like the others
+    {
+        am_soft_group(st, st->am_soft_s, st->am_var_s, CENTER_AM + secondary_index, +1, 64, AM_EMA, AM_FLOOR_QAM64, AM_K_QAM64, weight);
+        am_soft_group(st, st->am_soft_t, st->am_var_t, CENTER_AM - tertiary_index, -1, 64, AM_EMA, AM_FLOOR_QAM64, AM_K_QAM64, weight);
+    }
+}
+
+// (b) at the frame's last block (MA1): the frame estimate, then every stored block equalized again
+// and its soft bits stored for the decoder, in block order
+static void am_fh_frame(sync_t *st, int pidx, int sidx, int tidx)
+{
+    static const float complex XTR[4] = {CMPLXF(2.5f, -2.5f), CMPLXF(2.5f, -2.5f), CMPLXF(1.5f, -0.5f), CMPLXF(-0.5f, 0.5f)};
+    const int k0[4] = {pidx, pidx, sidx, tidx};
+    const int W = PARTITION_WIDTH_AM;
+    int d[8];
+    for (int b = 0; b < 8; b++)
+    {
+        d[b] = 0;
+        for (int m = b + 1; m <= 7; m++)
+            d[b] += st->am_fh_adj[m];
+    }
+    memcpy(st->am_fh_meff, st->am_fh_mult, sizeof(st->am_fh_meff));
+    if (st->am_fh_mask == 0xff)
+    {
+        const int t_smooth = am_a2_active(st);
+        for (int g = 0; g < 4; g++)
+            am_fh_group(st, g, k0[g], XTR[g], g < 2, g < 3 || t_smooth, g == 3, d);
+    }
+
+    const unsigned int bc_save = st->bc;
+    for (int b = 0; b < 8; b++)
+    {
+        if (!((st->am_fh_mask >> b) & 1))
+            continue;
+        for (int g = 0; g < 4; g++)
+            for (int c = 0; c < W; c++)
+            {
+                float complex *y = st->buffer[am_fh_bin(g, c, pidx, sidx, tidx)];
+                const float complex m = st->am_fh_meff[b][g][c];
+                for (int n = 0; n < BLKSZ; n++)
+                    y[n] = st->am_fh_raw[b][g][c][n] * m;
+            }
+        st->bc = (unsigned int)b;
+        am_soft_block(st, 0, pidx, sidx, tidx, st->am_fh_weight[b]);
+        decode_store_pl_pu_s_t(&st->input->decode, st->am_soft_pl, st->am_soft_pu, st->am_soft_s, st->am_soft_t, (unsigned int)b);
+    }
+    st->bc = bc_save;
+    st->am_fh_mask = 0;
+}
+
+// (b) stored blocks of a frame that will not be finished in MA1 (a mode change): erased (0 = no
+// information) rather than left with the last frame's bits
+static void am_fh_discard(sync_t *st)
+{
+    memset(st->am_soft_pl, 0, sizeof(st->am_soft_pl));
+    memset(st->am_soft_pu, 0, sizeof(st->am_soft_pu));
+    memset(st->am_soft_s, 0, sizeof(st->am_soft_s));
+    memset(st->am_soft_t, 0, sizeof(st->am_soft_t));
+    for (int b = 0; b < 8; b++)
+        if ((st->am_fh_mask >> b) & 1)
+            decode_store_pl_pu_s_t(&st->input->decode, st->am_soft_pl, st->am_soft_pu, st->am_soft_s, st->am_soft_t, (unsigned int)b);
+    st->am_fh_mask = 0;
+}
+// ---- end of the HiDef Radio patch (2026-12-19) ------------------------------------------------
 
 static void adjust_ref(sync_t *st, unsigned int ref, int cfo)
 {
@@ -1125,6 +1612,8 @@ void sync_process_am(sync_t *st)
         }
     }
 
+    am_tc_save(st);                 // HiDef Radio patch (2026-12-19): (a2), C before the fold
+
     if (st->psmi != SERVICE_MODE_MA3)
     {
         for (int i = REF_INDEX_AM; i <= PIDS_OUTER_INDEX_AM; i++)
@@ -1172,6 +1661,8 @@ void sync_process_am(sync_t *st)
             sync_am_mer_clear(st);          // HiDef Radio patch (2026-12-11): a new frame count starts
             st->offset_history = 0;
             am_var_reset(st);    // HiDef Radio patch (2026-12-17): a new fine sync starts a new noise estimate
+            st->am_fh_mask = 0;  // HiDef Radio patch (2026-12-19): (b) and its timing steps start again
+            st->am_fh_pend = 0;
         }
     }
 
@@ -1208,6 +1699,16 @@ void sync_process_am(sync_t *st)
         const int secondary_index = MIDDLE_PARTITION_START_AM;
         const int tertiary_index = (!is_ma3) ? INNER_PARTITION_START_AM : MIDDLE_PARTITION_START_AM;
 
+        // HiDef Radio patch (2026-12-19): (b) on in MA1; a frame begun in MA1 and not finished there is erased
+        const int fh_on = hidef_am_b > 0 && !is_ma3;
+        if (!fh_on && st->am_fh_mask)
+            am_fh_discard(st);
+        if (fh_on && st->bc == 0)
+            st->am_fh_mask = 0;
+
+        // HiDef Radio patch (2026-12-19): the primary carriers first (their multipliers, the timing
+        // error, equalized, then the impulse weights), then the (a2) T canceller, then S and T.
+        // Without (a2) and (b) the values are the same as before: each carrier only uses its own bins.
         float samperr = 0;
         for (int col = 0; col < PARTITION_WIDTH_AM; col++)
         {
@@ -1216,16 +1717,6 @@ void sync_process_am(sync_t *st)
 
             pl_mult[col] = 2 * CMPLXF(2.5, -2.5) / (st->buffer[CENTER_AM - primary_index - col][train1] + st->buffer[CENTER_AM - primary_index - col][train2]);
             pu_mult[col] = 2 * CMPLXF(2.5, -2.5) / (st->buffer[CENTER_AM + primary_index + col][train1] + st->buffer[CENTER_AM + primary_index + col][train2]);
-            if (!is_ma3)
-            {
-                s_mult[col] = 2 * CMPLXF(1.5, -0.5) / (st->buffer[CENTER_AM + secondary_index + col][train1] + st->buffer[CENTER_AM + secondary_index + col][train2]);
-                t_mult[col] = 2 * CMPLXF(-0.5, 0.5) / (st->buffer[CENTER_AM + tertiary_index + col][train1] + st->buffer[CENTER_AM + tertiary_index + col][train2]);
-            }
-            else
-            {
-                s_mult[col] = 2 * CMPLXF(2.5, -2.5) / (st->buffer[CENTER_AM + secondary_index + col][train1] + st->buffer[CENTER_AM + secondary_index + col][train2]);
-                t_mult[col] = 2 * CMPLXF(2.5, -2.5) / (st->buffer[CENTER_AM - tertiary_index - col][train1] + st->buffer[CENTER_AM - tertiary_index - col][train2]);
-            }
 
             if (col > 0)
             {
@@ -1236,12 +1727,60 @@ void sync_process_am(sync_t *st)
         samperr = samperr / (2 * (PARTITION_WIDTH_AM-1)) * FFT_AM / (2 * M_PI);
         st->samperr = roundf(samperr);
 
+        if (fh_on)
+        {
+            am_fh_store(st, 0, CENTER_AM - primary_index, -1, pl_mult);
+            am_fh_store(st, 1, CENTER_AM + primary_index, +1, pu_mult);
+        }
+
         for (int n = 0; n < BLKSZ; n++)
         {
             for (int col = 0; col < PARTITION_WIDTH_AM; col++)
             {
                 st->buffer[CENTER_AM - primary_index - col][n] *= pl_mult[col];
                 st->buffer[CENTER_AM + primary_index + col][n] *= pu_mult[col];
+            }
+        }
+
+        // HiDef Radio patch (2026-12-17): the impulse weight of each symbol, from the primary carriers
+        // (2026-12-19: made once per block, shared by the PIDS, (a2) and (b))
+        float weight[BLKSZ];
+        am_impulse_weights(st, CENTER_AM - primary_index, CENTER_AM + primary_index, weight);
+
+        if (!is_ma3 && st->am_tc_saved)
+            am_tc_apply(st, weight);        // HiDef Radio patch (2026-12-19): (a2) the T canceller
+
+        for (int col = 0; col < PARTITION_WIDTH_AM; col++)
+        {
+            int train1 = (5 + 11*col) % 32;
+            int train2 = (21 + 11*col) % 32;
+
+            if (!is_ma3)
+            {
+                s_mult[col] = 2 * CMPLXF(1.5, -0.5) / (st->buffer[CENTER_AM + secondary_index + col][train1] + st->buffer[CENTER_AM + secondary_index + col][train2]);
+                t_mult[col] = 2 * CMPLXF(-0.5, 0.5) / (st->buffer[CENTER_AM + tertiary_index + col][train1] + st->buffer[CENTER_AM + tertiary_index + col][train2]);
+            }
+            else
+            {
+                s_mult[col] = 2 * CMPLXF(2.5, -2.5) / (st->buffer[CENTER_AM + secondary_index + col][train1] + st->buffer[CENTER_AM + secondary_index + col][train2]);
+                t_mult[col] = 2 * CMPLXF(2.5, -2.5) / (st->buffer[CENTER_AM - tertiary_index - col][train1] + st->buffer[CENTER_AM - tertiary_index - col][train2]);
+            }
+        }
+
+        if (fh_on)
+        {
+            am_fh_store(st, 2, CENTER_AM + secondary_index, +1, s_mult);
+            am_fh_store(st, 3, CENTER_AM + tertiary_index, +1, t_mult);
+            memcpy(st->am_fh_weight[st->bc], weight, sizeof(weight));
+            st->am_fh_adj[st->bc] = st->am_fh_pend;
+            st->am_fh_pend = 0;
+            st->am_fh_mask |= 1u << st->bc;
+        }
+
+        for (int n = 0; n < BLKSZ; n++)
+        {
+            for (int col = 0; col < PARTITION_WIDTH_AM; col++)
+            {
                 st->buffer[CENTER_AM + secondary_index + col][n] *= s_mult[col];
                 if (!is_ma3)
                     st->buffer[CENTER_AM + tertiary_index + col][n] *= t_mult[col];
@@ -1251,9 +1790,6 @@ void sync_process_am(sync_t *st)
         }
 
         am_mer_block(st, primary_index, secondary_index, tertiary_index);   // HiDef Radio patch (2026-12-11)
-        // HiDef Radio patch (2026-12-17): the impulse weight of each symbol, from the primary carriers
-        float weight[BLKSZ];
-        am_impulse_weights(st, CENTER_AM - primary_index, CENTER_AM + primary_index, weight);
 
         // HiDef Radio patch (2026-12-17): soft PIDS bits, [(n*2 + c)*4 + p] (c = 0 PIDS-1, 1 PIDS-2);
         // the variance skips the training symbols 8 and 24 (decode_process_pids_am reads the other 30).
@@ -1269,25 +1805,23 @@ void sync_process_am(sync_t *st)
 
         decode_process_pids_am(&st->input->decode, st->am_soft_pids);
 
-        // HiDef Radio patch (2026-12-17): soft bits with per-carrier, per-block noise variance
-        // instead of the hard slicers (MA1: S 16-QAM, T QPSK; MA3: S and T 64-QAM)
-        am_soft_group(st, st->am_soft_pl, st->am_var_pl, CENTER_AM - primary_index, -1, 64, AM_EMA, AM_FLOOR_QAM64, AM_K_QAM64, weight);
-        am_soft_group(st, st->am_soft_pu, st->am_var_pu, CENTER_AM + primary_index, +1, 64, AM_EMA, AM_FLOOR_QAM64, AM_K_QAM64, weight);
-        if (!is_ma3)
+        if (!fh_on)
         {
-            am_soft_group(st, st->am_soft_s, st->am_var_s, CENTER_AM + secondary_index, +1, 16, AM_EMA, AM_FLOOR_QAM16, AM_K_P3, weight);
-            am_soft_group(st, st->am_soft_t, st->am_var_t, CENTER_AM + tertiary_index, +1, 4, 0, AM_FLOOR_QPSK, AM_K_P3, weight);
+            // HiDef Radio patch (2026-12-17): soft bits with per-carrier, per-block noise variance
+            // instead of the hard slicers (MA1: S 16-QAM, T QPSK; MA3: S and T 64-QAM)
+            am_soft_block(st, is_ma3, primary_index, secondary_index, tertiary_index, weight);
+            decode_push_pl_pu_s_t(
+                &st->input->decode,
+                st->am_soft_pl, st->am_soft_pu, st->am_soft_s, st->am_soft_t, st->bc
+            );
         }
-        else    // MA3 is all digital (no analog audio under T): T smoothed like the others
+        else
         {
-            am_soft_group(st, st->am_soft_s, st->am_var_s, CENTER_AM + secondary_index, +1, 64, AM_EMA, AM_FLOOR_QAM64, AM_K_QAM64, weight);
-            am_soft_group(st, st->am_soft_t, st->am_var_t, CENTER_AM - tertiary_index, -1, 64, AM_EMA, AM_FLOOR_QAM64, AM_K_QAM64, weight);
+            // HiDef Radio patch (2026-12-19): (b) the frame's soft bits are all made at its last block
+            if (st->bc == 7)
+                am_fh_frame(st, primary_index, secondary_index, tertiary_index);
+            decode_process_p1_p3_am(&st->input->decode, st->bc);
         }
-
-        decode_push_pl_pu_s_t(
-            &st->input->decode,
-            st->am_soft_pl, st->am_soft_pu, st->am_soft_s, st->am_soft_t, st->bc
-        );
 
         st->bc = (st->bc + 1) % 8;
     }
@@ -1295,6 +1829,8 @@ void sync_process_am(sync_t *st)
 
 void sync_adjust(sync_t *st, int sample_adj)
 {
+    if (st->input->radio->mode == NRSC5_MODE_AM)
+        st->am_fh_pend += sample_adj;      // HiDef Radio patch (2026-12-19): (b) the timing steps
     int i;
     for (i = 0; i < MAX_PARTITIONS * PARTITION_WIDTH_FM + 1; i++)
     {
@@ -1362,6 +1898,8 @@ void sync_reset(sync_t *st)
     st->angle = 0;
     am_var_reset(st);
     st->am_var_psmi = st->psmi;
+    st->am_fh_mask = 0;             // HiDef Radio patch (2026-12-19): (b)
+    st->am_fh_pend = 0;
 }
 
 void sync_init(sync_t *st, input_t *input)
@@ -1374,5 +1912,6 @@ void sync_init(sync_t *st, input_t *input)
     st->input = input;
     if (!hidef_sin_ready)          // HiDef Radio patch (2026-10-24): the search's sine table
         hidef_sin_init();
+    hidef_am_init();               // HiDef Radio patch (2026-12-19): (a2) and (b)
     sync_reset(st);
 }
