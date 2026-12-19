@@ -488,11 +488,7 @@ final class Radio {
         hidef_set_blend_unmatched(s.unmatchedPlaysHd)
         hidef_set_stereo_mode(s.stereoMode)
         hidef_set_deemphasis(s.deemphasisUs)
-        #if HIDEF_DEV
-        hidef_set_enhanced_audio(1)   // P3 audio: the AM enhanced layer, dev app only for now
-        #else
-        hidef_set_enhanced_audio(0)
-        #endif
+        hidef_set_enhanced_audio(1)   // P3 audio: the AM enhanced layer (all builds from the 1.5.x beta)
         hidef_set_am_bandwidth(s.amBandwidthHz)
         hidef_set_am_deemphasis(s.amDeemphasis)
         // 13b (step 2c): who is licensed on this frequency - the built-in FCC list (Stations.swift),

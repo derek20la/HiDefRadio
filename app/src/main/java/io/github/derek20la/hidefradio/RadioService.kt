@@ -427,8 +427,8 @@ class RadioService : Service() {
         RadioEngine.setBlendUnmatchedNative(Settings.unmatchedPlaysHd(this))   // 11d
         RadioEngine.setStereoModeNative(Settings.stereoMode(this))             // 11b step 2
         RadioEngine.setDeemphasisNative(Settings.deemphasisUs(this))           // 11b step 2: 75 / 50 us by region
-        // P3 audio (dev): the AM enhanced layer, in the dev (debug) build only for now
-        RadioEngine.setEnhancedAudioNative((applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0)
+        // P3 audio: the AM enhanced layer, in all builds from the 1.5.x beta
+        RadioEngine.setEnhancedAudioNative(true)
         RadioEngine.setAmBandwidthNative(Settings.amBandwidthHz(this))         // build 19: analog AM
         RadioEngine.setAmDeemphasisNative(Settings.amDeemphasis(this))         // build 21: NRSC-1 de-emphasis
         // 13b: who is licensed on this frequency (the built-in FCC list) - FM in the
