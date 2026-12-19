@@ -190,6 +190,14 @@ namespace gainkeeper {
 
 // ---- the constants (GainKeeper.kt's companion object, unchanged) ----
 constexpr int NO_CHANGE = -1;
+// Why the last change was made (lastCause()) - for the recording's gain log only, never part of a
+// decision. The same numbers as HIDEF_GAIN_... in engine.h (engine.cpp checks).
+constexpr int CAUSE_CLIP = 1;           // rule 1, a real clip (or AM's overload)
+constexpr int CAUSE_NEAR_TOP = 2;       // rule 1, loud but not clipping (FM)
+constexpr int CAUSE_QUIET_UP = 3;       // rule 2, quiet -> up
+constexpr int CAUSE_SYNC_WALK = 4;      // rule 4, no HD sync -> a step down
+constexpr int CAUSE_BACK = 5;           // a try or walk that didn't help -> back
+constexpr int CAUSE_TRY = 6;            // rule 3 MER try (FM), early try, BER try (AM)
 constexpr float OVERLOAD_DBFS = -1.5f;          // rule 1 (the screen warns from -1.0)
 constexpr float TARGET_DBFS = -4.0f;            // rule 2 (= native AUTO_TARGET_DBFS)
 constexpr int QUIET_TICKS = 10;                 // rule 2: seconds of "quiet" before going up
@@ -303,6 +311,7 @@ public:
     int kept() const { return kept_; }            // ... and how many of them were better
 
     // The gain being tried right now (tenths of a dB), or -1.
+    int lastCause() const { return lastCause_; }   // why the last change (CAUSE_...)
     int tryingTo() const { return tryTo_ >= 0 ? steps_[(size_t)tryTo_] : -1; }
     // Build 41: the try running now is a step of rule 4's walk (no HD sync since the tune - see the top).
     bool walking() const { return trySync_; }
@@ -451,7 +460,7 @@ public:
             // (99.1 KGGI is at its best at 28.0 dB, -0.0 ... -0.6 dBFS - see the top).
             const bool fullScale = peakDbfs >= FULL_SCALE_DBFS && prevPeak >= FULL_SCALE_DBFS;
             const int to = ((fm || am) && fullScale) ? stepBelow(i, CLIP_DROP_TENTHS) : i - 1;
-            return change(nowMs, i, to, true);
+            return change(nowMs, i, to, true, (am || fullScale) ? CAUSE_CLIP : CAUSE_NEAR_TOP);
         }
 
         recent_.push_back(peakDbfs);
@@ -475,7 +484,7 @@ public:
             tryTo_ = stepBelow(i, SYNC_DROP_TENTHS);
             tryStartMs_ = nowMs;
             trySync_ = true;
-            return change(nowMs, i, tryTo_, false);
+            return change(nowMs, i, tryTo_, false, CAUSE_SYNC_WALK);
         }
 
         // Build 43, AM: rule 3 is the BER try - the HD decodes, but badly (the last BER_READINGS
@@ -491,7 +500,7 @@ public:
             tryTo_ = stepBelow(i, BER_DROP_TENTHS);
             tryStartMs_ = nowMs;
             tryBer_ = true;
-            return change(nowMs, i, tryTo_, false);
+            return change(nowMs, i, tryTo_, false, CAUSE_TRY);
         }
 
         // Build 41, FM: the HD's MER is below zero on both sidebands (merHere keeps the better
@@ -507,7 +516,7 @@ public:
             tryTo_ = stepBelow(i, EARLY_DROP_TENTHS);
             tryStartMs_ = nowMs;
             tryEarly_ = true;
-            return change(nowMs, i, tryTo_, false);
+            return change(nowMs, i, tryTo_, false, CAUSE_TRY);
         }
 
         // Rule 2: quiet for a while -> up, if the next step still stays under the target
@@ -527,7 +536,7 @@ public:
                 nextTryMs_ = std::min(nextTryMs_, nowMs + TRY_AGAIN_MS);
                 checkPending_ = true;
                 gainTrusted_ = false;               // build 39: moved by the peak, not tested
-                return change(nowMs, i, i + 1, true);
+                return change(nowMs, i, i + 1, true, CAUSE_QUIET_UP);
             }
         }
 
@@ -550,7 +559,7 @@ public:
             tryFrom_ = i;
             tryTo_ = target;
             tryStartMs_ = nowMs;
-            return change(nowMs, i, target, false);
+            return change(nowMs, i, target, false, CAUSE_TRY);
         }
         return NO_CHANGE;
     }
@@ -588,7 +597,7 @@ private:
             nextTryMs_ = nowMs + failWaitMs_;
             failWaitMs_ = std::min(failWaitMs_ * 2, TRY_FAIL_WAIT_MAX_MS);
             endTry();
-            return change(nowMs, i, from, false);
+            return change(nowMs, i, from, false, CAUSE_BACK);
         }
         if (nowMs - tryStartMs_ > TRY_TIMEOUT_MS) { // no MER readings (sync lost?) -> back
             if (tryEarly_) return earlyFailed(nowMs, i, from);  // build 41
@@ -597,7 +606,7 @@ private:
             if (up && sweepTop_ >= 0) setCeiling(to, nowMs);
             nextTryMs_ = nowMs + failWaitMs_;
             endTry();
-            return change(nowMs, i, from, false);
+            return change(nowMs, i, from, false, CAUSE_BACK);
         }
         return NO_CHANGE;
     }
@@ -624,7 +633,7 @@ private:
         if (i > 0 && nowMs - tunedAtMs_ < SYNC_WALK_END_MS && recentMaxOr(-99.0f) > WALK_MIN_PEAK_DBFS) {
             tryTo_ = stepBelow(i, SYNC_DROP_TENTHS);
             tryStartMs_ = nowMs;
-            return change(nowMs, i, tryTo_, false);
+            return change(nowMs, i, tryTo_, false, CAUSE_SYNC_WALK);
         }
         return endWalk(nowMs, i);
     }
@@ -652,7 +661,7 @@ private:
                 berSteps_++;
                 tryTo_ = stepBelow(i, BER_DROP_TENTHS);
                 tryStartMs_ = nowMs;
-                return change(nowMs, i, tryTo_, false);
+                return change(nowMs, i, tryTo_, false, CAUSE_TRY);
             }
             return berTryFailed(nowMs, i);
         }
@@ -665,14 +674,14 @@ private:
         const int back = berWalkFrom_;
         endTry();
         nextBerTryMs_ = nowMs + BER_FAIL_WAIT_MS;
-        return change(nowMs, i, back, false);
+        return change(nowMs, i, back, false, CAUSE_BACK);
     }
 
     // Rule 4: the walk found nothing - back to where it began (the tune's gain, untouched).
     int endWalk(int64_t nowMs, int i) {
         const int back = walkFrom_;
         endTry();
-        return change(nowMs, i, back, false);
+        return change(nowMs, i, back, false, CAUSE_BACK);
     }
 
     // Build 41: an early try down (see the top) did not help - back to step [from]. No more
@@ -682,7 +691,7 @@ private:
         earlyOn_ = false;
         nextTryMs_ = std::max(nextTryMs_, nowMs + TRY_AGAIN_MS);
         endTry();
-        return change(nowMs, i, from, false);
+        return change(nowMs, i, from, false, CAUSE_BACK);
     }
 
     // Not blocked by an overload (rule 1) or a worse MER (rule 3) right now?
@@ -734,8 +743,10 @@ private:
 
     // Switches from step [from] to step [to] and returns the new gain.
     // [stays] = a real change (counted), false = the start or end of a try.
-    int change(int64_t nowMs, int from, int to, bool stays) {
+    // [cause] = why, in plain words for the recording's gain log (CAUSE_..., lastCause()).
+    int change(int64_t nowMs, int from, int to, bool stays, int cause) {
         if (stays) record(nowMs, from, to);
+        lastCause_ = cause;
         settle_ = SETTLE_TICKS;
         recent_.clear();
         merHere_.clear();                   // MER readings belong to one gain
@@ -774,6 +785,7 @@ private:
     }
 
     std::vector<int> steps_;
+    int lastCause_ = 0;                     // why the last change (CAUSE_...; the gain log only)
 
     int downs_ = 0;
     int ups_ = 0;

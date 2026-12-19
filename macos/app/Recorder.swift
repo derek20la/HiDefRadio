@@ -20,6 +20,14 @@
 // complete before the dongle closes); or for IQ the limit, a full disk, or a disk too slow for
 // 3 MB a second. Switching HD1 -> HD2 does NOT end it (same station, same file).
 //
+// 1.5.2 (build 89): THE GAIN LOG (Android's, Recorder.kt). With Settings > Recording > "Save a gain
+// log with recordings" on, a small .txt goes next to the recording, with the same name: the
+// station, the app version, the gain at the start, then one line per gain change - when, from ->
+// to, and why. The engine makes the text (engine.h: hidef_gain_log_header / _take), so both apps
+// write the same file; here it is only written out, once a second (watch()), each line straight to
+// the file - a crash or a pulled cable leaves the log up to that second. With audio and IQ there is
+// one log (named like the .aac). It ends with the recording. The .aac / .cu8 don't change.
+//
 // Main thread, except finishing a file (encoding the last audio, writing the rest of the IQ
 // buffer): that takes a moment, so it runs on a queue of its own; the message ("Saved ...")
 // comes when it's done (onMessage -> the window's notice line).
@@ -46,6 +54,10 @@ final class Recorder {
     @ObservationIgnored private var iqStartMs: Int64 = 0
     /// The IQ limit this recording was started with, seconds (0 = none).
     private(set) var iqLimit = 0
+
+    // 1.5.2: the gain log (see the top): its file, and the engine-clock time the recording began.
+    @ObservationIgnored private var gainLog: FileHandle?
+    @ObservationIgnored private var gainLogStartMs: Int64 = 0
 
     /// Says what happened - a started recording's problem, "Saved ..." - with the files it is
     /// about (Show in Finder). Set by Radio: its notice line.
@@ -128,6 +140,9 @@ final class Recorder {
             stop(quiet: true)                    // the half that did start, if any: removed again
             return problem
         }
+        if UserDefaults.standard.bool(forKey: Prefs.recGainLog) {
+            startGainLog(what: what, hz: hz, station: station, program: program)
+        }
         log.info("Recording started: \(self.audioURL?.lastPathComponent ?? "", privacy: .public) \(self.iqURL?.lastPathComponent ?? "", privacy: .public)")
         return nil
     }
@@ -136,6 +151,7 @@ final class Recorder {
     /// files are complete. quiet = a start that only half worked: no message, files removed.
     func stop(quiet: Bool = false) {
         guard recording else { return }
+        endGainLog()                                                 // the last changes, then closed
         hidef_mac_audio_set_tap(nil)                                 // the pull thread lets go
         let writer = audio
         let audioFile = audioOn ? audioURL : nil
@@ -166,6 +182,7 @@ final class Recorder {
     /// Quitting (Radio.shutDown, before the dongle closes): everything finished NOW, on this
     /// thread - the files must be complete before the app is gone. No messages.
     func stopForQuit() {
+        endGainLog()
         hidef_mac_audio_set_tap(nil)
         if let writer = audio { _ = hidef_mac_aac_finish(writer.pointer) }
         if iqOn {
@@ -205,6 +222,52 @@ final class Recorder {
                     if let url { self.report(audio: Saved(url: url, bytes: Recorder.fileSize(url), failed: true), iq: nil) }
                 }
             }
+        }
+        writeGainLog()
+        if !recording { endGainLog() }           // e.g. IQ alone, at its limit
+    }
+
+    // ================================ the gain log (1.5.2) ================================
+
+    /// Starts the gain log next to the recording that just started (see the top): named like the
+    /// .aac, else the .cu8. If the file can't be made, the recording goes on without it.
+    private func startGainLog(what: What, hz: Int, station: String, program: Int) {
+        guard let media = audioOn ? audioURL : iqURL else { return }
+        _ = hidef_gain_log_take(0).map { hidef_free($0) }   // what was queued before is not this recording's
+        gainLogStartMs = hidef_clock_ms()
+        let url = media.deletingPathExtension().appendingPathExtension("txt")
+        guard FileManager.default.createFile(atPath: url.path, contents: nil),
+              let handle = try? FileHandle(forWritingTo: url) else {
+            log.error("Gain log: no file - the recording goes on without it")
+            return
+        }
+        gainLog = handle
+        let kind = audioOn && iqOn ? "Audio and IQ" : iqOn ? "IQ" : "Audio"
+        gainLogWrite(hidef_gain_log_header(Int32(hz), station, Int32(program), kind))
+    }
+
+    /// The gain changes since the last time, into the log (once a second while recording).
+    private func writeGainLog() {
+        guard gainLog != nil else { return }
+        gainLogWrite(hidef_gain_log_take(gainLogStartMs))
+    }
+
+    /// The last changes, then the log is closed. Nothing to do without one.
+    private func endGainLog() {
+        writeGainLog()
+        try? gainLog?.close()
+        gainLog = nil
+    }
+
+    /// The engine's text (freed here), written straight to the file. A failed write ends the log.
+    private func gainLogWrite(_ text: UnsafeMutablePointer<CChar>?) {
+        guard let text else { return }
+        let data = Data(bytes: text, count: strlen(text))
+        hidef_free(text)
+        do { try gainLog?.write(contentsOf: data) } catch {
+            log.error("Gain log write failed - the recording goes on without it")
+            try? gainLog?.close()
+            gainLog = nil
         }
     }
 

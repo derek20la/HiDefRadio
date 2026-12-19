@@ -166,6 +166,12 @@
         <Preference
             app:key="rec_folder"
             app:title="@string/setting_rec_folder" />
+        <!-- 1.5.2 (build 89): a gain log next to each recording (Recorder.kt) -->
+        <SwitchPreferenceCompat
+            app:defaultValue="false"
+            app:key="rec_gain_log"
+            app:title="@string/setting_rec_gain_log"
+            app:summary="@string/setting_rec_gain_log_help" />
         <Preference
             app:selectable="false"
             app:summary="@string/setting_rec_help" />

@@ -11,6 +11,7 @@ import android.provider.DocumentsContract
 import android.text.format.Formatter
 import android.util.Log
 import android.widget.Toast
+import java.io.OutputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -34,6 +35,14 @@ import java.util.Locale
  * stream); the radio stopped; or for IQ the limit, a full storage, or storage too slow for
  * 3 MB a second. Switching HD1 -> HD2 does NOT end it (same station, same file).
  *
+ * 1.5.2 (build 89): THE GAIN LOG. With Settings -> Recording -> "Save a gain log with recordings"
+ * on, a small .txt goes next to the recording, with the same name: the station, the app version,
+ * the gain at the start, then one line per gain change - when, from -> to, and why (clipping, too
+ * quiet, set by hand ...). The engine makes the text (engine.h: hidef_gain_log_header / _take), so
+ * the Mac writes the same file; here it is only written out, once a second (the watcher), each
+ * line flushed at once - a crash or a pulled cable leaves the log up to that second. With AAC and
+ * IQ there is one log (named like the .aac). It ends with the recording. The .aac / .cu8 don't change.
+ *
  * One per RadioService; main thread only, except where noted. Finishing a file (encoding
  * the last audio, writing the rest of the IQ buffer) can take a moment, so that is done on
  * a short-lived thread of its own; the message ("Saved ...") comes when it's done.
@@ -56,6 +65,10 @@ class Recorder(private val context: Context, private val player: AudioPlayer) {
     private var iqName = ""
     private var iqStartMs = 0L
     private var iqLimitS = 0
+
+    // 1.5.2: the gain log (see the top): its file, and the engine-clock time the recording began.
+    private var gainLog: OutputStream? = null
+    private var gainLogStartMs = 0L
 
     /** Something is being recorded (the ⏺ button is red). */
     val recording: Boolean
@@ -164,6 +177,7 @@ class Recorder(private val context: Context, private val player: AudioPlayer) {
             stop(quiet = true)                      // the half that did start, if any: removed again
             return problem
         }
+        if (Settings.recGainLog(context)) startGainLog(folder, hz, station, program)
         handler.removeCallbacks(watcher)
         handler.postDelayed(watcher, WATCH_MS)
         Log.i(TAG, "Recording started: ${if (aac != null) audioName else ""} ${if (iqOn) iqName else ""}")
@@ -179,6 +193,7 @@ class Recorder(private val context: Context, private val player: AudioPlayer) {
         val writer = aac
         val wasIq = iqOn
         if (writer == null && !wasIq) return
+        endGainLog()                    // the last changes, then closed (before quiet's delete: no log then)
         player.tap = null
         val audio = writer?.let { Saved(audioName, audioUri) }
         val iq = if (wasIq) Saved(iqName, iqUri) else null
@@ -221,7 +236,61 @@ class Recorder(private val context: Context, private val player: AudioPlayer) {
                 aac = null
                 report(Saved(audioName, audioUri, bytes = writer.bytes, failed = true), null)
             }
-            if (recording) handler.postDelayed(this, WATCH_MS)
+            writeGainLog()
+            if (recording) handler.postDelayed(this, WATCH_MS) else endGainLog()   // e.g. IQ alone, at its limit
+        }
+    }
+
+    /**
+     * 1.5.2: starts the gain log next to the recording that just started (see the top). Named
+     * like the .aac (else the .cu8), with Android's " (1)" if it added one. If the file can't be
+     * made, the recording goes on without it.
+     */
+    private fun startGainLog(folder: Uri, hz: Int, station: String, program: Int) {
+        val base = (if (aac != null) audioName else iqName).substringBeforeLast('.')
+        RadioEngine.gainLogTakeNative(0L)             // what was queued before is not this recording's
+        gainLogStartMs = RadioEngine.clockMsNative()
+        val what = if (aac != null && iqOn) "Audio and IQ" else if (iqOn) "IQ" else "Audio"
+        val uri = Recordings.create(context, folder, "$base.txt", MIME_TEXT)
+        val stream = try {
+            uri?.let { context.contentResolver.openOutputStream(it, "w") }
+        } catch (e: Exception) {
+            Log.e(TAG, "Gain log", e)
+            null
+        }
+        if (stream == null) {
+            uri?.let { Recordings.delete(context, it) }
+            Log.w(TAG, "Gain log: no file - the recording goes on without it")
+            return
+        }
+        gainLog = stream
+        gainLogWrite(RadioEngine.gainLogHeaderNative(hz, station, program, what))
+    }
+
+    /** 1.5.2: the gain changes since the last time, into the log (once a second while recording). */
+    private fun writeGainLog() {
+        if (gainLog == null) return
+        RadioEngine.gainLogTakeNative(gainLogStartMs)?.let { gainLogWrite(it) }
+    }
+
+    /** 1.5.2: the last changes, then the log is closed. Nothing to do without one. */
+    private fun endGainLog() {
+        writeGainLog()
+        val stream = gainLog ?: return
+        gainLog = null
+        try { stream.close() } catch (e: Exception) { Log.e(TAG, "Gain log close", e) }
+    }
+
+    /** Written and flushed at once. A failed write ends the log (the recording goes on). */
+    private fun gainLogWrite(text: String) {
+        val stream = gainLog ?: return
+        try {
+            stream.write(text.toByteArray(Charsets.UTF_8))
+            stream.flush()
+        } catch (e: Exception) {
+            Log.e(TAG, "Gain log write", e)
+            gainLog = null
+            try { stream.close() } catch (e2: Exception) { }
         }
     }
 
@@ -277,6 +346,7 @@ class Recorder(private val context: Context, private val player: AudioPlayer) {
         // Raw samples have no MIME type of their own. With this one, Android keeps the name
         // exactly as given (".cu8" - it doesn't add ".bin").
         private const val MIME_IQ = "application/octet-stream"
+        private const val MIME_TEXT = "text/plain"    // 1.5.2: the gain log
 
         // cpp/iqrecord.hpp: State and Reason
         private const val STATE_ENDED = 2L

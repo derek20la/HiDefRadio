@@ -224,6 +224,20 @@ JNI_FN(jdoubleArray, watchGainNative)(JNIEnv *env, jobject, jlong nowMs) {
     return out;
 }
 
+// 1.5.2 (build 89): the gain log (engine.h). The header carries the station's name: toJString.
+JNI_FN(jlong, clockMsNative)(JNIEnv *, jobject) { return (jlong)hidef_clock_ms(); }
+JNI_FN(jstring, gainLogHeaderNative)(JNIEnv *env, jobject, jint freqHz, jstring station, jint program, jstring what) {
+    std::string st, wh;
+    fromJString(env, station, &st);
+    fromJString(env, what, &wh);
+    return stationText(env, hidef_gain_log_header((int)freqHz, st.c_str(), (int)program, wh.c_str()));
+}
+JNI_FN(jstring, gainLogTakeNative)(JNIEnv *env, jobject, jlong startMs) {
+    char *text = hidef_gain_log_take((int64_t)startMs);
+    if (text == nullptr) return nullptr;                // nothing new
+    return plainText(env, text);
+}
+
 // pictures
 JNI_FN(jint, getPictureGenNative)(JNIEnv *, jobject) { return (jint)hidef_get_picture_gen(); }
 JNI_FN(jbyteArray, getLogoNative)(JNIEnv *env, jobject, jint program) {

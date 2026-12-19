@@ -207,6 +207,54 @@ typedef struct hidef_gain_watch {
 // The watchdog, once a second (see above). Fills *out; returns true if the gain was changed.
 bool hidef_watch_gain(int64_t nowMs, hidef_gain_watch *out);
 
+// ---- the gain log (1.5.2, build 89: Settings > Recording > "Save a gain log with recordings") ----
+//
+// Every real gain change, whoever made it - a tune (its search's result), a gain set by hand, the
+// watchdog - is queued here, with why. The search's own tries (inside hidef_start_stream) are not:
+// only the gain it ends on. A change is queued when the gain changes or the mode (auto / manual)
+// does. Read-only: nothing here changes a gain. The queue keeps the last 64; older ones drop out.
+
+// Why (hidef_gain_change.cause), each with its words in the log.
+enum {
+    HIDEF_GAIN_WATCHDOG = 0,    // the watchdog, no finer reason known   "watchdog"
+    HIDEF_GAIN_CLIP = 1,        // the converter clipped -> down         "clipping"
+    HIDEF_GAIN_NEAR_TOP = 2,    // loud, near the top -> down            "near the top"
+    HIDEF_GAIN_QUIET_UP = 3,    // quiet for a while -> up               "too quiet (up)"
+    HIDEF_GAIN_SYNC_WALK = 4,   // no HD sync since the tune -> down     "no-sync walk down"
+    HIDEF_GAIN_BACK = 5,        // a try or walk didn't help -> back     "walk back"
+    HIDEF_GAIN_TRY = 6,         // a MER (FM) or BER (AM) try            "MER/BER try"
+    HIDEF_GAIN_HAND = 7,        // set by hand (hidef_set_gain)          "set by hand"
+    HIDEF_GAIN_TUNE = 8         // a new tune, and its search            "new tune/search"
+};
+
+typedef struct hidef_gain_change {
+    int64_t atMs;               // when, on hidef_clock_ms()'s clock
+    int fromTenths, toTenths;   // tenths of a dB; -1 = no tuner gain (tuner AGC, direct sampling)
+    int cause;                  // HIDEF_GAIN_...
+    bool fromAuto, autoGain;    // before / after the change: auto gain (true) or manual (false)
+} hidef_gain_change;
+
+// A steady millisecond clock (never jumps): the one atMs is on. Read it when a recording starts.
+int64_t hidef_clock_ms(void);
+// Takes up to max queued changes, oldest first, into out[]; returns how many (0 = none). They
+// leave the queue. Any thread.
+int hidef_take_gain_changes(hidef_gain_change *out, int max);
+// The gain now set and its mode, for a log's first lines: *autoGain = auto (true) / manual.
+// Returns tenths of a dB, -1 = no tuner gain.
+int hidef_get_gain_now(bool *autoGain);
+
+// THE FILE'S TEXT, made here so every app writes the same file (the app only writes it out, a
+// line at a time, flushed). No place, no device, no serial goes in - nothing the app doesn't pass.
+// The header: what is being recorded (freqHz; station = the call sign or "", program 0 = HD1 - only
+// HD2 and up are named; what = "Audio" / "IQ" / "Audio and IQ"), the app version, the gain now.
+// Allocated, ends in an empty line; free with hidef_free().
+char *hidef_gain_log_header(int freqHz, const char *station, int program, const char *what);
+// The queued changes as the file's lines ("0:00:12   33.8 -> 28.0 dB   clipping\n" ...), timed
+// from startMs (hidef_clock_ms() when the recording started); takes them from the queue. NULL if
+// there were none. Free with hidef_free(). Before a recording starts, call it once and drop the
+// answer: what is queued from before is not this recording's.
+char *hidef_gain_log_take(int64_t startMs);
+
 // ---- pictures -------------------------------------------------------------------------------
 
 // Goes up whenever any logo or album art changes (or on a retune): poll it, fetch on a change.
