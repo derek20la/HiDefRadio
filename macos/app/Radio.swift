@@ -488,6 +488,11 @@ final class Radio {
         hidef_set_blend_unmatched(s.unmatchedPlaysHd)
         hidef_set_stereo_mode(s.stereoMode)
         hidef_set_deemphasis(s.deemphasisUs)
+        #if HIDEF_DEV
+        hidef_set_enhanced_audio(1)   // P3 audio: the AM enhanced layer, dev app only for now
+        #else
+        hidef_set_enhanced_audio(0)
+        #endif
         hidef_set_am_bandwidth(s.amBandwidthHz)
         hidef_set_am_deemphasis(s.amDeemphasis)
         // 13b (step 2c): who is licensed on this frequency - the built-in FCC list (Stations.swift),
@@ -1048,7 +1053,8 @@ final class Radio {
     /// the folder, room for every file (FM ~536 MB, AM ~774 MB: it refuses rather than run out of
     /// space halfway) - then the engine starts it, and the progress comes with the next ticks. A
     /// refusal goes into sweepResult (the window shows it).
-    func startSweep() {
+    /// Gain test 1.5.2: `plan` = engine.h HIDEF_SWEEP_PLAN_... (the window's Plan pop-up, SweepPlan).
+    func startSweep(plan: Int = 0) {
         guard !sweeping else { return }
         // (The window's button is greyed then too; this is for a click that beat a tune.)
         guard isOn, !retuning, hidef_is_streaming() else {
@@ -1080,8 +1086,8 @@ final class Radio {
         engine.async { [self] in
             // What the station playing needs (engine.h: a control call, so here on its queue); then
             // the start, unless there isn't room (-1). The ticks queue up behind this job.
-            let need = hidef_sweep_bytes_needed()
-            let r = free < need ? -1 : Int(hidef_sweep_start())
+            let need = hidef_sweep_plan_bytes(Int32(plan))
+            let r = free < need ? -1 : Int(hidef_sweep_start_plan(Int32(plan)))
             Task { @MainActor in self.sweepStarted(r, need: need, free: free, base: base) }
         }
     }
@@ -1137,7 +1143,7 @@ final class Radio {
         if s.running { sweepStatus = s }
         switch s.action {
         case Int(HIDEF_SWEEP_OPEN_FILES):
-            openSweepFiles(s.name)
+            openSweepFiles(s.name, log: s.logName)
         case Int(HIDEF_SWEEP_RETUNE_AUTO):
             // Step 0: a fresh Auto search - this station's remembered gain forgotten first (and
             // Settings' count with it), then the stream again, in Auto, on the program you're on.
@@ -1160,7 +1166,9 @@ final class Radio {
     /// both handles from then on and closes them. (No copies kept open here: Android keeps its own
     /// until the engine is done, because only closing those makes Android note the file's size - a
     /// Mac file's size is right as soon as the engine closes its handle.)
-    private func openSweepFiles(_ name: String) {
+    /// Gain test 1.5.2: `log` = a third file's name ("" = none) - "<base>_<log>.csv", the pre-scan
+    /// or the gain log. If it can't be made the sweep goes on without it.
+    private func openSweepFiles(_ name: String, log logName: String) {
         guard let folder = sweepFolder else { return }
         let iq = Recorder.freeURL(folder, "\(sweepBase)_\(name)", "cu8")
         let csv = iq.deletingPathExtension().appendingPathExtension("csv")
@@ -1176,7 +1184,15 @@ final class Radio {
             cancelSweep(message: Recorder.Texts.folderGone)
             return
         }
-        engine.async { _ = hidef_sweep_files(iqFd, csvFd) }
+        var logFd: Int32 = -1
+        if !logName.isEmpty {
+            let logURL = Recorder.freeURL(folder, "\(sweepBase)_\(logName)", "csv")
+            logFd = open(logURL.path, O_WRONLY | O_CREAT | O_EXCL, 0o644)
+            if logFd >= 0 { sweepFiles.append(logURL) }
+            else { log.error("Gain sweep: couldn't create \(logURL.lastPathComponent, privacy: .public) (errno \(errno))") }
+        }
+        let thirdFd = logFd
+        engine.async { _ = hidef_sweep_files_log(iqFd, csvFd, thirdFd) }
     }
 
     /// The end (RadioService.endSweep): files that stayed empty deleted, the radio back on your own
@@ -1208,11 +1224,14 @@ final class Radio {
         }
     }
 
-    /// The Gain Sweep window's Space line: what a sweep of the station playing needs, bytes
-    /// (engine.h - asked on the engine queue, in line with the tunes; right only while one plays).
-    func sweepBytesNeeded() async -> Int64 {
+    /// The Gain Sweep window's Space line: what a sweep of the station playing needs, bytes, and
+    /// about how long it takes, seconds - for this plan (engine.h - asked on the engine queue, in
+    /// line with the tunes; right only while one plays).
+    func sweepNeeds(plan: Int) async -> (bytes: Int64, seconds: Int) {
         await withCheckedContinuation { done in
-            engine.async { done.resume(returning: hidef_sweep_bytes_needed()) }
+            engine.async {
+                done.resume(returning: (hidef_sweep_plan_bytes(Int32(plan)), Int(hidef_sweep_plan_seconds(Int32(plan)))))
+            }
         }
     }
 
@@ -1608,6 +1627,8 @@ struct SweepStatus: Sendable {
     let secondsLeft: Int                // of this step's recording / settling
     let name: String                    // OPEN_FILES: the step's part of the names, "sweep3_14.4dB"
     let message: String                 // RESTORE: what happened ("Gain sweep done: ...")
+    let otherTenths: Int                // 1.5.2, Latency's file: the gain toggles to this too (-1 = no)
+    let logName: String                 // 1.5.2, OPEN_FILES: a third file's name ("" = none)
 
     init(_ s: hidef_sweep_status) {
         action = Int(s.action)
@@ -1619,6 +1640,8 @@ struct SweepStatus: Sendable {
         secondsLeft = Int(s.secondsLeft)
         name = SweepStatus.text(s.name)
         message = SweepStatus.text(s.message)
+        otherTenths = Int(s.otherTenths)
+        logName = SweepStatus.text(s.logName)
     }
 
     /// A C char array (Swift sees a tuple of CChars) up to its 0, as a String.
@@ -1629,7 +1652,9 @@ struct SweepStatus: Sendable {
     /// The progress line, "3 / 8 - 14.4 dB - recording, 12 s left" (RadioService.sweepText,
     /// strings.xml sweep_*): the step counts as the file names do, from sweep0.
     var text: String {
-        let gain = gainTenths < 0 ? "Auto" : String(format: "%.1f dB", Double(gainTenths) / 10)
+        let gain = gainTenths < 0 ? "Auto"
+                 : otherTenths >= 0 ? String(format: "%.1f ↔ %.1f dB", Double(gainTenths) / 10, Double(otherTenths) / 10)
+                 : String(format: "%.1f dB", Double(gainTenths) / 10)
         let doing: String
         switch phase {
         case Int(HIDEF_SWEEP_RECORDING): doing = "recording, \(secondsLeft) s left"

@@ -192,6 +192,7 @@ enum
     NRSC5_EVENT_IMPORTER_INFO,
     NRSC5_EVENT_LEAP_SECOND_OFFSET,
     NRSC5_EVENT_LOCAL_TIME,
+    NRSC5_EVENT_AM_FRAME,      // HiDef Radio patch (2026-12-11): last, so the values above stay as they are
 };
 
 enum
@@ -401,6 +402,8 @@ struct nrsc5_event_t
  * - `NRSC5_EVENT_IMPORTER_INFO` : importer data, see `importer_info` member
  * - `NRSC5_EVENT_LEAP_SECOND_OFFSET` : leap second offset, see `leap_second_offset` member
  * - `NRSC5_EVENT_LOCAL_TIME` : local time data, see `local_time` member
+ * - `NRSC5_EVENT_AM_FRAME` : AM reception figures, once per AM frame (8 blocks, ~1.49 s), see `am_frame` member
+ *   (HiDef Radio patch 2026-12-11, for the dev builds' P3 line)
  */
     unsigned int event;
     union
@@ -609,6 +612,20 @@ struct nrsc5_event_t
             int dst_local;     /**< 1 if DST is practiced locally, otherwise 0. */
             int dst_schedule;  /**< DST Schedule. 0 means Daylight Saving Time is not practiced. 1 means U.S./Canada schedule. 2 means EU schedule. */
         } local_time;
+        struct {
+            int p3;                    /**< 1 = a P3 frame was decoded in this AM frame (full digital bandwidth), 0 = core only */
+            unsigned int p1_bits;      /**< encoded P1 bits in this frame, and how many differ after re-encoding the Viterbi output */
+            unsigned int p1_errors;
+            unsigned int p3_bits;      /**< the same for P3 (0 when p3 is 0) */
+            unsigned int p3_errors;
+            double mer_err[4];         /**< per carrier group (0 primary lower, 1 primary upper, 2 secondary, 3 tertiary): */
+            unsigned int mer_count[4]; /**<   summed error power / average constellation power, and symbols; MER = 10 log10(count / err) */
+            unsigned int hdr_ok[2];    /**< [0] P1, [1] P3: PDU headers RS could fix, and could not */
+            unsigned int hdr_bad[2];
+            unsigned int pkt[2];       /**< audio packets, and those with a good CRC */
+            unsigned int pkt_ok[2];
+            unsigned int p3_enhanced;  /**< P3 headers of stream 1 (the enhanced audio layer) */
+        } am_frame;
     };
 };
 /**
@@ -835,6 +852,21 @@ NRSC5_API int nrsc5_set_gain(nrsc5_t *st, float gain);
  *
  */
 NRSC5_API void nrsc5_set_auto_gain(nrsc5_t *st, int enabled);
+
+/**
+ * HiDef Radio patch (2026-12-13): decode the AM HD enhanced layer.
+ *
+ * AM stations in full digital bandwidth (MA1) can send a second audio stream
+ * (stream 1, carried on P3) that refines the core audio and can add stereo.
+ * When enabled, an AM program 0 is decoded from both streams; a frame whose
+ * enhanced packet is missing plays the core alone, faded in and out.
+ * FM is not affected. Off by default.
+ *
+ * @param[in] st  pointer to an `nrsc5_t` session object
+ * @param[in] enabled  1 to decode the enhanced layer, 0 for the core only
+ *
+ */
+NRSC5_API void nrsc5_set_enhanced_audio(nrsc5_t *st, int enabled);
 
 /**
  * Establish a callback function.

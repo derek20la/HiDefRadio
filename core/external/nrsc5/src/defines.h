@@ -71,6 +71,8 @@
 #define ELASTIC_BUFFER_LEN 64
 // number of subcarriers per AM partition
 #define PARTITION_WIDTH_AM 25
+// HiDef Radio patch (2026-12-17): soft bits kept per AM symbol (64-QAM = 6; 16-QAM and QPSK use 4 and 2 of them)
+#define AM_SOFT_BITS 6
 // number of subcarriers per FM partition
 #define PARTITION_WIDTH_FM 19
 // number of data carries per FM partition

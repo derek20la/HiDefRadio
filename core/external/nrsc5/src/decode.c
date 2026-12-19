@@ -64,11 +64,13 @@ static const struct lte_conv_code conv_code_e2_e3 = {
 static const int pids_il_delay[] = { 0, 1, 12, 13, 6, 5, 18, 17, 11, 7, 23, 19 };
 static const int pids_iu_delay[] = { 2, 4, 14, 16, 3, 8, 15, 20, 9, 10, 21, 22 };
 
-static int bit_map(const unsigned char matrix[PARTITION_WIDTH_AM * BLKSZ * 8], const int b, const int k, const int p)
+// HiDef Radio patch (2026-12-17): AM soft decisions. Returns the soft bit p (int8, + = bit 1)
+// of the symbol instead of the hard bit (byte >> p) & 1; same symbol, same p.
+static int8_t bit_map(const int8_t matrix[PARTITION_WIDTH_AM * BLKSZ * 8 * AM_SOFT_BITS], const int b, const int k, const int p)
 {
     const int col = (9*k) % 25;
     const int row = (11*col + 16*(k/25) + 11*(k/50)) % 32;
-    return (matrix[PARTITION_WIDTH_AM * (b*BLKSZ + row) + col] >> p) & 1;
+    return matrix[(PARTITION_WIDTH_AM * (b*BLKSZ + row) + col) * AM_SOFT_BITS + p];
 }
 
 static void interleaver_ma1(decode_t *st)
@@ -191,7 +193,7 @@ static void interleaver_ma1(decode_t *st)
             st->viterbi_p1_am[i] = 0;
             break;
         default:
-            st->viterbi_p1_am[i] = st->p1_am[offset++] ? 1 : -1;
+            st->viterbi_p1_am[i] = st->p1_am[offset++];   // HiDef Radio patch (2026-12-17): soft bit, never 0
         }
     }
 
@@ -208,7 +210,7 @@ static void interleaver_ma1(decode_t *st)
                 st->viterbi_p3_am[i] = 0;
                 break;
             default:
-                st->viterbi_p3_am[i] = st->p3_am[offset++] ? 1 : -1;
+                st->viterbi_p3_am[i] = st->p3_am[offset++];   // HiDef Radio patch (2026-12-17): soft bit, never 0
             }
         }
     }
@@ -224,7 +226,7 @@ static void interleaver_ma1(decode_t *st)
                 st->viterbi_p3_am[i] = 0;
                 break;
             default:
-                st->viterbi_p3_am[i] = st->p3_am[offset++] ? 1 : -1;
+                st->viterbi_p3_am[i] = st->p3_am[offset++];   // HiDef Radio patch (2026-12-17): soft bit, never 0
             }
         }
     }
@@ -436,15 +438,23 @@ void decode_push_px2(decode_t* st, const int8_t* sbit, const unsigned int len, c
     }
 }
 
-void decode_push_pl_pu_s_t(decode_t* st,
-    const uint8_t* sym_pl, const uint8_t* sym_pu, const uint8_t* sym_s,
-    const uint8_t* sym_t, const unsigned int bc)
+// HiDef Radio patch (2026-12-17): AM soft decisions - AM_SOFT_BITS soft bits per symbol
+void decode_store_pl_pu_s_t(decode_t* st,
+    const int8_t* sym_pl, const int8_t* sym_pu, const int8_t* sym_s,
+    const int8_t* sym_t, const unsigned int bc)
 {
-    memcpy(st->buffer_pl + (bc * BLKSZ * PARTITION_WIDTH_AM), sym_pl, BLKSZ * PARTITION_WIDTH_AM);
-    memcpy(st->buffer_pu + (bc * BLKSZ * PARTITION_WIDTH_AM), sym_pu, BLKSZ * PARTITION_WIDTH_AM);
-    memcpy(st->buffer_s + (bc * BLKSZ * PARTITION_WIDTH_AM), sym_s, BLKSZ * PARTITION_WIDTH_AM);
-    memcpy(st->buffer_t + (bc * BLKSZ * PARTITION_WIDTH_AM), sym_t, BLKSZ * PARTITION_WIDTH_AM);
+    const size_t len = BLKSZ * PARTITION_WIDTH_AM * AM_SOFT_BITS;
+    memcpy(st->buffer_pl + bc * len, sym_pl, len);
+    memcpy(st->buffer_pu + bc * len, sym_pu, len);
+    memcpy(st->buffer_s + bc * len, sym_s, len);
+    memcpy(st->buffer_t + bc * len, sym_t, len);
+}
 
+void decode_push_pl_pu_s_t(decode_t* st,
+    const int8_t* sym_pl, const int8_t* sym_pu, const int8_t* sym_s,
+    const int8_t* sym_t, const unsigned int bc)
+{
+    decode_store_pl_pu_s_t(st, sym_pl, sym_pu, sym_s, sym_t, bc);
     decode_process_p1_p3_am(st, bc);
 }
 
@@ -471,9 +481,11 @@ void decode_process_pids(decode_t *st, const unsigned int bc)
     pids_frame_push(&st->pids, st->scrambler_pids);
 }
 
-void decode_process_pids_am(decode_t *st, const uint8_t* sbit)
+// HiDef Radio patch (2026-12-17): AM soft decisions. sbit holds 4 soft bits per PIDS symbol:
+// [(row*2)*4 + p] = PIDS-1 (inner), [(row*2 + 1)*4 + p] = PIDS-2 (outer).
+void decode_process_pids_am(decode_t *st, const int8_t* sbit)
 {
-    uint8_t il[120], iu[120];
+    int8_t il[120], iu[120];
 
     /* 1012s.pdf section 10.4 */
     for (int n = 0; n < 120; n++) {
@@ -483,19 +495,19 @@ void decode_process_pids_am(decode_t *st, const uint8_t* sbit)
 
         k = (n + (n/60) + 11) % 30;
         row = (11 * (k + (k/15)) + 3) % 32;
-        il[n] = (sbit[row*2] >> p) & 1;
+        il[n] = sbit[(row*2)*4 + p];
 
         k = (n + (n/60)) % 30;
         row = (11 * (k + (k/15)) + 3) % 32;
-        iu[n] = (sbit[row*2 + 1] >> p) & 1;
+        iu[n] = sbit[(row*2 + 1)*4 + p];
     }
 
     /* 1012s.pdf figure 10-5 */
     const int pids1_disabled = (st->input->sync.psmi == 1) && st->input->sync.rdbi;
     for (int i = 0; i < 10; i++) {
       for (int j = 0; j < 12; j++) {
-        st->viterbi_pids[i*24 + pids_il_delay[j]] = pids1_disabled ? 0 : (il[i*12 + j] ? 1 : -1);
-        st->viterbi_pids[i*24 + pids_iu_delay[j]] = iu[i*12 + j] ? 1 : -1;
+        st->viterbi_pids[i*24 + pids_il_delay[j]] = pids1_disabled ? 0 : il[i*12 + j];
+        st->viterbi_pids[i*24 + pids_iu_delay[j]] = iu[i*12 + j];
       }
     }
 
@@ -504,10 +516,45 @@ void decode_process_pids_am(decode_t *st, const uint8_t* sbit)
     pids_frame_push(&st->pids, st->scrambler_pids);
 }
 
+// HiDef Radio patch (2026-12-11, the dev builds' P3 line): the AM frame's figures, after its BER:
+// the bit errors split into P1 and P3, the MER per carrier group (sync.c) and what became of the
+// frames (frame.c). Then the counts start again. Nothing here changes the decoding.
+static void report_am_frame(decode_t *st, unsigned int total_frame_length)
+{
+    sync_t *sy = &st->input->sync;
+    frame_t *fr = &st->input->frame;
+    nrsc5_event_t evt;
+
+    memset(&evt, 0, sizeof(evt));
+    evt.event = NRSC5_EVENT_AM_FRAME;
+    evt.am_frame.p3 = !sy->rdbi;
+    evt.am_frame.p1_bits = 8 * P1_FRAME_LEN_ENCODED_AM;
+    evt.am_frame.p1_errors = st->am_errors - st->am_p3_errors;
+    evt.am_frame.p3_bits = total_frame_length - 8 * P1_FRAME_LEN_ENCODED_AM;
+    evt.am_frame.p3_errors = st->am_p3_errors;
+    for (int g = 0; g < 4; g++)
+    {
+        evt.am_frame.mer_err[g] = sy->am_mer_err[g];
+        evt.am_frame.mer_count[g] = sy->am_mer_cnt[g];
+    }
+    for (int c = 0; c < 2; c++)
+    {
+        evt.am_frame.hdr_ok[c] = fr->am_hdr_ok[c];
+        evt.am_frame.hdr_bad[c] = fr->am_hdr_bad[c];
+        evt.am_frame.pkt[c] = fr->am_pkt[c];
+        evt.am_frame.pkt_ok[c] = fr->am_pkt_ok[c];
+    }
+    evt.am_frame.p3_enhanced = fr->am_p3_enhanced;
+    nrsc5_report_am_frame(st->input->radio, &evt);
+}
+
 void decode_process_p1_p3_am(decode_t *st, const unsigned int bc)
 {
     if (bc == 0)
+    {
         st->am_errors = 0;
+        st->am_p3_errors = 0;           // HiDef Radio patch (2026-12-11)
+    }
 
     if (st->am_diversity_wait == 0)
     {
@@ -526,7 +573,8 @@ void decode_process_p1_p3_am(decode_t *st, const unsigned int bc)
                 {
                     total_frame_length += P3_FRAME_LEN_ENCODED_MA1;
                     nrsc5_conv_decode_e2_e3(st->viterbi_p3_am, st->scrambler_p3_am, P3_FRAME_LEN_MA1);
-                    st->am_errors += bit_errors_e2(st->viterbi_p3_am, st->scrambler_p3_am, P3_FRAME_LEN_MA1);
+                    st->am_p3_errors = bit_errors_e2(st->viterbi_p3_am, st->scrambler_p3_am, P3_FRAME_LEN_MA1);   // HiDef Radio patch (2026-12-11): kept apart too
+                    st->am_errors += st->am_p3_errors;
                     descramble(st->scrambler_p3_am, P3_FRAME_LEN_MA1);
                     frame_push(&st->input->frame, st->scrambler_p3_am, P3_FRAME_LEN_MA1, P3_LOGICAL_CHANNEL);
                 }
@@ -534,18 +582,24 @@ void decode_process_p1_p3_am(decode_t *st, const unsigned int bc)
                 {
                     total_frame_length += P3_FRAME_LEN_ENCODED_MA3;
                     nrsc5_conv_decode_e1(st->viterbi_p3_am, st->scrambler_p3_am, P3_FRAME_LEN_MA3);
-                    st->am_errors += bit_errors_e1(st->viterbi_p3_am, st->scrambler_p3_am, P3_FRAME_LEN_MA3);
+                    st->am_p3_errors = bit_errors_e1(st->viterbi_p3_am, st->scrambler_p3_am, P3_FRAME_LEN_MA3);   // HiDef Radio patch (2026-12-11): kept apart too
+                    st->am_errors += st->am_p3_errors;
                     descramble(st->scrambler_p3_am, P3_FRAME_LEN_MA3);
                     frame_push(&st->input->frame, st->scrambler_p3_am, P3_FRAME_LEN_MA3, P3_LOGICAL_CHANNEL);
                 }
             }
 
             nrsc5_report_ber(st->input->radio, (float) st->am_errors / (float) total_frame_length);
+            report_am_frame(st, total_frame_length);      // HiDef Radio patch (2026-12-11)
         }
     }
 
     if (bc == 7)
     {
+        // HiDef Radio patch (2026-12-11): the next AM frame's counts start from zero (also while
+        // the diversity delay fills, when nothing was reported).
+        sync_am_mer_clear(&st->input->sync);
+        frame_am_counts_clear(&st->input->frame);
         interleaver_ma1(st);
 
         if (st->am_diversity_wait > 0)
@@ -566,6 +620,7 @@ void decode_reset(decode_t *st)
     st->idx_pm = 0;
     st->started_pm = 0;
     st->am_errors = 0;
+    st->am_p3_errors = 0;               // HiDef Radio patch (2026-12-11)
     st->am_diversity_wait = 4;
     interleaver_iv_reset(&st->interleaver_px1);
     interleaver_iv_reset(&st->interleaver_px2);

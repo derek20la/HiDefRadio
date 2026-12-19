@@ -73,10 +73,28 @@ android {
         getByName("debug") {
             applicationIdSuffix = ".debug"
             versionNameSuffix = "-dev"
+            // 1.5.2: the R8 test - `gradlew assembleDebug -PhidefR8` gives the one dev app the release
+            // build's R8 and keep rules, so every feature can be tried minified on the phone first.
+            if (project.hasProperty("hidefR8")) {
+                optimization {
+                    enable = true
+                    keepRules {
+                        files.add(file("proguard-rules.pro"))
+                    }
+                }
+            }
         }
         release {
+            // 1.5.2 (Google Play's DEX rule, enforced from Feb 15, 2027: > 10 MB of DEX needs >= 25 %
+            // optimised / shrunk / obfuscated; ours is ~11.5 MB): R8 on for the release build only.
+            // The native code never calls back into Kotlin (no FindClass / GetMethodID in jni.cpp);
+            // it only exposes RadioEngine's `external fun`s, which proguard-rules.pro keeps by name.
+            // The mapping file goes into the bundle for the Play Console's crash reports.
             optimization {
-                enable = false
+                enable = true
+                keepRules {
+                    files.add(file("proguard-rules.pro"))
+                }
             }
             if (haveUploadKey) signingConfig = signingConfigs.getByName("release")
             // Function names of the C/C++ code go into the bundle, so a crash report in the

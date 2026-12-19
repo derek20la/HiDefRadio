@@ -44,13 +44,99 @@ static int is_crc_ok(const packet_t* pkt)
     return !(pkt->flags & PACKET_FLAG_CRC_ERROR);
 }
 
+static void pkt_reset(packet_t* pkt);
+
+// HiDef Radio patch (2026-12-13): AM HD enhanced layer (P3, stream 1).
+//
+// An enhanced packet belongs to the core packet with the same sequence number that
+// arrives 16..79 core packets after it (about one AM frame: P3 has the longer
+// interleaver). The PDU header's latency is the same for both streams, so this lead
+// is applied here. Measured on XEKA 950 recordings: with this pairing 2282 of 2286
+// enhanced frames decode; one slot off (or the wrong sign of the lead) gives 4-8 %
+// failures and audible echo.
+//
+// Some stations are reported to delay P3 by two AM frames instead of one (nrsc5 issue
+// #487). Sequence numbers repeat every 64 packets, so there the one-frame window still
+// finds a packet with the right number - from the wrong frame. Such frames decode, but
+// with many more failures (measured: about 7.5 % one slot off against 0.2 % right). So the
+// failures are counted per 64 enhanced frames, and at 3 or more the other window
+// (80..143) is tried; the window with fewer failures is kept.
+#define ENH_LEAD_MIN 16
+#define ENH_LEAD_MAX 79
+#define ENH_EVAL_FRAMES 64
+#define ENH_EVAL_MAX_FAILS 3
+
+static void enh_window_check(output_t *st, int failed)
+{
+    unsigned int w = st->enh_window;
+
+    st->enh_eval_frames++;
+    if (failed)
+        st->enh_eval_fails++;
+    if (st->enh_eval_frames < ENH_EVAL_FRAMES)
+        return;
+
+    st->enh_window_fails[w] = (int) st->enh_eval_fails;
+    if (st->enh_eval_fails >= ENH_EVAL_MAX_FAILS &&
+        (st->enh_window_fails[1 - w] < 0 || st->enh_window_fails[1 - w] < (int) st->enh_eval_fails))
+    {
+        log_info("Enhanced audio: %u of %u frames failed, trying the %s-frame lead",
+                 st->enh_eval_fails, st->enh_eval_frames, w ? "one" : "two");
+        st->enh_window = 1 - w;
+    }
+    st->enh_eval_frames = 0;
+    st->enh_eval_fails = 0;
+}
+
+static int enhanced_on(const output_t *st)
+{
+    return st->radio->enhanced_audio && st->radio->mode == NRSC5_MODE_AM;
+}
+
+static void enh_store(output_t *st, unsigned int seq, const packet_t *pkt, unsigned int arrival)
+{
+    enh_packet_t *e;
+
+    if (!is_crc_ok(pkt) || pkt->size == 0 || pkt->size > ENH_MAX_PKT)
+        return;
+
+    e = &st->enh_ring[st->enh_ring_next];
+    st->enh_ring_next = (st->enh_ring_next + 1) % ENH_RING_LEN;
+    e->used = 1;
+    e->seq = seq;
+    e->arrival = arrival;
+    e->size = pkt->size;
+    memcpy(e->data, pkt->data, pkt->size);
+}
+
+static enh_packet_t *enh_find(output_t *st, unsigned int seq, unsigned int core_arrival)
+{
+    for (int i = 0; i < ENH_RING_LEN; i++)
+    {
+        enh_packet_t *e = &st->enh_ring[i];
+        unsigned int lead = core_arrival - e->arrival;
+        unsigned int shift = st->enh_window * ELASTIC_BUFFER_LEN;
+
+        if (e->used && e->seq == seq && lead >= ENH_LEAD_MIN + shift && lead <= ENH_LEAD_MAX + shift)
+            return e;
+    }
+    return NULL;
+}
+
 void output_push(output_t *st, const packet_ref_t* ref)
 {
     elastic_buffer_t *elastic = &st->elastic[ref->program][ref->stream_id];
     packet_t* pkt = &elastic->packets[ref->seq];
 
+    int enh = 0;
+
     if (ref->stream_id != 0)
-        return; // TODO: Process enhanced stream
+    {
+        // HiDef Radio patch (2026-12-13): the AM enhanced layer is collected only when asked for.
+        if (ref->stream_id != 1 || ref->program != 0 || !enhanced_on(st))
+            return; // TODO: Process enhanced stream
+        enh = 1;
+    }
 
     if (pkt->shape == PACKET_FULL)
         log_warn("Packet %d already exists in elastic buffer for program %d, stream %d. Overwriting.", ref->seq, ref->program, ref->stream_id);
@@ -69,6 +155,12 @@ void output_push(output_t *st, const packet_ref_t* ref)
         {
             pkt->size = 0;
         }
+
+        if (enh)
+        {
+            enh_store(st, ref->seq, pkt, st->enh_front_arrival[ref->seq]);
+            pkt_reset(pkt);
+        }
     }
     else
     {
@@ -86,6 +178,25 @@ void output_push(output_t *st, const packet_ref_t* ref)
         else
         {
             pkt->size = 0;
+        }
+
+        // HiDef Radio patch (2026-12-13): arrival stamps for pairing the AM enhanced layer.
+        if (enh)
+        {
+            if (ref->shape == PACKET_FULL)
+            {
+                enh_store(st, ref->seq, pkt, st->core_arrivals);
+                pkt_reset(pkt);
+            }
+            else
+            {
+                st->enh_front_arrival[ref->seq] = st->core_arrivals;
+            }
+        }
+        else if (ref->program == 0)
+        {
+            st->core_arrival_at[ref->seq] = st->core_arrivals;
+            st->core_arrivals++;
         }
     }
 }
@@ -153,6 +264,36 @@ void output_advance(output_t *st)
 #ifdef USE_FAAD2
             int produced_audio = 0;
 #endif
+            // HiDef Radio patch (2026-12-13): the matching AM enhanced packet, and a gain that
+            // fades the enhancement over 3 frames before and after a frame without one
+            // (enhanced packets arrive early, so the next 3 frames are already known).
+            // Only for stations in full digital bandwidth (RDBI 0, known from sync before any
+            // audio), so the decoder is enhanced from the first frame (no restart when P3
+            // appears), and stations in reduced bandwidth keep the plain decoding, bit for bit.
+            int use_enh = (program == 0) && enhanced_on(st) && st->radio->input.sync.rdbi == 0;
+            enh_packet_t *ep = NULL;
+            float enh_gain = 1.0f;
+
+            if (use_enh && is_complete_pkt(pkt) && is_crc_ok(pkt))
+            {
+                unsigned int s = (unsigned int) elastic->audio_offset;
+                unsigned int a = st->core_arrival_at[s];
+
+                ep = enh_find(st, s, a);
+                if (ep)
+                {
+                    int d = 4;
+                    for (int k = 1; k <= 3 && d == 4; k++)
+                    {
+                        if (!(st->enh_history & (1u << (k - 1))) ||
+                            !enh_find(st, (s + k) % ELASTIC_BUFFER_LEN, a + k))
+                            d = k;
+                    }
+                    enh_gain = d / 4.0f;
+                }
+            }
+            if (use_enh)
+                st->enh_history = (st->enh_history << 1) | (ep != NULL);
 
             if (is_complete_pkt(pkt))
             {
@@ -165,14 +306,30 @@ void output_advance(output_t *st)
                 void *buffer;
                 NeAACDecFrameInfo info;
 
-                if (!st->aacdec[program])
+                if (!st->aacdec[program] || st->aacdec_enh[program] != use_enh)
                 {
+                    if (st->aacdec[program])
+                    {
+                        NeAACDecClose(st->aacdec[program]);
+                        st->aacdec[program] = NULL;   // NeAACDecInitHDC closes a non-NULL handle itself
+                    }
                     NeAACDecInitHDC(&st->aacdec[program]);
+                    // HiDef Radio patch (2026-12-13): AM enhanced layer
+                    if (use_enh)
+                        NeAACDecSetHDCEnhanced(st->aacdec[program], 1);
+                    st->aacdec_enh[program] = use_enh;
                 }
 
-                buffer = NeAACDecDecode(st->aacdec[program], &info, pkt->data, pkt->size);
+                if (use_enh)
+                    buffer = NeAACDecDecodeHDC(st->aacdec[program], &info, pkt->data, pkt->size,
+                                               ep ? ep->data : NULL, ep ? ep->size : 0, enh_gain);
+                else
+                    buffer = NeAACDecDecode(st->aacdec[program], &info, pkt->data, pkt->size);
                 if (info.error > 0)
                     log_error("Decode error: %s", NeAACDecGetErrorMessage(info.error));
+                // HiDef Radio patch (2026-12-13): does the enhanced lead window fit?
+                if (use_enh && ep)
+                    enh_window_check(st, info.error > 0 || info.hdc_enhanced == 2);
 
                 if (info.error == 0 && info.samples > 0)
                 {
@@ -198,6 +355,8 @@ void output_advance(output_t *st)
             }
 
             pkt_reset(pkt);
+            if (ep)
+                ep->used = 0;
 
 #ifdef USE_FAAD2
             if (!produced_audio)
@@ -261,8 +420,22 @@ void output_reset(output_t *st)
         if (st->aacdec[i])
             NeAACDecClose(st->aacdec[i]);
         st->aacdec[i] = NULL;
+        st->aacdec_enh[i] = 0;
 #endif
     }
+
+    // HiDef Radio patch (2026-12-13): AM enhanced layer state
+    st->core_arrivals = 0;
+    st->enh_ring_next = 0;
+    st->enh_history = 0;
+    st->enh_window = 0;
+    st->enh_eval_frames = 0;
+    st->enh_eval_fails = 0;
+    st->enh_window_fails[0] = -1;
+    st->enh_window_fails[1] = -1;
+    memset(st->core_arrival_at, 0, sizeof(st->core_arrival_at));
+    memset(st->enh_front_arrival, 0, sizeof(st->enh_front_arrival));
+    memset(st->enh_ring, 0, sizeof(st->enh_ring));
 
     here_images_reset(&st->here_images);
 }

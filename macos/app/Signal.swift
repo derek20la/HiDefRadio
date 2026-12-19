@@ -59,6 +59,18 @@ struct Signal: Sendable {
     var hdSearch: String { str("hdSearch", ifEmpty: "on") }   // on / rest / look (build 9)
     var hdLookIn: Int { int("hdLookIn", 0) }
 
+    // ---- P3 line (dev builds, 2026-12-11): AM figures over the last ~15 s (engine.cpp, AmFigures) ----
+    var p3Frames: Int { int("p3Frames", 0) }          // AM frames that carried P3 since the tune
+    var amWinFrames: Int { int("amWinFrames", 0) }    // AM frames in the window (0 = none since the sync)
+    var amMerLower: Float { float("amMerLower", -99) }   // primary carriers, true sides, dB (-99 = none)
+    var amMerUpper: Float { float("amMerUpper", -99) }
+    var p3MerS: Float { float("p3MerS", -99) }        // secondary / tertiary carriers, dB
+    var p3MerT: Float { float("p3MerT", -99) }
+    var p3HdrOk: Int { int("p3HdrOk", 0) }            // P3 headers fixed / all
+    var p3Hdr: Int { int("p3Hdr", 0) }
+    var p3PktOk: Int { int("p3PktOk", 0) }            // P3 audio packets with a good CRC / all
+    var p3Pkt: Int { int("p3Pkt", 0) }
+
     // ---- gain ----
     var direct: Bool { bool("direct") }               // direct sampling: no tuner gain
     var gainNoEffect: Bool { bool("gainNoEffect") }   // rtl_tcp on AM: the gain changes nothing

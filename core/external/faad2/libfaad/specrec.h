@@ -38,6 +38,11 @@ extern "C" {
 #include "syntax.h"
 
 uint8_t window_grouping_info(NeAACDecStruct *hDecoder, ic_stream *ics);
+#ifdef HDC
+uint8_t hdc_reconstruct_enhanced(NeAACDecStruct *hDecoder, ic_stream *ics, element *cpe,
+                                 int16_t *spec_data, int16_t *spec_data1, int16_t *spec_data2,
+                                 float refine_gain);
+#endif
 uint8_t reconstruct_channel_pair(NeAACDecStruct *hDecoder, ic_stream *ics1, ic_stream *ics2,
                                  element *cpe, int16_t *spec_data1, int16_t *spec_data2);
 uint8_t reconstruct_single_channel(NeAACDecStruct *hDecoder, ic_stream *ics, element *sce,

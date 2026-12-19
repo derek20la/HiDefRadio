@@ -8,6 +8,7 @@ import android.content.Context
 import android.content.DialogInterface
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
 import android.graphics.Bitmap
@@ -1186,10 +1187,11 @@ class MainActivity : AppCompatActivity() {
         }
         return stationRow(s) + listOf(                                      // 13b
             "Sync" to state,
-            "MER" to if (s.am) "- (AM sends none; see BER)"                 // 9c
+            "MER" to if (s.am) amMer(s)                                     // 9c (P3 line: dev builds)
                      else f("lower %.1f dB, upper %.1f dB", s.merLower, s.merUpper),
             "BER" to "now ${Signal.percent(s.ber, 4)}, avg ${Signal.percent(s.berAvg, 4)}\n" +
                      "min ${Signal.percent(s.berMin, 4)}, max ${Signal.percent(s.berMax, 4)}",
+        ) + p3Row(s) + listOf(
             "Audio" to "$kbps, CRC errors ${s.crcErrors}",
         ) + analogRow(s) + rdsRow(s) + alignRow(s) + blendRow(s) + listOf(
             "Gain" to gain,
@@ -1260,6 +1262,32 @@ class MainActivity : AppCompatActivity() {
      * (11c: the demodulator now runs in every mode, so the row is always there -
      * the carrier level is a handy signal meter for analog-only stations.)
      */
+    /** P3 line (2026-12-11): the debug build ("HiDef Radio dev") only - the release shows nothing new. */
+    private val devBuild: Boolean
+        get() = (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
+
+    /**
+     * P3 line (dev builds, 2026-12-11): on AM the MER row shows the primary carriers, measured by
+     * our nrsc5 over the last ~15 s (AM sends no MER of its own). The release keeps its old text.
+     */
+    private fun amMer(s: Signal): String =
+        if (devBuild && s.amWinFrames > 0 && s.amMerLower > -98f && s.amMerUpper > -98f)
+            String.format(Locale.US, "lower %.1f dB, upper %.1f dB", s.amMerLower, s.amMerUpper)
+        else "- (AM sends none; see BER)"
+
+    /**
+     * P3 line (dev builds, 2026-12-11): AM HD's enhanced layer (P3), only on a station that sends
+     * it, over the last ~15 s: PDU headers fixed / all, audio packets with a good CRC, and the MER
+     * of the secondary and tertiary carriers that carry it. "-" right after a sync loss.
+     */
+    private fun p3Row(s: Signal): List<Pair<String, String>> {
+        if (!devBuild || !s.am || s.p3Frames == 0) return emptyList()
+        if (s.amWinFrames == 0) return listOf("P3" to "-")
+        val audio = if (s.p3Pkt > 0) "${Math.round(100.0 * s.p3PktOk / s.p3Pkt)} %" else "-"
+        return listOf("P3" to "headers ${s.p3HdrOk}/${s.p3Hdr}, audio $audio\n" +
+                String.format(Locale.US, "MER secondary %.1f dB, tertiary %.1f dB", s.p3MerS, s.p3MerT))
+    }
+
     private fun analogRow(s: Signal): List<Pair<String, String>> {
         // 11d: in Digital only the demodulator is off (saves CPU) - say so.
         if (!s.demodOn) return listOf("Analog" to "off (Digital only)")
@@ -1561,10 +1589,40 @@ class MainActivity : AppCompatActivity() {
             when {
                 service == null -> Toast.makeText(this, R.string.speed_test_no_radio, Toast.LENGTH_SHORT).show()
                 service.sweepOn -> service.cancelSweep()
-                else -> service.startSweep()?.let { Toast.makeText(this, it, Toast.LENGTH_LONG).show() }
+                else -> askSweepPlan(service)               // gain test 1.5.2: which plan, then it starts
             }
             updateSweep(service)
         }
+    }
+
+    /**
+     * Gain test 1.5.2 (dev branch): the sweep's plan - Standard / Light / Dense / Latency, each with
+     * about how long it takes and how much room it needs for the station playing - then Run starts
+     * it (RadioService.startSweep). The choice is kept for next time.
+     */
+    private fun askSweepPlan(service: RadioService) {
+        val plans = intArrayOf(RadioService.PLAN_STANDARD, RadioService.PLAN_LIGHT,
+                               RadioService.PLAN_DENSE, RadioService.PLAN_LATENCY)
+        val names = intArrayOf(R.string.sweep_plan_standard, R.string.sweep_plan_light,
+                               R.string.sweep_plan_dense, R.string.sweep_plan_latency)
+        val labels = Array(plans.size) { i ->
+            val seconds = RadioEngine.sweepPlanSecondsNative(plans[i])
+            val bytes = RadioEngine.sweepPlanBytesNative(plans[i])
+            getString(R.string.sweep_plan_item, getString(names[i]), maxOf(1, (seconds + 30) / 60),
+                      android.text.format.Formatter.formatShortFileSize(this, bytes))
+        }
+        val prefs = getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE)
+        var chosen = plans.indexOf(prefs.getInt(PREF_SWEEP_PLAN, RadioService.PLAN_STANDARD)).coerceAtLeast(0)
+        MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.sweep_plan_title)
+            .setSingleChoiceItems(labels, chosen) { _, which -> chosen = which }
+            .setPositiveButton(R.string.sweep_plan_run) { _, _ ->
+                prefs.edit().putInt(PREF_SWEEP_PLAN, plans[chosen]).apply()
+                service.startSweep(plans[chosen])?.let { Toast.makeText(this, it, Toast.LENGTH_LONG).show() }
+                updateSweep(service)
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
     }
 
     private fun showDebugOpen() {
@@ -1605,9 +1663,23 @@ class MainActivity : AppCompatActivity() {
      * (which then hides it again).
      */
     private fun setUpStickyBar() {
-        binding.scroll.setOnScrollChangeListener { _, _, scrollY, _, _ -> updateSticky(scrollY) }
+        binding.scroll.setOnScrollChangeListener { _, _, scrollY, _, _ ->
+            updateSticky(scrollY)
+            scrollAtBottom = !binding.scroll.canScrollVertically(1)     // gain test 1.5.2, below
+        }
         binding.nowSticky.setOnClickListener { binding.scroll.smoothScrollTo(0, 0) }
+        // Gain test 1.5.2 (dev branch; Derek: "it would jump up and I have to swipe down again"):
+        // scrolled to the bottom with the debug info open - to watch a gain sweep's line - you stay
+        // there. A retune (the sweep's own step 0) shrinks the debug text for a moment; the page got
+        // shorter, the ScrollView pulled the view up with it, and it stayed up when the text grew back.
+        binding.scroll.getChildAt(0).addOnLayoutChangeListener { _, _, top, _, bottom, _, oldTop, _, oldBottom ->
+            if (debugOpen && scrollAtBottom && bottom - top > oldBottom - oldTop)
+                binding.scroll.post { binding.scroll.fullScroll(View.FOCUS_DOWN) }
+        }
     }
+
+    /** Gain test 1.5.2: the page is scrolled all the way down (see setUpStickyBar). */
+    private var scrollAtBottom = false
 
     /**
      * Shows the sticky bar once the big station name is half-way out of view
@@ -2312,6 +2384,7 @@ class MainActivity : AppCompatActivity() {
 
         // 9d: remembers whether the signal details / debug text are open.
         private const val UI_PREFS = "ui"
+        private const val PREF_SWEEP_PLAN = "sweepPlan"        // gain test 1.5.2: the last plan chosen
         private const val VFD_DIGITS_SP = 44f           // the frequency digits at full size (as in activity_main.xml)
         private const val VFD_DIGITS_TABLET_SP = 56f    // build 15: the same on a tablet (layout-sw600dp-w720dp/activity_main.xml)
         private const val KEY_DETAILS_OPEN = "details_open"

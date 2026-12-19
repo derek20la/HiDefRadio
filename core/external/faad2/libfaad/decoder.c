@@ -866,6 +866,35 @@ void* NeAACDecDecode(NeAACDecHandle hpDecoder,
     return aac_frame_decode(hDecoder, hInfo, buffer, buffer_size, NULL, 0);
 }
 
+#ifdef HDC
+void NeAACDecSetHDCEnhanced(NeAACDecHandle hpDecoder, unsigned char enable)
+{
+    NeAACDecStruct* hDecoder = (NeAACDecStruct*)hpDecoder;
+    if (hDecoder)
+        hDecoder->hdc_enh_mode = enable ? 1 : 0;
+}
+
+void* NeAACDecDecodeHDC(NeAACDecHandle hpDecoder,
+                        NeAACDecFrameInfo *hInfo,
+                        unsigned char *buffer,
+                        unsigned long buffer_size,
+                        unsigned char *enh_buffer,
+                        unsigned long enh_buffer_size,
+                        float refine_gain)
+{
+    NeAACDecStruct* hDecoder = (NeAACDecStruct*)hpDecoder;
+    void *out;
+
+    hDecoder->hdc_enh_buf = enh_buffer;
+    hDecoder->hdc_enh_len = enh_buffer ? enh_buffer_size : 0;
+    hDecoder->hdc_refine_gain = refine_gain;
+    out = aac_frame_decode(hDecoder, hInfo, buffer, buffer_size, NULL, 0);
+    hDecoder->hdc_enh_buf = NULL;
+    hDecoder->hdc_enh_len = 0;
+    return out;
+}
+#endif
+
 void* NeAACDecDecode2(NeAACDecHandle hpDecoder,
                                   NeAACDecFrameInfo *hInfo,
                                   unsigned char *buffer,

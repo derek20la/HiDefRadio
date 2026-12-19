@@ -3,24 +3,9 @@ From: Clayton Smith <argilo@gmail.com>
 Date: Mon, 11 Aug 2025 14:42:46 -0700
 Subject: [PATCH] Support for HDC variant
 
+Plus HiDef Radio: decoding of the AM HD enhanced layer (P3, stream 1)
+for block types 5/6 - NeAACDecSetHDCEnhanced / NeAACDecDecodeHDC.
 ---
- CMakeLists.txt       |  10 +-
- frontend/main.c      |   3 +-
- include/neaacdec.h   |   6 +-
- libfaad/bits.c       |   2 +-
- libfaad/bits.h       |   2 +-
- libfaad/common.c     |   5 +
- libfaad/common.h     |   6 +
- libfaad/decoder.c    |  54 ++++++++-
- libfaad/drm_dec.c    | 108 +++++++++++++-----
- libfaad/drm_dec.h    |   5 +-
- libfaad/sbr_dec.c    |  10 +-
- libfaad/sbr_dec.h    |   4 +
- libfaad/sbr_syntax.c |  24 +++-
- libfaad/syntax.c     | 257 ++++++++++++++++++++++++++++++++++++++++++-
- libfaad/syntax.h     |   6 +
- 15 files changed, 458 insertions(+), 44 deletions(-)
-
 diff --git a/CMakeLists.txt b/CMakeLists.txt
 index 97b61cc..5956418 100644
 --- a/CMakeLists.txt
@@ -28,7 +13,7 @@ index 97b61cc..5956418 100644
 @@ -146,7 +146,7 @@ endif()  # GCC
  file(COPY ${CMAKE_CURRENT_SOURCE_DIR}/include/neaacdec.h
       DESTINATION ${CMAKE_CURRENT_BINARY_DIR}/include)
-
+ 
 -foreach(LIB faad faad_drm faad_fixed faad_drm_fixed)
 +foreach(LIB faad faad_drm faad_hdc faad_fixed faad_drm_fixed)
    add_library(${LIB} ${LIBFAAD_SOURCES})
@@ -37,7 +22,7 @@ index 97b61cc..5956418 100644
 @@ -171,6 +171,12 @@ target_compile_definitions(${LIB} PRIVATE
  )
  endforeach()
-
+ 
 +foreach(LIB faad_hdc)
 +  target_compile_definitions(${LIB} PRIVATE
 +          HDC_SUPPORT
@@ -50,7 +35,7 @@ index 97b61cc..5956418 100644
 @@ -271,7 +277,7 @@ if(NOT FAAD_BUNDLED_MODE)
    install(FILES "${CMAKE_CURRENT_BINARY_DIR}/faad2.pc"
      DESTINATION "${CMAKE_INSTALL_LIBDIR}/pkgconfig")
-
+ 
 -  set(INSTALL_TARGETS faad faad_drm)
 +  set(INSTALL_TARGETS faad faad_drm faad_hdc)
    if (FAAD_BUILD_CLI)
@@ -71,11 +56,11 @@ index 895ed18..18aefb7 100644
                          showHelp = 1;
                      }
 diff --git a/include/neaacdec.h b/include/neaacdec.h
-index f7d5f67..dbe1354 100644
+index f7d5f67..a51d30f 100644
 --- a/include/neaacdec.h
 +++ b/include/neaacdec.h
 @@ -60,7 +60,7 @@ extern "C" {
-
+ 
  #ifdef _WIN32
    #pragma pack(push, 8)
 -  #define NEAACDECAPI __declspec(dllexport)
@@ -88,18 +73,42 @@ index f7d5f67..dbe1354 100644
  #define LD        23
  #define DRM_ER_LC 27 /* special object type for DRM */
 +#define HDC_LC    127 /* non standard type for HDC */
-
+ 
  /* header types */
  #define RAW        0
-@@ -227,6 +228,9 @@ NEAACDECAPI char NeAACDecInit2(NeAACDecHandle hDecoder,
+@@ -196,6 +197,10 @@ typedef struct NeAACDecFrameInfo
+ 
+     /* PS: 0: off, 1: on */
+     unsigned char ps;
++
++    /* HiDef Radio: AM HD enhanced layer in this frame (NeAACDecDecodeHDC):
++       0: no enhanced packet given, 1: used, 2: given but could not be decoded */
++    unsigned char hdc_enhanced;
+ } NeAACDecFrameInfo;
+ 
+ NEAACDECAPI char* NeAACDecGetErrorMessage(unsigned char errcode);
+@@ -227,6 +232,22 @@ NEAACDECAPI char NeAACDecInit2(NeAACDecHandle hDecoder,
  NEAACDECAPI char NeAACDecInitDRM(NeAACDecHandle *hDecoder, unsigned long samplerate,
                                   unsigned char channels);
-
+ 
 +/* Init the library for HDC */
 +NEAACDECAPI char NeAACDecInitHDC(NeAACDecHandle *hDecoder);
 +
++/* HiDef Radio: AM HD enhanced layer (P3, stream 1).
++   NeAACDecSetHDCEnhanced(h, 1) makes block types 5/6 decode as a two-channel
++   element. NeAACDecDecodeHDC passes the matching enhanced packet (or NULL if it
++   is missing) and a 0..1 gain that fades the enhancement in and out. */
++NEAACDECAPI void NeAACDecSetHDCEnhanced(NeAACDecHandle hDecoder, unsigned char enable);
++NEAACDECAPI void* NeAACDecDecodeHDC(NeAACDecHandle hDecoder,
++                                    NeAACDecFrameInfo *hInfo,
++                                    unsigned char *buffer,
++                                    unsigned long buffer_size,
++                                    unsigned char *enh_buffer,
++                                    unsigned long enh_buffer_size,
++                                    float refine_gain);
++
  NEAACDECAPI void NeAACDecPostSeekReset(NeAACDecHandle hDecoder, long frame);
-
+ 
  NEAACDECAPI void NeAACDecClose(NeAACDecHandle hDecoder);
 diff --git a/libfaad/bits.c b/libfaad/bits.c
 index 110c9dc..ee37aff 100644
@@ -108,7 +117,7 @@ index 110c9dc..ee37aff 100644
 @@ -244,7 +244,7 @@ uint8_t *faad_getbitbuffer(bitfile *ld, uint32_t bits
      return buffer;
  }
-
+ 
 -#ifdef DRM
 +#if defined(DRM) || defined(HDC)
  /* return the original data buffer */
@@ -142,7 +151,7 @@ index 1f4a7d1..70d83a4 100644
 +        return 0;
  #endif
      }
-
+ 
 diff --git a/libfaad/common.h b/libfaad/common.h
 index aba8e90..d6a5c59 100644
 --- a/libfaad/common.h
@@ -157,17 +166,17 @@ index aba8e90..d6a5c59 100644
 +#define DRM_PS
 +#define HDC
 +#endif
-
+ 
  /* LD can't do without LTP */
  #ifdef LD_DEC
 diff --git a/libfaad/decoder.c b/libfaad/decoder.c
-index de3b169..731ebe8 100644
+index de3b169..11d82c5 100644
 --- a/libfaad/decoder.c
 +++ b/libfaad/decoder.c
 @@ -350,6 +350,13 @@ long NeAACDecInit(NeAACDecHandle hpDecoder,
      if (!*samplerate)
          return -1;
-
+ 
 +#ifdef HDC
 +    if (hDecoder->config.defObjectType == HDC_LC)
 +    {
@@ -181,7 +190,7 @@ index de3b169..731ebe8 100644
 @@ -529,6 +536,38 @@ char NeAACDecInitDRM(NeAACDecHandle *hpDecoder,
  }
  #endif
-
+ 
 +#ifdef HDC
 +char NeAACDecInitHDC(NeAACDecHandle *hpDecoder)
 +{
@@ -217,7 +226,43 @@ index de3b169..731ebe8 100644
  void NeAACDecClose(NeAACDecHandle hpDecoder)
  {
      uint8_t i;
-@@ -987,7 +1026,20 @@ static void* aac_frame_decode(NeAACDecStruct *hDecoder,
+@@ -827,6 +866,35 @@ void* NeAACDecDecode(NeAACDecHandle hpDecoder,
+     return aac_frame_decode(hDecoder, hInfo, buffer, buffer_size, NULL, 0);
+ }
+ 
++#ifdef HDC
++void NeAACDecSetHDCEnhanced(NeAACDecHandle hpDecoder, unsigned char enable)
++{
++    NeAACDecStruct* hDecoder = (NeAACDecStruct*)hpDecoder;
++    if (hDecoder)
++        hDecoder->hdc_enh_mode = enable ? 1 : 0;
++}
++
++void* NeAACDecDecodeHDC(NeAACDecHandle hpDecoder,
++                        NeAACDecFrameInfo *hInfo,
++                        unsigned char *buffer,
++                        unsigned long buffer_size,
++                        unsigned char *enh_buffer,
++                        unsigned long enh_buffer_size,
++                        float refine_gain)
++{
++    NeAACDecStruct* hDecoder = (NeAACDecStruct*)hpDecoder;
++    void *out;
++
++    hDecoder->hdc_enh_buf = enh_buffer;
++    hDecoder->hdc_enh_len = enh_buffer ? enh_buffer_size : 0;
++    hDecoder->hdc_refine_gain = refine_gain;
++    out = aac_frame_decode(hDecoder, hInfo, buffer, buffer_size, NULL, 0);
++    hDecoder->hdc_enh_buf = NULL;
++    hDecoder->hdc_enh_len = 0;
++    return out;
++}
++#endif
++
+ void* NeAACDecDecode2(NeAACDecHandle hpDecoder,
+                                   NeAACDecFrameInfo *hInfo,
+                                   unsigned char *buffer,
+@@ -987,7 +1055,20 @@ static void* aac_frame_decode(NeAACDecStruct *hDecoder,
          DRM_aac_scalable_main_element(hDecoder, hInfo, &ld, &hDecoder->pce, hDecoder->drc);
      } else {
  #endif
@@ -246,17 +291,17 @@ index 1a24aca..5cea492 100644
 @@ -44,6 +44,9 @@
  #define DECAY_CUTOFF         3
  #define DECAY_SLOPE          0.05f
-
+ 
 +/* macros */
 +#define IS_HDC(num_subsamples) ((num_subsamples) == 32)
 +
  /* type definitaions */
  typedef const int8_t (*drm_ps_huff_tab)[2];
-
+ 
 @@ -225,6 +228,30 @@ static const real_t pan_pow_2_30_neg[8][5] = {
      { COEF_CONST(0.969764715), COEF_CONST(0.947691892), COEF_CONST(0.922571949), COEF_CONST(0.898117847), COEF_CONST(0.874311936) }
  };
-
+ 
 +/* 2^(pan_quant[x][y]/32) */
 +static const real_t pan_pow_2_32_pos[8][5] = {
 +    { COEF_CONST(1),           COEF_CONST(1),           COEF_CONST(1),           COEF_CONST(1),           COEF_CONST(1)           },
@@ -287,7 +332,7 @@ index 1a24aca..5cea492 100644
 @@ -635,7 +662,7 @@ static void drm_ps_delta_decode(drm_ps_info *ps)
      }
  }
-
+ 
 -static void drm_calc_sa_side_signal(drm_ps_info *ps, qmf_t X[38][64])
 +static void drm_calc_sa_side_signal(drm_ps_info *ps, qmf_t X[38][64], int num_subsamples)
  {
@@ -296,7 +341,7 @@ index 1a24aca..5cea492 100644
 @@ -659,7 +686,7 @@ static void drm_calc_sa_side_signal(drm_ps_info *ps, qmf_t X[38][64])
          RE(Phi_Fract) = RE(Phi_Fract_Qmf[b]);
          IM(Phi_Fract) = IM(Phi_Fract_Qmf[b]);
-
+ 
 -        for (s = 0; s < NUM_OF_SUBSAMPLES; s++)
 +        for (s = 0; s < num_subsamples; s++)
          {
@@ -305,7 +350,7 @@ index 1a24aca..5cea492 100644
 @@ -750,19 +777,21 @@ static void drm_calc_sa_side_signal(drm_ps_info *ps, qmf_t X[38][64])
          ps->delay_buf_index_ser[k] = temp_delay_ser[k];
  }
-
+ 
 -static void drm_add_ambiance(drm_ps_info *ps, qmf_t X_left[38][64], qmf_t X_right[38][64])
 +static void drm_add_ambiance(drm_ps_info *ps, qmf_t X_left[38][64], qmf_t X_right[38][64], int num_subsamples)
  {
@@ -313,7 +358,7 @@ index 1a24aca..5cea492 100644
 +    uint8_t s, b, ifreq, qclass, is_hdc;
      real_t sa_map[MAX_SA_BAND], sa_dir_map[MAX_SA_BAND], k_sa_map[MAX_SA_BAND], k_sa_dir_map[MAX_SA_BAND];
      real_t new_dir_map, new_sa_map;
-
+ 
 +    is_hdc = IS_HDC(num_subsamples);
 +
      if (ps->bs_enable_sa)
@@ -324,13 +369,13 @@ index 1a24aca..5cea492 100644
          {
 -            const real_t inv_f_num_of_subsamples = FRAC_CONST(0.03333333333);
 +            const real_t inv_f_num_of_subsamples = is_hdc ? FRAC_CONST(0.03125) : FRAC_CONST(0.03333333333);
-
+ 
              ifreq = sa_inv_freq[b];
              qclass = (b != 0);
 @@ -779,7 +808,7 @@ static void drm_add_ambiance(drm_ps_info *ps, qmf_t X_left[38][64], qmf_t X_righ
-
+ 
          }
-
+ 
 -        for (s = 0; s < NUM_OF_SUBSAMPLES; s++)
 +        for (s = 0; s < num_subsamples; s++)
          {
@@ -348,7 +393,7 @@ index 1a24aca..5cea492 100644
 @@ -810,14 +839,16 @@ static void drm_add_ambiance(drm_ps_info *ps, qmf_t X_left[38][64], qmf_t X_righ
      }
  }
-
+ 
 -static void drm_add_pan(drm_ps_info *ps, qmf_t X_left[38][64], qmf_t X_right[38][64])
 +static void drm_add_pan(drm_ps_info *ps, qmf_t X_left[38][64], qmf_t X_right[38][64], int num_subsamples)
  {
@@ -358,7 +403,7 @@ index 1a24aca..5cea492 100644
      real_t pan_base[MAX_PAN_BAND];
      real_t pan_delta[MAX_PAN_BAND];
      qmf_t temp_l, temp_r;
-
+ 
 +    is_hdc = IS_HDC(num_subsamples);
 +
      if (ps->bs_enable_pan)
@@ -367,7 +412,7 @@ index 1a24aca..5cea492 100644
 @@ -834,31 +865,56 @@ static void drm_add_pan(drm_ps_info *ps, qmf_t X_left[38][64], qmf_t X_right[38]
                  pan_base[b] = pan_pow_2_neg[-ps->g_prev_pan_index[ifreq]][qclass];
              }
-
+ 
 -            /* 2^((a-b)/30) = 2^(a/30) * 1/(2^(b/30)) */
 +            /* 2^((a-b)/32) = 2^(a/32) * 1/(2^(b/32)) if HDC */
 +            /* 2^((a-b)/30) = 2^(a/30) * 1/(2^(b/30)) if regular DRM */
@@ -425,7 +470,7 @@ index 1a24aca..5cea492 100644
                  }
              }
          }
-
+ 
 -        for (s = 0; s < NUM_OF_SUBSAMPLES; s++)
 +        for (s = 0; s < num_subsamples; s++)
          {
@@ -433,7 +478,7 @@ index 1a24aca..5cea492 100644
              for (b = 0; b < NUM_OF_QMF_CHANNELS; b++)
 @@ -901,17 +957,19 @@ void drm_ps_free(drm_ps_info *ps)
  }
-
+ 
  /* main DRM PS decoding function */
 -uint8_t drm_ps_decode(drm_ps_info *ps, uint8_t guess, qmf_t X_left[38][64], qmf_t X_right[38][64])
 +uint8_t drm_ps_decode(drm_ps_info *ps, uint8_t guess, qmf_t X_left[38][64], qmf_t X_right[38][64], uint8_t hdc_sbr)
@@ -446,7 +491,7 @@ index 1a24aca..5cea492 100644
 +        memcpy(X_right, X_left, sizeof(qmf_t)*num_subsamples*64);
          return 0;
      }
-
+ 
      if (!ps->drm_ps_data_available && !guess)
      {
 -        memcpy(X_right, X_left, sizeof(qmf_t)*30*64);
@@ -455,25 +500,25 @@ index 1a24aca..5cea492 100644
          memset(ps->g_prev_pan_index, 0, sizeof(ps->g_prev_pan_index));
          return 0;
 @@ -933,8 +991,8 @@ uint8_t drm_ps_decode(drm_ps_info *ps, uint8_t guess, qmf_t X_left[38][64], qmf_
-
+ 
      ps->drm_ps_data_available = 0;
-
+ 
 -    drm_calc_sa_side_signal(ps, X_left);
 -    drm_add_ambiance(ps, X_left, X_right);
 +    drm_calc_sa_side_signal(ps, X_left, num_subsamples);
 +    drm_add_ambiance(ps, X_left, X_right, num_subsamples);
-
+ 
      if (ps->bs_enable_sa)
      {
 @@ -948,7 +1006,7 @@ uint8_t drm_ps_decode(drm_ps_info *ps, uint8_t guess, qmf_t X_left[38][64], qmf_
-
+ 
      if (ps->bs_enable_pan)
      {
 -        drm_add_pan(ps, X_left, X_right);
 +        drm_add_pan(ps, X_left, X_right, num_subsamples);
-
+ 
          ps->g_last_had_pan = 1;
-
+ 
 diff --git a/libfaad/drm_dec.h b/libfaad/drm_dec.h
 index 62276a9..56a4b3d 100644
 --- a/libfaad/drm_dec.h
@@ -487,21 +532,21 @@ index 62276a9..56a4b3d 100644
  #define MAX_PAN_BAND            64
  #define MAX_DELAY                5
 @@ -75,7 +76,7 @@ typedef struct
-
+ 
      uint8_t delay_buf_index_ser[NUM_OF_LINKS];
-
+ 
 -    qmf_t SA[NUM_OF_SUBSAMPLES][MAX_SA_BAND];
 +    qmf_t SA[NUM_OF_HDC_SUBSAMPLES][MAX_SA_BAND];
-
+ 
      complex_t d_buff[2][MAX_SA_BAND];
      complex_t d2_buff[NUM_OF_LINKS][MAX_DELAY][MAX_SA_BAND];
 @@ -91,7 +92,7 @@ uint16_t drm_ps_data(drm_ps_info *ps, bitfile *ld);
  drm_ps_info *drm_ps_init(void);
  void drm_ps_free(drm_ps_info *ps);
-
+ 
 -uint8_t drm_ps_decode(drm_ps_info *ps, uint8_t guess, qmf_t X_left[38][64], qmf_t X_right[38][64]);
 +uint8_t drm_ps_decode(drm_ps_info *ps, uint8_t guess, qmf_t X_left[38][64], qmf_t X_right[38][64], uint8_t hdc_sdr);
-
+ 
  #ifdef __cplusplus
  }
 diff --git a/libfaad/sbr_dec.c b/libfaad/sbr_dec.c
@@ -509,7 +554,7 @@ index d301e66..99463aa 100644
 --- a/libfaad/sbr_dec.c
 +++ b/libfaad/sbr_dec.c
 @@ -656,9 +656,17 @@ uint8_t sbrDecodeSingleFramePS(sbr_info *sbr, real_t *left_channel, real_t *righ
-
+ 
      /* perform parametric stereo */
  #ifdef DRM_PS
 +#ifdef HDC
@@ -528,27 +573,42 @@ index d301e66..99463aa 100644
  #endif
  #ifdef PS_DEC
 diff --git a/libfaad/sbr_dec.h b/libfaad/sbr_dec.h
-index 40e53ae..ce85feb 100644
+index 40e53ae..426ca97 100644
 --- a/libfaad/sbr_dec.h
 +++ b/libfaad/sbr_dec.h
-@@ -176,6 +176,10 @@ typedef struct
+@@ -176,6 +176,15 @@ typedef struct
      ps_info *ps;
  #endif
-
+ 
 +#ifdef HDC
 +    uint8_t Is_HDC_SBR;
++    /* HiDef Radio: AM HD enhanced layer (P3) */
++    uint8_t hdc_enh_frame;
++    uint8_t hdc_coupling_bit;
++    void *hdc_enh_ld;
++    float hdc_refine_gain;
 +#endif
 +
      uint8_t numTimeSlotsRate;
      uint8_t numTimeSlots;
      uint8_t tHFGen;
 diff --git a/libfaad/sbr_syntax.c b/libfaad/sbr_syntax.c
-index e27980f..4c2b91c 100644
+index e27980f..997f303 100644
 --- a/libfaad/sbr_syntax.c
 +++ b/libfaad/sbr_syntax.c
-@@ -153,7 +153,11 @@ uint8_t sbr_extension_data(bitfile *ld, sbr_info *sbr, uint16_t cnt,
+@@ -58,6 +58,9 @@ static uint8_t sbr_data(bitfile *ld, sbr_info *sbr);
+ static uint16_t sbr_extension(bitfile *ld, sbr_info *sbr,
+                               uint8_t bs_extension_id, uint16_t num_bits_left);
+ static uint8_t sbr_single_channel_element(bitfile *ld, sbr_info *sbr);
++#ifdef HDC
++static void hdc_sbr_enhanced_channel(sbr_info *sbr);
++#endif
+ static uint8_t sbr_channel_pair_element(bitfile *ld, sbr_info *sbr);
+ static uint8_t sbr_grid(bitfile *ld, sbr_info *sbr, uint8_t ch);
+ static void sbr_dtdf(bitfile *ld, sbr_info *sbr, uint8_t ch);
+@@ -153,7 +156,11 @@ uint8_t sbr_extension_data(bitfile *ld, sbr_info *sbr, uint16_t cnt,
  #endif
-
+ 
  #ifdef DRM
 +#ifdef HDC
 +    if (!sbr->Is_DRM_SBR && !sbr->Is_HDC_SBR)
@@ -558,9 +618,9 @@ index e27980f..4c2b91c 100644
  #endif
      {
          uint8_t bs_extension_type = (uint8_t)faad_getbits(ld, 4
-@@ -246,7 +250,11 @@ uint8_t sbr_extension_data(bitfile *ld, sbr_info *sbr, uint16_t cnt,
+@@ -246,7 +253,11 @@ uint8_t sbr_extension_data(bitfile *ld, sbr_info *sbr, uint16_t cnt,
      }
-
+ 
  #ifdef DRM
 +#ifdef HDC
 +    if (!sbr->Is_DRM_SBR && !sbr->Is_HDC_SBR)
@@ -570,20 +630,58 @@ index e27980f..4c2b91c 100644
  #endif
      {
          /* -4 does not apply, bs_extension_type is re-read in this function */
-@@ -391,6 +399,12 @@ static uint8_t sbr_single_channel_element(bitfile *ld, sbr_info *sbr)
+@@ -357,6 +368,12 @@ static uint8_t sbr_data(bitfile *ld, sbr_info *sbr)
+ 
+     sbr->rate = (sbr->bs_samplerate_mode) ? 2 : 1;
+ 
++#ifdef HDC
++    /* AM HD enhanced frame: core channel as usual, enhanced channel added after it */
++    if (sbr->Is_HDC_SBR && sbr->hdc_enh_frame)
++        return sbr_single_channel_element(ld, sbr);
++#endif
++
+     switch (sbr->id_aac)
+     {
+     case ID_SCE:
+@@ -377,6 +394,11 @@ static uint8_t sbr_single_channel_element(bitfile *ld, sbr_info *sbr)
+ {
+     uint8_t result;
+ 
++#ifdef HDC
++    if (sbr->Is_HDC_SBR && sbr->hdc_enh_frame)
++        sbr->bs_coupling = 0;   /* the core channel is uncoupled */
++#endif
++
+     if (faad_get1bit(ld
+         DEBUGVAR(1,220,"sbr_single_channel_element(): bs_data_extra")))
+     {
+@@ -391,6 +413,13 @@ static uint8_t sbr_single_channel_element(bitfile *ld, sbr_info *sbr)
          faad_get1bit(ld);
      }
  #endif
 +#ifdef HDC
 +    if (sbr->Is_HDC_SBR)
 +    {
-+        faad_get1bit(ld);
++        /* bs_coupling for the enhanced (P3) channel; unused without it */
++        sbr->hdc_coupling_bit = faad_get1bit(ld);
 +    }
 +#endif
-
+ 
      if ((result = sbr_grid(ld, sbr, 0)) > 0)
          return result;
-@@ -888,7 +902,11 @@ static uint16_t sbr_extension(bitfile *ld, sbr_info *sbr,
+@@ -483,6 +512,11 @@ static uint8_t sbr_single_channel_element(bitfile *ld, sbr_info *sbr)
+         }
+     }
+ 
++#ifdef HDC
++    if (sbr->Is_HDC_SBR && sbr->hdc_enh_frame)
++        hdc_sbr_enhanced_channel(sbr);
++#endif
++
+     return 0;
+ }
+ 
+@@ -888,7 +922,11 @@ static uint16_t sbr_extension(bitfile *ld, sbr_info *sbr,
  #ifdef DRM_PS
      case DRM_PARAMETRIC_STEREO:
          /* If not expected then only decode but do not expose. */
@@ -595,7 +693,7 @@ index e27980f..4c2b91c 100644
          {
              sbr->ps_used = 1;
          }
-@@ -899,9 +917,9 @@ static uint16_t sbr_extension(bitfile *ld, sbr_info *sbr,
+@@ -899,9 +937,9 @@ static uint16_t sbr_extension(bitfile *ld, sbr_info *sbr,
          return drm_ps_data(sbr->drm_ps, ld);
  #endif
      default:
@@ -607,9 +705,259 @@ index e27980f..4c2b91c 100644
 +        return num_bits_left;
      }
  }
-
+ 
+@@ -917,5 +955,95 @@ static void sinusoidal_coding(bitfile *ld, sbr_info *sbr, uint8_t ch)
+     }
+ }
+ 
++#ifdef HDC
++/* HiDef Radio: the second SBR channel of an AM HD enhanced (P3) frame.
++   It is sent like the second channel of a CPE with bs_coupling = 1 (a balance
++   against the core channel), and it shares the core channel's grid. Without a
++   usable enhanced packet the balance is set to the centre. A refine gain below 1
++   moves the balance toward the centre; the raw values are restored afterwards so
++   time-differential decoding of the next frame is unaffected. */
++static void hdc_sbr_enhanced_channel(sbr_info *sbr)
++{
++    bitfile *enh = (bitfile *)sbr->hdc_enh_ld;
++    uint8_t n, l, k;
++
++    if (!sbr->hdc_coupling_bit)
++        enh = NULL;   /* uncoupled enhanced SBR has not been seen; use the centre */
++
++    sbr->bs_frame_class[1] = sbr->bs_frame_class[0];
++    sbr->L_E[1] = sbr->L_E[0];
++    sbr->L_Q[1] = sbr->L_Q[0];
++    sbr->bs_pointer[1] = sbr->bs_pointer[0];
++    for (n = 0; n <= sbr->L_E[0]; n++)
++    {
++        sbr->t_E[1][n] = sbr->t_E[0][n];
++        sbr->f[1][n] = sbr->f[0][n];
++    }
++    for (n = 0; n <= sbr->L_Q[0]; n++)
++        sbr->t_Q[1][n] = sbr->t_Q[0][n];
++    for (n = 0; n < sbr->N_Q; n++)
++        sbr->bs_invf_mode[1][n] = sbr->bs_invf_mode[0][n];
++
++    sbr->bs_coupling = 1;
++    memset(sbr->bs_add_harmonic[1], 0, 64*sizeof(uint8_t));
++    sbr->bs_add_harmonic_flag[1] = 0;
++
++    if (enh)
++    {
++        sbr_dtdf(enh, sbr, 1);
++        sbr_envelope(enh, sbr, 1);
++        sbr_noise(enh, sbr, 1);
++        sbr->bs_add_harmonic_flag[1] = faad_get1bit(enh
++            DEBUGVAR(1,232,"hdc_sbr_enhanced_channel(): bs_add_harmonic_flag[1]"));
++        if (sbr->bs_add_harmonic_flag[1])
++            sinusoidal_coding(enh, sbr, 1);
++    } else {
++        sbr->amp_res[1] = ((sbr->L_E[1] == 1) && (sbr->bs_frame_class[1] == FIXFIX)) ? 0 : sbr->bs_amp_res;
++        for (l = 0; l < sbr->L_E[1]; l++)
++        {
++            sbr->bs_df_env[1][l] = 0;
++            sbr->E[1][0][l] = sbr->amp_res[1] ? 12 : 24;
++            for (k = 1; k < sbr->n[sbr->f[1][l]]; k++)
++                sbr->E[1][k][l] = 0;
++        }
++        for (l = 0; l < sbr->L_Q[1]; l++)
++        {
++            sbr->bs_df_noise[1][l] = 0;
++            sbr->Q[1][0][l] = 12;
++            for (k = 1; k < sbr->N_Q; k++)
++                sbr->Q[1][k][l] = 0;
++        }
++        extract_envelope_data(sbr, 1);
++        extract_noise_floor_data(sbr, 1);
++    }
++
++#ifndef FIXED_POINT
++    {
++        int16_t E1[64][MAX_L_E];
++        int32_t Q1[64][2];
++        int16_t ec = sbr->amp_res[1] ? 12 : 24;
++        float g = enh ? sbr->hdc_refine_gain : 1.0f;
++
++        memcpy(E1, sbr->E[1], sizeof(E1));
++        memcpy(Q1, sbr->Q[1], sizeof(Q1));
++        if (g < 1.0f)
++        {
++            if (g < 0.0f)
++                g = 0.0f;
++            for (l = 0; l < sbr->L_E[1]; l++)
++                for (k = 0; k < sbr->n[sbr->f[1][l]]; k++)
++                    sbr->E[1][k][l] = (int16_t)(ec + g * (sbr->E[1][k][l] - ec) + (sbr->E[1][k][l] >= ec ? 0.5f : -0.5f));
++            for (l = 0; l < sbr->L_Q[1]; l++)
++                for (k = 0; k < sbr->N_Q; k++)
++                    sbr->Q[1][k][l] = (int32_t)(12 + g * (sbr->Q[1][k][l] - 12) + (sbr->Q[1][k][l] >= 12 ? 0.5f : -0.5f));
++        }
++        envelope_noise_dequantisation(sbr, 1);
++        unmap_envelope_noise(sbr);
++        memcpy(sbr->E[1], E1, sizeof(E1));
++        memcpy(sbr->Q[1], Q1, sizeof(Q1));
++    }
++#endif
++}
++#endif
+ 
+ #endif /* SBR_DEC */
+diff --git a/libfaad/specrec.c b/libfaad/specrec.c
+index 94cee17..7a6f82c 100644
+--- a/libfaad/specrec.c
++++ b/libfaad/specrec.c
+@@ -1363,3 +1363,113 @@ uint8_t reconstruct_channel_pair(NeAACDecStruct *hDecoder, ic_stream *ics1, ic_s
+ 
+     return 0;
+ }
++
++#ifdef HDC
++/* HiDef Radio: AM HD enhanced frame. The core spectrum gets its own noise
++   substitution and TNS, the enhanced refinement (ics1, faded by refine_gain) is
++   added to it as the mid channel, ics2 is the side channel. */
++uint8_t hdc_reconstruct_enhanced(NeAACDecStruct *hDecoder, ic_stream *ics, element *cpe,
++                                 int16_t *spec_data, int16_t *spec_data1, int16_t *spec_data2,
++                                 float refine_gain)
++{
++    ic_stream *ics1 = &(cpe->ics1);
++    ic_stream *ics2 = &(cpe->ics2);
++    uint8_t retval;
++    uint16_t i;
++    ALIGN real_t spec_coef[1024];
++    ALIGN real_t spec_coef1[1024];
++    ALIGN real_t spec_coef2[1024];
++
++    if (hDecoder->element_alloced[hDecoder->fr_ch_ele] != 2)
++    {
++        retval = allocate_channel_pair(hDecoder, cpe->channel, (uint8_t)cpe->paired_channel);
++        if (retval > 0)
++            return retval;
++        hDecoder->element_alloced[hDecoder->fr_ch_ele] = 2;
++    }
++    if (!hDecoder->time_out[cpe->channel] || !hDecoder->time_out[cpe->paired_channel])
++        return 15;
++    if (!hDecoder->fb_intermed[cpe->channel] || !hDecoder->fb_intermed[cpe->paired_channel])
++        return 15;
++
++    /* core: dequantise, noise substitution, TNS */
++    retval = quant_to_spec(hDecoder, ics, spec_data, spec_coef, hDecoder->frameLength);
++    if (retval > 0)
++        return retval;
++    pns_decode(ics, NULL, spec_coef, NULL, hDecoder->frameLength, 0, hDecoder->object_type,
++        &(hDecoder->__r1), &(hDecoder->__r2));
++    tns_decode_frame(ics, &(ics->tns), hDecoder->sf_index, hDecoder->object_type,
++        spec_coef, hDecoder->frameLength);
++
++    /* enhanced: refinement + side */
++    retval = quant_to_spec(hDecoder, ics1, spec_data1, spec_coef1, hDecoder->frameLength);
++    if (retval > 0)
++        return retval;
++    retval = quant_to_spec(hDecoder, ics2, spec_data2, spec_coef2, hDecoder->frameLength);
++    if (retval > 0)
++        return retval;
++    if (refine_gain < 1.0f)
++    {
++        if (refine_gain < 0.0f)
++            refine_gain = 0.0f;
++        for (i = 0; i < 1024; i++)
++        {
++            spec_coef1[i] *= refine_gain;
++            spec_coef2[i] *= refine_gain;
++        }
++    }
++    for (i = 0; i < 1024; i++)
++        spec_coef1[i] += spec_coef[i];
++
++    ms_decode(ics1, ics2, spec_coef1, spec_coef2, hDecoder->frameLength);
++    tns_decode_frame(ics1, &(ics1->tns), hDecoder->sf_index, hDecoder->object_type,
++        spec_coef1, hDecoder->frameLength);
++    tns_decode_frame(ics2, &(ics2->tns), hDecoder->sf_index, hDecoder->object_type,
++        spec_coef2, hDecoder->frameLength);
++
++    ifilter_bank(hDecoder->fb, ics1->window_sequence, ics1->window_shape,
++        hDecoder->window_shape_prev[cpe->channel], spec_coef1,
++        hDecoder->time_out[cpe->channel], hDecoder->fb_intermed[cpe->channel],
++        hDecoder->object_type, hDecoder->frameLength);
++    ifilter_bank(hDecoder->fb, ics2->window_sequence, ics2->window_shape,
++        hDecoder->window_shape_prev[cpe->paired_channel], spec_coef2,
++        hDecoder->time_out[cpe->paired_channel], hDecoder->fb_intermed[cpe->paired_channel],
++        hDecoder->object_type, hDecoder->frameLength);
++    hDecoder->window_shape_prev[cpe->channel] = ics1->window_shape;
++    hDecoder->window_shape_prev[cpe->paired_channel] = ics2->window_shape;
++
++#ifdef SBR_DEC
++    if (((hDecoder->sbr_present_flag == 1) || (hDecoder->forceUpSampling == 1))
++        && hDecoder->sbr_alloced[hDecoder->fr_ch_ele])
++    {
++        int ele = hDecoder->fr_ch_ele;
++        if (hDecoder->sbr[ele] == NULL)
++        {
++            hDecoder->sbr[ele] = sbrDecodeInit(hDecoder->frameLength,
++                hDecoder->element_id[ele], 2*get_sample_rate(hDecoder->sf_index),
++                hDecoder->downSampledSBR
++#ifdef DRM
++                , 0
++#endif
++                );
++        }
++        if (!hDecoder->sbr[ele])
++            return 19;
++        if (cpe->ics1.window_sequence == EIGHT_SHORT_SEQUENCE)
++            hDecoder->sbr[ele]->maxAACLine = 8*min(cpe->ics1.swb_offset[max(cpe->ics1.max_sfb-1, 0)], cpe->ics1.swb_offset_max);
++        else
++            hDecoder->sbr[ele]->maxAACLine = min(cpe->ics1.swb_offset[max(cpe->ics1.max_sfb-1, 0)], cpe->ics1.swb_offset_max);
++        retval = sbrDecodeCoupleFrame(hDecoder->sbr[ele],
++            hDecoder->time_out[cpe->channel], hDecoder->time_out[cpe->paired_channel],
++            hDecoder->postSeekResetFlag, hDecoder->downSampledSBR);
++        if (retval > 0)
++            return retval;
++    } else if (((hDecoder->sbr_present_flag == 1) || (hDecoder->forceUpSampling == 1))
++        && !hDecoder->sbr_alloced[hDecoder->fr_ch_ele])
++    {
++        return 23;
++    }
++#endif
++    return 0;
++}
++#endif
+diff --git a/libfaad/specrec.h b/libfaad/specrec.h
+index 8464ca9..3d5b306 100644
+--- a/libfaad/specrec.h
++++ b/libfaad/specrec.h
+@@ -38,6 +38,11 @@ extern "C" {
+ #include "syntax.h"
+ 
+ uint8_t window_grouping_info(NeAACDecStruct *hDecoder, ic_stream *ics);
++#ifdef HDC
++uint8_t hdc_reconstruct_enhanced(NeAACDecStruct *hDecoder, ic_stream *ics, element *cpe,
++                                 int16_t *spec_data, int16_t *spec_data1, int16_t *spec_data2,
++                                 float refine_gain);
++#endif
+ uint8_t reconstruct_channel_pair(NeAACDecStruct *hDecoder, ic_stream *ics1, ic_stream *ics2,
+                                  element *cpe, int16_t *spec_data1, int16_t *spec_data2);
+ uint8_t reconstruct_single_channel(NeAACDecStruct *hDecoder, ic_stream *ics, element *sce,
+diff --git a/libfaad/structs.h b/libfaad/structs.h
+index 3abc888..fdd7233 100644
+--- a/libfaad/structs.h
++++ b/libfaad/structs.h
+@@ -434,6 +434,15 @@ typedef struct
+     int64_t output_cycles;
+     int64_t scalefac_cycles;
+     int64_t requant_cycles;
++#endif
++#ifdef HDC
++    /* HiDef Radio: AM HD enhanced layer (P3) */
++    uint8_t hdc_enh_mode;
++    uint8_t hdc_enh_frame;
++    unsigned char *hdc_enh_buf;
++    unsigned long hdc_enh_len;
++    float hdc_refine_gain;
++    void *hdc_enh_sbr_ld;
+ #endif
+ 	const unsigned char *cmes;
+ } NeAACDecStruct;
 diff --git a/libfaad/syntax.c b/libfaad/syntax.c
-index 56ae310..2c7ae05 100644
+index 56ae310..ccaff0a 100644
 --- a/libfaad/syntax.c
 +++ b/libfaad/syntax.c
 @@ -86,7 +86,7 @@ static void gain_control_data(bitfile *ld, ic_stream *ics);
@@ -621,10 +969,10 @@ index 56ae310..2c7ae05 100644
  #ifdef LTP_DEC
  static uint8_t ltp_data(NeAACDecStruct *hDecoder, ic_stream *ics, ltp_info *ltp, bitfile *ld);
  #endif
-@@ -446,6 +446,238 @@ static void decode_cpe(NeAACDecStruct *hDecoder, NeAACDecFrameInfo *hInfo, bitfi
+@@ -446,6 +446,390 @@ static void decode_cpe(NeAACDecStruct *hDecoder, NeAACDecFrameInfo *hInfo, bitfi
      hDecoder->fr_ch_ele++;
  }
-
+ 
 +#ifdef HDC
 +
 +static int hdc_data_frame(NeAACDecStruct *hDecoder, ic_stream *ics1, ic_stream *ics2, bitfile *ld, int layer_stereo)
@@ -715,10 +1063,15 @@ index 56ae310..2c7ae05 100644
 +            );
 +    }
 +    hDecoder->sbr[0]->Is_HDC_SBR = 1;
++    hDecoder->sbr[0]->hdc_enh_frame = hDecoder->hdc_enh_frame;
++    hDecoder->sbr[0]->hdc_enh_ld = hDecoder->hdc_enh_sbr_ld;
++    hDecoder->sbr[0]->hdc_refine_gain = hDecoder->hdc_refine_gain;
 +
 +    count = (uint16_t)bit2byte(buffer_size*8 - bitsconsumed);
 +
 +    hDecoder->sbr[0]->ret = sbr_extension_data(ld, hDecoder->sbr[0], count, hDecoder->postSeekResetFlag);
++    if (hDecoder->hdc_enh_frame)
++        hDecoder->sbr[0]->ps_used = 0;   /* no parametric stereo on top of the enhanced layer */
 +#if (defined(PS_DEC) || defined(DRM_PS))
 +    if (hDecoder->sbr[0]->ps_used)
 +    {
@@ -752,6 +1105,147 @@ index 56ae310..2c7ae05 100644
 +    }
 +}
 +
++/* HiDef Radio: AM HD enhanced layer (P3, stream 1) for block types 5/6.
++   The enhanced packet holds a mid refinement (ics1) and a side channel (ics2)
++   that share the core's window, then 0xD and the second SBR channel. */
++static uint8_t hdc_parse_enhanced(NeAACDecStruct *hDecoder, ic_stream *ics, element *cpe,
++                                  bitfile *enh, unsigned long enh_len,
++                                  int16_t *spec_data1, int16_t *spec_data2)
++{
++    ic_stream *ics1 = &(cpe->ics1);
++    ic_stream *ics2 = &(cpe->ics2);
++    uint8_t result;
++
++    memcpy(ics1, ics, sizeof(ic_stream));
++    if (faad_get1bit(enh
++        DEBUGVAR(1,43,"hdc_parse_enhanced(): ics_reserved_bit")) != 0)
++        return 32;
++    ics1->max_sfb = (uint8_t)faad_getbits(enh, (ics1->window_sequence == EIGHT_SHORT_SEQUENCE) ? 4 : 6
++        DEBUGVAR(1,46,"hdc_parse_enhanced(): max_sfb"));
++    if ((result = window_grouping_info(hDecoder, ics1)) > 0)
++        return result;
++    if (ics1->max_sfb > ics1->num_swb)
++        return 16;
++    ics1->ms_mask_present = (uint8_t)faad_getbits(enh, 2
++        DEBUGVAR(1,306,"hdc_parse_enhanced(): ms_mask_present"));
++    if (ics1->ms_mask_present != 2)
++        return 32;   /* only full mid/side refinement is known */
++    memcpy(ics2, ics1, sizeof(ic_stream));
++
++    if ((ics1->tns_data_present = faad_get1bit(enh)) & 1)
++        tns_data(hDecoder, ics1, &(ics1->tns), enh);
++    if ((ics2->tns_data_present = faad_get1bit(enh)) & 1)
++        tns_data(hDecoder, ics2, &(ics2->tns), enh);
++
++    if ((result = side_info(hDecoder, cpe, enh, ics1, 1)) > 0)
++        return result;
++    if ((result = spectral_data(hDecoder, ics1, enh, spec_data1)) > 0)
++        return result;
++    if ((result = side_info(hDecoder, cpe, enh, ics2, 1)) > 0)
++        return result;
++    if ((result = spectral_data(hDecoder, ics2, enh, spec_data2)) > 0)
++        return result;
++
++    if (faad_get_processed_bits(enh) > 8 * enh_len)
++        return 14;
++    return 0;
++}
++
++/* No usable enhanced packet: an empty refinement and an empty side channel,
++   so the frame still goes through the two-channel path (no SCE/CPE switching). */
++static void hdc_neutral_enhanced(NeAACDecStruct *hDecoder, ic_stream *ics, element *cpe,
++                                 int16_t *spec_data1, int16_t *spec_data2)
++{
++    ic_stream *ics1 = &(cpe->ics1);
++    ic_stream *ics2 = &(cpe->ics2);
++
++    memcpy(ics1, ics, sizeof(ic_stream));
++    ics1->max_sfb = (ics1->window_sequence == EIGHT_SHORT_SEQUENCE) ? 11 : 38;
++    if (ics1->max_sfb > ics1->num_swb)
++        ics1->max_sfb = ics1->num_swb;
++    window_grouping_info(hDecoder, ics1);
++    ics1->ms_mask_present = 2;
++    memset(ics1->sfb_cb, 0, sizeof(ics1->sfb_cb));
++    memset(ics1->sect_cb, 0, sizeof(ics1->sect_cb));
++    ics1->tns_data_present = 0;
++    ics1->pulse_data_present = 0;
++    ics1->noise_used = 0;
++    ics1->is_used = 0;
++    memcpy(ics2, ics1, sizeof(ic_stream));
++    memset(spec_data1, 0, 1024*sizeof(int16_t));
++    memset(spec_data2, 0, 1024*sizeof(int16_t));
++}
++
++static void hdc_enhanced_block(NeAACDecStruct *hDecoder, NeAACDecFrameInfo *hInfo, bitfile *ld)
++{
++    uint8_t channels = 0;
++    uint8_t enh_ok = 0, sbr_marker = 0;
++    element sce = {0};
++    element cpe = {0};
++    ic_stream *ics = &(sce.ics1);
++    bitfile enh;
++    ALIGN int16_t spec_data[1024] = {0};
++    ALIGN int16_t spec_data1[1024] = {0};
++    ALIGN int16_t spec_data2[1024] = {0};
++
++    hDecoder->element_id[hDecoder->fr_ch_ele] = ID_CPE;
++    if (hDecoder->element_output_channels[hDecoder->fr_ch_ele] == 0)
++        hDecoder->element_output_channels[hDecoder->fr_ch_ele] = 2;
++
++    /* core (stream 0), as in hdc_data_block */
++    if ((hInfo->error = hdc_data_frame(hDecoder, ics, &(cpe.ics2), ld, 0)) > 0)
++        return;
++    if ((ics->tns_data_present = faad_get1bit(ld)) & 1)
++        tns_data(hDecoder, ics, &(ics->tns), ld);
++    if ((hInfo->error = side_info(hDecoder, &sce, ld, ics, 1)) > 0)
++        return;
++    if ((hInfo->error = spectral_data(hDecoder, ics, ld, spec_data)) > 0)
++        return;
++    if (faad_showbits(ld, LEN_SE_ID) == ID_FIL)
++    {
++        faad_flushbits(ld, LEN_SE_ID);
++        sbr_marker = (uint8_t)faad_get1bit(ld);
++    }
++
++    sce.channel = channels;
++    cpe.channel = channels;
++    cpe.paired_channel = channels+1;
++    cpe.common_window = 1;
++
++    /* enhanced (stream 1) */
++    if (hDecoder->hdc_enh_buf && hDecoder->hdc_enh_len > 0)
++    {
++        faad_initbits(&enh, hDecoder->hdc_enh_buf, hDecoder->hdc_enh_len);
++        enh_ok = (hdc_parse_enhanced(hDecoder, ics, &cpe, &enh, hDecoder->hdc_enh_len, spec_data1, spec_data2) == 0);
++    }
++    if (!enh_ok)
++        hdc_neutral_enhanced(hDecoder, ics, &cpe, spec_data1, spec_data2);
++    hInfo->hdc_enhanced = enh_ok ? 1 : (hDecoder->hdc_enh_buf ? 2 : 0);
++
++    hDecoder->hdc_enh_sbr_ld = NULL;
++    if (enh_ok && faad_getbits(&enh, 4) == 0xD)
++        hDecoder->hdc_enh_sbr_ld = &enh;
++    if (sbr_marker)
++    {
++        hDecoder->hdc_enh_frame = 1;
++        hInfo->error = hdc_sbr_data_block(hDecoder, ld);
++        hDecoder->hdc_enh_frame = 0;
++    }
++    hDecoder->hdc_enh_sbr_ld = NULL;
++    if (hInfo->error > 0)
++        return;
++
++    hInfo->error = hdc_reconstruct_enhanced(hDecoder, ics, &cpe, spec_data, spec_data1, spec_data2,
++        enh_ok ? hDecoder->hdc_refine_gain : 0.0f);
++    if (hInfo->error > 0)
++        return;
++
++    hDecoder->internal_channel[channels] = channels;
++    hDecoder->internal_channel[channels+1] = channels+1;
++    hDecoder->fr_channels += 2;
++    hDecoder->fr_ch_ele++;
++}
++
 +void hdc_data_block(NeAACDecStruct *hDecoder, NeAACDecFrameInfo *hInfo,
 +                    bitfile *ld, program_config *pce, drc_info *drc)
 +{
@@ -770,6 +1264,12 @@ index 56ae310..2c7ae05 100644
 +
 +    block_type = (uint8_t)faad_getbits(ld, LEN_SE_ID);
 +    layer_stereo = hdc_is_stereo_layer(block_type);
++
++    if (hDecoder->hdc_enh_mode && (block_type == 5 || block_type == 6))
++    {
++        hdc_enhanced_block(hDecoder, hInfo, ld);
++        return;
++    }
 +
 +    if (layer_stereo)
 +    {
@@ -860,7 +1360,7 @@ index 56ae310..2c7ae05 100644
  void raw_data_block(NeAACDecStruct *hDecoder, NeAACDecFrameInfo *hInfo,
                      bitfile *ld, program_config *pce, drc_info *drc)
  {
-@@ -1172,6 +1404,14 @@ static uint8_t fill_element(NeAACDecStruct *hDecoder, bitfile *ld, drc_info *drc
+@@ -1172,6 +1556,14 @@ static uint8_t fill_element(NeAACDecStruct *hDecoder, bitfile *ld, drc_info *drc
                  hDecoder->ps_used_global = 1;
              }
  #endif
@@ -875,7 +1375,7 @@ index 56ae310..2c7ae05 100644
          } else {
  #endif
  #ifndef DRM
-@@ -1362,12 +1602,12 @@ void DRM_aac_scalable_main_element(NeAACDecStruct *hDecoder, NeAACDecFrameInfo *
+@@ -1362,12 +1754,12 @@ void DRM_aac_scalable_main_element(NeAACDecStruct *hDecoder, NeAACDecFrameInfo *
      }
      /* Stereo4 / Mono2 */
      if (ics1->tns_data_present)
@@ -888,36 +1388,36 @@ index 56ae310..2c7ae05 100644
 -            tns_data(ics2, &(ics2->tns), ld);
 +            tns_data(hDecoder, ics2, &(ics2->tns), ld);
      }
-
+ 
  #ifdef DRM
-@@ -1617,7 +1857,7 @@ static uint8_t side_info(NeAACDecStruct *hDecoder, element *ele,
+@@ -1617,7 +2009,7 @@ static uint8_t side_info(NeAACDecStruct *hDecoder, element *ele,
  #ifdef ERROR_RESILIENCE
              if (hDecoder->object_type < ER_OBJECT_START)
  #endif
 -                tns_data(ics, &(ics->tns), ld);
 +                tns_data(hDecoder, ics, &(ics->tns), ld);
          }
-
+ 
          /* get gain control data */
-@@ -1681,7 +1921,7 @@ static uint8_t individual_channel_stream(NeAACDecStruct *hDecoder, element *ele,
+@@ -1681,7 +2073,7 @@ static uint8_t individual_channel_stream(NeAACDecStruct *hDecoder, element *ele,
      if (hDecoder->object_type >= ER_OBJECT_START)
      {
          if (ics->tns_data_present)
 -            tns_data(ics, &(ics->tns), ld);
 +            tns_data(hDecoder, ics, &(ics->tns), ld);
      }
-
+ 
  #ifdef DRM
-@@ -2016,7 +2256,7 @@ static uint8_t scale_factor_data(NeAACDecStruct *hDecoder, ic_stream *ics, bitfi
+@@ -2016,7 +2408,7 @@ static uint8_t scale_factor_data(NeAACDecStruct *hDecoder, ic_stream *ics, bitfi
  }
-
+ 
  /* Table 4.4.27 */
 -static void tns_data(ic_stream *ics, tns_info *tns, bitfile *ld)
 +static void tns_data(NeAACDecStruct *hDecoder, ic_stream *ics, tns_info *tns, bitfile *ld)
  {
      uint8_t w, filt, i, coef_bits;
      uint8_t n_filt_bits = 2;
-@@ -2033,6 +2273,11 @@ static void tns_data(ic_stream *ics, tns_info *tns, bitfile *ld)
+@@ -2033,6 +2425,11 @@ static void tns_data(ic_stream *ics, tns_info *tns, bitfile *ld)
      for (w = 0; w < ics->num_windows; w++)
      {
          uint8_t start_coef_bits = 3;
@@ -938,13 +1438,13 @@ index b6311ed..ca19292 100644
  #define ER_LTP    19
  #define DRM_ER_LC 27 /* special object type for DRM */
 +#define HDC_LC    127 /* special object type for HDC */
-
+ 
  /* header types */
  #define RAW        0
 @@ -126,6 +127,11 @@ void DRM_aac_scalable_main_element(NeAACDecStruct *hDecoder, NeAACDecFrameInfo *
  uint32_t faad_latm_frame(latm_header *latm, bitfile *ld);
  #endif
-
+ 
 +#ifdef HDC
 +void hdc_data_block(NeAACDecStruct *hDecoder, NeAACDecFrameInfo *hInfo,
 +                    bitfile *ld, program_config *pce, drc_info *drc);
@@ -953,6 +1453,3 @@ index b6311ed..ca19292 100644
  #ifdef __cplusplus
  }
  #endif
---
-2.43.0
-

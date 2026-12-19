@@ -175,6 +175,12 @@ object RadioEngine {
     external fun setDeemphasisNative(us: Int)
 
     /**
+     * P3 audio (dev): also decode the AM HD enhanced layer (P3) of a station in full
+     * digital bandwidth. Dev (debug) builds only for now. Takes effect at the next tune.
+     */
+    external fun setEnhancedAudioNative(on: Boolean)
+
+    /**
      * Build 19 (the native side is build 18): the analog AM audio bandwidth, 2,000 .. 10,000 Hz
      * (default 5,000), from Settings -> AM audio bandwidth. Works live. Any thread.
      */
@@ -287,4 +293,19 @@ object RadioEngine {
 
     /** Ends a sweep now (Cancel, Stop, another station). False = none was running. */
     external fun sweepCancelNative(): Boolean
+
+    // Gain test 1.5.2 (dev branch): the plans - 0 Standard, 1 Dense, 2 Latency, 3 Light
+    // (engine.h HIDEF_SWEEP_PLAN_...) - and a step's third file (the pre-scan / the gain log).
+
+    /** Free space this plan needs for the station playing, bytes. */
+    external fun sweepPlanBytesNative(plan: Int): Long
+
+    /** About how long this plan takes for the station playing, seconds. */
+    external fun sweepPlanSecondsNative(plan: Int): Int
+
+    /** sweepStartNative with a plan. */
+    external fun sweepStartPlanNative(plan: Int): Int
+
+    /** sweepFilesNative with the third file too (-1 = none). */
+    external fun sweepFilesLogNative(iqFd: Int, csvFd: Int, logFd: Int): Int
 }

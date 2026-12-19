@@ -168,6 +168,7 @@ JNI_FN(void, setBlendUnmatchedNative)(JNIEnv *, jobject, jboolean playHd) {
 }
 JNI_FN(void, setStereoModeNative)(JNIEnv *, jobject, jint mode) { hidef_set_stereo_mode((int)mode); }
 JNI_FN(void, setDeemphasisNative)(JNIEnv *, jobject, jint us) { hidef_set_deemphasis((int)us); }
+JNI_FN(void, setEnhancedAudioNative)(JNIEnv *, jobject, jboolean on) { hidef_set_enhanced_audio(on == JNI_TRUE); }
 JNI_FN(void, setAmBandwidthNative)(JNIEnv *, jobject, jint hz) { hidef_set_am_bandwidth((int)hz); }
 JNI_FN(void, setAmDeemphasisNative)(JNIEnv *, jobject, jboolean on) { hidef_set_am_deemphasis(on == JNI_TRUE); }
 JNI_FN(jint, measureAlignmentNative)(JNIEnv *, jobject) { return (jint)hidef_measure_alignment(); }
@@ -268,7 +269,8 @@ JNI_FN(jlongArray, takeIqRecordNative)(JNIEnv *env, jobject) {
 
 // T3-pre (build 64): the gain sweep (engine.h hidef_sweep_...). The tick's answer goes to Kotlin as
 // one text, a field per line in THIS order - RadioService.SweepTick reads it by the same order:
-// action, running (1/0), step, steps, gainTenths, phase, secondsLeft, name, message.
+// action, running (1/0), step, steps, gainTenths, phase, secondsLeft, name, message - and (gain
+// test 1.5.2, dev branch) otherTenths, logName.
 JNI_FN(jlong, sweepBytesNeededNative)(JNIEnv *, jobject) { return (jlong)hidef_sweep_bytes_needed(); }
 JNI_FN(jint, sweepStartNative)(JNIEnv *, jobject) { return (jint)hidef_sweep_start(); }
 JNI_FN(jint, sweepFilesNative)(JNIEnv *, jobject, jint iqFd, jint csvFd) {
@@ -278,11 +280,18 @@ JNI_FN(jstring, sweepTickNative)(JNIEnv *env, jobject) {
     hidef_sweep_status s;
     hidef_sweep_tick(&s);
     char buf[400];
-    snprintf(buf, sizeof buf, "%d\n%d\n%d\n%d\n%d\n%d\n%d\n%s\n%s", s.action, s.running ? 1 : 0, s.step,
-             s.steps, s.gainTenths, s.phase, s.secondsLeft, s.name, s.message);
+    snprintf(buf, sizeof buf, "%d\n%d\n%d\n%d\n%d\n%d\n%d\n%s\n%s\n%d\n%s", s.action, s.running ? 1 : 0, s.step,
+             s.steps, s.gainTenths, s.phase, s.secondsLeft, s.name, s.message, s.otherTenths, s.logName);
     return toJString(env, buf);
 }
 JNI_FN(jboolean, sweepCancelNative)(JNIEnv *, jobject) { return hidef_sweep_cancel() ? JNI_TRUE : JNI_FALSE; }
+// Gain test 1.5.2 (dev branch): the plans (engine.h HIDEF_SWEEP_PLAN_...) and the third file.
+JNI_FN(jlong, sweepPlanBytesNative)(JNIEnv *, jobject, jint plan) { return (jlong)hidef_sweep_plan_bytes((int)plan); }
+JNI_FN(jint, sweepPlanSecondsNative)(JNIEnv *, jobject, jint plan) { return (jint)hidef_sweep_plan_seconds((int)plan); }
+JNI_FN(jint, sweepStartPlanNative)(JNIEnv *, jobject, jint plan) { return (jint)hidef_sweep_start_plan((int)plan); }
+JNI_FN(jint, sweepFilesLogNative)(JNIEnv *, jobject, jint iqFd, jint csvFd, jint logFd) {
+    return (jint)hidef_sweep_files_log((int)iqFd, (int)csvFd, (int)logFd);
+}
 
 // the speed test
 JNI_FN(jint, startSpeedTestNative)(JNIEnv *, jobject) { return (jint)hidef_start_speed_test(); }

@@ -178,6 +178,11 @@ typedef struct
 
 #ifdef HDC
     uint8_t Is_HDC_SBR;
+    /* HiDef Radio: AM HD enhanced layer (P3) */
+    uint8_t hdc_enh_frame;
+    uint8_t hdc_coupling_bit;
+    void *hdc_enh_ld;
+    float hdc_refine_gain;
 #endif
 
     uint8_t numTimeSlotsRate;

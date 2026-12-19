@@ -128,6 +128,21 @@ add_custom_command(
         COMMENT "actool: the app icon (Assets.car + AppIcon.icns)"
         VERBATIM)
 set_source_files_properties(${HIDEF_ICON_FILES} PROPERTIES GENERATED TRUE MACOSX_PACKAGE_LOCATION Resources)
+# Gain test 1.5.2 (dev branch): -DHIDEF_DEV=ON builds "HiDef Radio dev" - its own name, bundle id
+# (so its own settings and remembered gains) and file, HiDefRadio-dev.app, so it sits beside the
+# released beta. Android's twin is the debug build (id ...hidefradio.debug, version "-dev").
+option(HIDEF_DEV "Build the dev app, HiDef Radio dev, beside the release" OFF)
+if (HIDEF_DEV)
+    set(HIDEF_APP_NAME "HiDef Radio dev")
+    set(HIDEF_APP_ID io.github.derek20la.hidefradio.mac.dev)
+    set(HIDEF_APP_FILE HiDefRadio-dev)
+    set(HIDEF_APP_VERSION "${HIDEF_VERSION}-dev")
+else()
+    set(HIDEF_APP_NAME "HiDef Radio")
+    set(HIDEF_APP_ID io.github.derek20la.hidefradio.mac)
+    set(HIDEF_APP_FILE HiDefRadio)
+    set(HIDEF_APP_VERSION "${HIDEF_VERSION}")
+endif()
 add_executable(HiDefRadio MACOSX_BUNDLE
         app/HiDefRadioApp.swift
         app/Radio.swift
@@ -156,13 +171,19 @@ add_executable(HiDefRadio MACOSX_BUNDLE
 set_target_properties(HiDefRadio PROPERTIES
         Swift_LANGUAGE_VERSION 6
         MACOSX_BUNDLE_INFO_PLIST ${CMAKE_CURRENT_SOURCE_DIR}/app/Info.plist.in
-        MACOSX_BUNDLE_BUNDLE_NAME "HiDef Radio"
-        MACOSX_BUNDLE_GUI_IDENTIFIER io.github.derek20la.hidefradio.mac
-        MACOSX_BUNDLE_SHORT_VERSION_STRING ${HIDEF_VERSION}
+        OUTPUT_NAME ${HIDEF_APP_FILE}
+        MACOSX_BUNDLE_BUNDLE_NAME "${HIDEF_APP_NAME}"
+        MACOSX_BUNDLE_GUI_IDENTIFIER ${HIDEF_APP_ID}
+        MACOSX_BUNDLE_SHORT_VERSION_STRING ${HIDEF_APP_VERSION}
         MACOSX_BUNDLE_BUNDLE_VERSION ${HIDEF_BUILD})
 target_include_directories(HiDefRadio PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/app/CHidef)
+# P3 line (dev branch, 2026-12-11): the Swift code sees the dev build as #if HIDEF_DEV (the P3 and
+# AM MER rows of the signal details are shown only there).
+if (HIDEF_DEV)
+    target_compile_options(HiDefRadio PRIVATE $<$<COMPILE_LANGUAGE:Swift>:-DHIDEF_DEV>)
+endif()
 target_link_libraries(HiDefRadio PRIVATE macaudio)
 add_custom_command(TARGET HiDefRadio POST_BUILD
         COMMAND codesign --force --sign - $<TARGET_BUNDLE_DIR:HiDefRadio>
-        COMMENT "Ad-hoc signing HiDefRadio.app"
+        COMMENT "Ad-hoc signing ${HIDEF_APP_FILE}.app"
         VERBATIM)

@@ -536,10 +536,15 @@ static uint8_t hdc_sbr_data_block(NeAACDecStruct *hDecoder, bitfile *ld)
             );
     }
     hDecoder->sbr[0]->Is_HDC_SBR = 1;
+    hDecoder->sbr[0]->hdc_enh_frame = hDecoder->hdc_enh_frame;
+    hDecoder->sbr[0]->hdc_enh_ld = hDecoder->hdc_enh_sbr_ld;
+    hDecoder->sbr[0]->hdc_refine_gain = hDecoder->hdc_refine_gain;
 
     count = (uint16_t)bit2byte(buffer_size*8 - bitsconsumed);
 
     hDecoder->sbr[0]->ret = sbr_extension_data(ld, hDecoder->sbr[0], count, hDecoder->postSeekResetFlag);
+    if (hDecoder->hdc_enh_frame)
+        hDecoder->sbr[0]->ps_used = 0;   /* no parametric stereo on top of the enhanced layer */
 #if (defined(PS_DEC) || defined(DRM_PS))
     if (hDecoder->sbr[0]->ps_used)
     {
@@ -573,6 +578,147 @@ static int hdc_is_stereo_layer(int block_type)
     }
 }
 
+/* HiDef Radio: AM HD enhanced layer (P3, stream 1) for block types 5/6.
+   The enhanced packet holds a mid refinement (ics1) and a side channel (ics2)
+   that share the core's window, then 0xD and the second SBR channel. */
+static uint8_t hdc_parse_enhanced(NeAACDecStruct *hDecoder, ic_stream *ics, element *cpe,
+                                  bitfile *enh, unsigned long enh_len,
+                                  int16_t *spec_data1, int16_t *spec_data2)
+{
+    ic_stream *ics1 = &(cpe->ics1);
+    ic_stream *ics2 = &(cpe->ics2);
+    uint8_t result;
+
+    memcpy(ics1, ics, sizeof(ic_stream));
+    if (faad_get1bit(enh
+        DEBUGVAR(1,43,"hdc_parse_enhanced(): ics_reserved_bit")) != 0)
+        return 32;
+    ics1->max_sfb = (uint8_t)faad_getbits(enh, (ics1->window_sequence == EIGHT_SHORT_SEQUENCE) ? 4 : 6
+        DEBUGVAR(1,46,"hdc_parse_enhanced(): max_sfb"));
+    if ((result = window_grouping_info(hDecoder, ics1)) > 0)
+        return result;
+    if (ics1->max_sfb > ics1->num_swb)
+        return 16;
+    ics1->ms_mask_present = (uint8_t)faad_getbits(enh, 2
+        DEBUGVAR(1,306,"hdc_parse_enhanced(): ms_mask_present"));
+    if (ics1->ms_mask_present != 2)
+        return 32;   /* only full mid/side refinement is known */
+    memcpy(ics2, ics1, sizeof(ic_stream));
+
+    if ((ics1->tns_data_present = faad_get1bit(enh)) & 1)
+        tns_data(hDecoder, ics1, &(ics1->tns), enh);
+    if ((ics2->tns_data_present = faad_get1bit(enh)) & 1)
+        tns_data(hDecoder, ics2, &(ics2->tns), enh);
+
+    if ((result = side_info(hDecoder, cpe, enh, ics1, 1)) > 0)
+        return result;
+    if ((result = spectral_data(hDecoder, ics1, enh, spec_data1)) > 0)
+        return result;
+    if ((result = side_info(hDecoder, cpe, enh, ics2, 1)) > 0)
+        return result;
+    if ((result = spectral_data(hDecoder, ics2, enh, spec_data2)) > 0)
+        return result;
+
+    if (faad_get_processed_bits(enh) > 8 * enh_len)
+        return 14;
+    return 0;
+}
+
+/* No usable enhanced packet: an empty refinement and an empty side channel,
+   so the frame still goes through the two-channel path (no SCE/CPE switching). */
+static void hdc_neutral_enhanced(NeAACDecStruct *hDecoder, ic_stream *ics, element *cpe,
+                                 int16_t *spec_data1, int16_t *spec_data2)
+{
+    ic_stream *ics1 = &(cpe->ics1);
+    ic_stream *ics2 = &(cpe->ics2);
+
+    memcpy(ics1, ics, sizeof(ic_stream));
+    ics1->max_sfb = (ics1->window_sequence == EIGHT_SHORT_SEQUENCE) ? 11 : 38;
+    if (ics1->max_sfb > ics1->num_swb)
+        ics1->max_sfb = ics1->num_swb;
+    window_grouping_info(hDecoder, ics1);
+    ics1->ms_mask_present = 2;
+    memset(ics1->sfb_cb, 0, sizeof(ics1->sfb_cb));
+    memset(ics1->sect_cb, 0, sizeof(ics1->sect_cb));
+    ics1->tns_data_present = 0;
+    ics1->pulse_data_present = 0;
+    ics1->noise_used = 0;
+    ics1->is_used = 0;
+    memcpy(ics2, ics1, sizeof(ic_stream));
+    memset(spec_data1, 0, 1024*sizeof(int16_t));
+    memset(spec_data2, 0, 1024*sizeof(int16_t));
+}
+
+static void hdc_enhanced_block(NeAACDecStruct *hDecoder, NeAACDecFrameInfo *hInfo, bitfile *ld)
+{
+    uint8_t channels = 0;
+    uint8_t enh_ok = 0, sbr_marker = 0;
+    element sce = {0};
+    element cpe = {0};
+    ic_stream *ics = &(sce.ics1);
+    bitfile enh;
+    ALIGN int16_t spec_data[1024] = {0};
+    ALIGN int16_t spec_data1[1024] = {0};
+    ALIGN int16_t spec_data2[1024] = {0};
+
+    hDecoder->element_id[hDecoder->fr_ch_ele] = ID_CPE;
+    if (hDecoder->element_output_channels[hDecoder->fr_ch_ele] == 0)
+        hDecoder->element_output_channels[hDecoder->fr_ch_ele] = 2;
+
+    /* core (stream 0), as in hdc_data_block */
+    if ((hInfo->error = hdc_data_frame(hDecoder, ics, &(cpe.ics2), ld, 0)) > 0)
+        return;
+    if ((ics->tns_data_present = faad_get1bit(ld)) & 1)
+        tns_data(hDecoder, ics, &(ics->tns), ld);
+    if ((hInfo->error = side_info(hDecoder, &sce, ld, ics, 1)) > 0)
+        return;
+    if ((hInfo->error = spectral_data(hDecoder, ics, ld, spec_data)) > 0)
+        return;
+    if (faad_showbits(ld, LEN_SE_ID) == ID_FIL)
+    {
+        faad_flushbits(ld, LEN_SE_ID);
+        sbr_marker = (uint8_t)faad_get1bit(ld);
+    }
+
+    sce.channel = channels;
+    cpe.channel = channels;
+    cpe.paired_channel = channels+1;
+    cpe.common_window = 1;
+
+    /* enhanced (stream 1) */
+    if (hDecoder->hdc_enh_buf && hDecoder->hdc_enh_len > 0)
+    {
+        faad_initbits(&enh, hDecoder->hdc_enh_buf, hDecoder->hdc_enh_len);
+        enh_ok = (hdc_parse_enhanced(hDecoder, ics, &cpe, &enh, hDecoder->hdc_enh_len, spec_data1, spec_data2) == 0);
+    }
+    if (!enh_ok)
+        hdc_neutral_enhanced(hDecoder, ics, &cpe, spec_data1, spec_data2);
+    hInfo->hdc_enhanced = enh_ok ? 1 : (hDecoder->hdc_enh_buf ? 2 : 0);
+
+    hDecoder->hdc_enh_sbr_ld = NULL;
+    if (enh_ok && faad_getbits(&enh, 4) == 0xD)
+        hDecoder->hdc_enh_sbr_ld = &enh;
+    if (sbr_marker)
+    {
+        hDecoder->hdc_enh_frame = 1;
+        hInfo->error = hdc_sbr_data_block(hDecoder, ld);
+        hDecoder->hdc_enh_frame = 0;
+    }
+    hDecoder->hdc_enh_sbr_ld = NULL;
+    if (hInfo->error > 0)
+        return;
+
+    hInfo->error = hdc_reconstruct_enhanced(hDecoder, ics, &cpe, spec_data, spec_data1, spec_data2,
+        enh_ok ? hDecoder->hdc_refine_gain : 0.0f);
+    if (hInfo->error > 0)
+        return;
+
+    hDecoder->internal_channel[channels] = channels;
+    hDecoder->internal_channel[channels+1] = channels+1;
+    hDecoder->fr_channels += 2;
+    hDecoder->fr_ch_ele++;
+}
+
 void hdc_data_block(NeAACDecStruct *hDecoder, NeAACDecFrameInfo *hInfo,
                     bitfile *ld, program_config *pce, drc_info *drc)
 {
@@ -591,6 +737,12 @@ void hdc_data_block(NeAACDecStruct *hDecoder, NeAACDecFrameInfo *hInfo,
 
     block_type = (uint8_t)faad_getbits(ld, LEN_SE_ID);
     layer_stereo = hdc_is_stereo_layer(block_type);
+
+    if (hDecoder->hdc_enh_mode && (block_type == 5 || block_type == 6))
+    {
+        hdc_enhanced_block(hDecoder, hInfo, ld);
+        return;
+    }
 
     if (layer_stereo)
     {

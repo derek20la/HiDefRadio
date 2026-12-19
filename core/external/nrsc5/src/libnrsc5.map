@@ -20,6 +20,7 @@ LIBNRSC5_1.0 {
         nrsc5_get_gain;
         nrsc5_set_gain;
         nrsc5_set_auto_gain;
+        nrsc5_set_enhanced_audio;
         nrsc5_set_callback;
         nrsc5_pipe_samples_cu8;
         nrsc5_pipe_samples_cs16;

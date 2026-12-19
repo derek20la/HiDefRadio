@@ -582,6 +582,12 @@ void nrsc5_set_auto_gain(nrsc5_t *st, int enabled)
     st->gain = -1;
 }
 
+// HiDef Radio patch (2026-12-13): decode the AM HD enhanced layer (see nrsc5.h).
+void nrsc5_set_enhanced_audio(nrsc5_t *st, int enabled)
+{
+    st->enhanced_audio = enabled ? 1 : 0;
+}
+
 void nrsc5_set_callback(nrsc5_t *st, nrsc5_callback_t callback, void *opaque)
 {
     if (using_worker(st))
@@ -755,6 +761,12 @@ void nrsc5_report_ber(nrsc5_t *st, float cber)
     evt.event = NRSC5_EVENT_BER;
     evt.ber.cber = cber;
     nrsc5_report(st, &evt);
+}
+
+// HiDef Radio patch (2026-12-11): the AM frame's figures (decode.c fills them in).
+void nrsc5_report_am_frame(nrsc5_t *st, const nrsc5_event_t *evt)
+{
+    nrsc5_report(st, evt);
 }
 
 void nrsc5_report_stream(nrsc5_t *st, uint16_t seq, unsigned int size, const uint8_t *data,

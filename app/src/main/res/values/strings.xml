@@ -43,6 +43,14 @@
     <string name="sweep_cancelled">Gain sweep cancelled. The files made so far are kept.</string>
     <string name="sweep_no_space">Not enough free space for a gain sweep: it needs about %1$s, and %2$s is free.</string>
     <string name="sweep_iq_busy">An IQ recording is going on - stop it first.</string>
+    <!-- Gain test 1.5.2 (dev branch): the sweep's plans (MainActivity.askSweepPlan) -->
+    <string name="sweep_plan_title">Gain sweep plan</string>
+    <string name="sweep_plan_run">Run</string>
+    <string name="sweep_plan_item">%1$s\n(about %2$d min, %3$s)</string>
+    <string name="sweep_plan_standard">Standard: Auto and 6 gains, 8 files</string>
+    <string name="sweep_plan_light">Light: a clip check, 7 gains, 10 files</string>
+    <string name="sweep_plan_dense">Dense: a clip check, all 14 gains, 19 files</string>
+    <string name="sweep_plan_latency">Latency: 30 s switching between 2 gains, with a log</string>
     <!-- Build 65: ⏺ during a gain sweep (RadioService.startRecording) -->
     <string name="sweep_rec_busy">Recording waits until the gain sweep is over.</string>
     <string name="signal_off">Radio off</string>

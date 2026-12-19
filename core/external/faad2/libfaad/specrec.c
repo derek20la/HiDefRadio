@@ -1363,3 +1363,113 @@ uint8_t reconstruct_channel_pair(NeAACDecStruct *hDecoder, ic_stream *ics1, ic_s
 
     return 0;
 }
+
+#ifdef HDC
+/* HiDef Radio: AM HD enhanced frame. The core spectrum gets its own noise
+   substitution and TNS, the enhanced refinement (ics1, faded by refine_gain) is
+   added to it as the mid channel, ics2 is the side channel. */
+uint8_t hdc_reconstruct_enhanced(NeAACDecStruct *hDecoder, ic_stream *ics, element *cpe,
+                                 int16_t *spec_data, int16_t *spec_data1, int16_t *spec_data2,
+                                 float refine_gain)
+{
+    ic_stream *ics1 = &(cpe->ics1);
+    ic_stream *ics2 = &(cpe->ics2);
+    uint8_t retval;
+    uint16_t i;
+    ALIGN real_t spec_coef[1024];
+    ALIGN real_t spec_coef1[1024];
+    ALIGN real_t spec_coef2[1024];
+
+    if (hDecoder->element_alloced[hDecoder->fr_ch_ele] != 2)
+    {
+        retval = allocate_channel_pair(hDecoder, cpe->channel, (uint8_t)cpe->paired_channel);
+        if (retval > 0)
+            return retval;
+        hDecoder->element_alloced[hDecoder->fr_ch_ele] = 2;
+    }
+    if (!hDecoder->time_out[cpe->channel] || !hDecoder->time_out[cpe->paired_channel])
+        return 15;
+    if (!hDecoder->fb_intermed[cpe->channel] || !hDecoder->fb_intermed[cpe->paired_channel])
+        return 15;
+
+    /* core: dequantise, noise substitution, TNS */
+    retval = quant_to_spec(hDecoder, ics, spec_data, spec_coef, hDecoder->frameLength);
+    if (retval > 0)
+        return retval;
+    pns_decode(ics, NULL, spec_coef, NULL, hDecoder->frameLength, 0, hDecoder->object_type,
+        &(hDecoder->__r1), &(hDecoder->__r2));
+    tns_decode_frame(ics, &(ics->tns), hDecoder->sf_index, hDecoder->object_type,
+        spec_coef, hDecoder->frameLength);
+
+    /* enhanced: refinement + side */
+    retval = quant_to_spec(hDecoder, ics1, spec_data1, spec_coef1, hDecoder->frameLength);
+    if (retval > 0)
+        return retval;
+    retval = quant_to_spec(hDecoder, ics2, spec_data2, spec_coef2, hDecoder->frameLength);
+    if (retval > 0)
+        return retval;
+    if (refine_gain < 1.0f)
+    {
+        if (refine_gain < 0.0f)
+            refine_gain = 0.0f;
+        for (i = 0; i < 1024; i++)
+        {
+            spec_coef1[i] *= refine_gain;
+            spec_coef2[i] *= refine_gain;
+        }
+    }
+    for (i = 0; i < 1024; i++)
+        spec_coef1[i] += spec_coef[i];
+
+    ms_decode(ics1, ics2, spec_coef1, spec_coef2, hDecoder->frameLength);
+    tns_decode_frame(ics1, &(ics1->tns), hDecoder->sf_index, hDecoder->object_type,
+        spec_coef1, hDecoder->frameLength);
+    tns_decode_frame(ics2, &(ics2->tns), hDecoder->sf_index, hDecoder->object_type,
+        spec_coef2, hDecoder->frameLength);
+
+    ifilter_bank(hDecoder->fb, ics1->window_sequence, ics1->window_shape,
+        hDecoder->window_shape_prev[cpe->channel], spec_coef1,
+        hDecoder->time_out[cpe->channel], hDecoder->fb_intermed[cpe->channel],
+        hDecoder->object_type, hDecoder->frameLength);
+    ifilter_bank(hDecoder->fb, ics2->window_sequence, ics2->window_shape,
+        hDecoder->window_shape_prev[cpe->paired_channel], spec_coef2,
+        hDecoder->time_out[cpe->paired_channel], hDecoder->fb_intermed[cpe->paired_channel],
+        hDecoder->object_type, hDecoder->frameLength);
+    hDecoder->window_shape_prev[cpe->channel] = ics1->window_shape;
+    hDecoder->window_shape_prev[cpe->paired_channel] = ics2->window_shape;
+
+#ifdef SBR_DEC
+    if (((hDecoder->sbr_present_flag == 1) || (hDecoder->forceUpSampling == 1))
+        && hDecoder->sbr_alloced[hDecoder->fr_ch_ele])
+    {
+        int ele = hDecoder->fr_ch_ele;
+        if (hDecoder->sbr[ele] == NULL)
+        {
+            hDecoder->sbr[ele] = sbrDecodeInit(hDecoder->frameLength,
+                hDecoder->element_id[ele], 2*get_sample_rate(hDecoder->sf_index),
+                hDecoder->downSampledSBR
+#ifdef DRM
+                , 0
+#endif
+                );
+        }
+        if (!hDecoder->sbr[ele])
+            return 19;
+        if (cpe->ics1.window_sequence == EIGHT_SHORT_SEQUENCE)
+            hDecoder->sbr[ele]->maxAACLine = 8*min(cpe->ics1.swb_offset[max(cpe->ics1.max_sfb-1, 0)], cpe->ics1.swb_offset_max);
+        else
+            hDecoder->sbr[ele]->maxAACLine = min(cpe->ics1.swb_offset[max(cpe->ics1.max_sfb-1, 0)], cpe->ics1.swb_offset_max);
+        retval = sbrDecodeCoupleFrame(hDecoder->sbr[ele],
+            hDecoder->time_out[cpe->channel], hDecoder->time_out[cpe->paired_channel],
+            hDecoder->postSeekResetFlag, hDecoder->downSampledSBR);
+        if (retval > 0)
+            return retval;
+    } else if (((hDecoder->sbr_present_flag == 1) || (hDecoder->forceUpSampling == 1))
+        && !hDecoder->sbr_alloced[hDecoder->fr_ch_ele])
+    {
+        return 23;
+    }
+#endif
+    return 0;
+}
+#endif
