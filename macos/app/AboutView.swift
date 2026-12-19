@@ -89,9 +89,7 @@ enum About {
         about ten seconds on FM and about twenty on AM. A click on the signal line under the station \
         shows the signal details (⌥⌘I).
 
-        5. For checking reception: Radio > Debug Info has a speed test, and Radio > Gain Sweep records \
-        the station at Auto and at six fixed gains - IQ files in your recordings folder, each with a \
-        .csv of the signal figures (about 540 MB on FM, 775 MB on AM).
+        5. For checking reception: Radio > Debug Info has a speed test.
         """
 
     /// Android's about_privacy_text, for the Mac.

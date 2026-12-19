@@ -77,7 +77,10 @@ struct RadioCommands: Commands {
             // T3-pre (build 65): the gain sweep's own window (SweepWindow.swift) - always there;
             // the window says when it can't run (the radio off, tuning). Build 68 (Derek's polish
             // note 5): no "…", as Debug Info below - the two windows' items alike.
+            // 1.5.1: the gain sweep is in the dev app only (a test tool, of no use to listeners).
+            #if HIDEF_DEV
             Button("Gain Sweep") { openWindow(id: "sweep") }
+            #endif
             // Build 66: Android's "Show debug info" (DebugWindow.swift) - no "…": it only shows
             // information. Build 70: no shortcut any more - ⌥⌘I went to the signal details panel
             // (below), the Mac's usual keys for an inspector; and Apple's guidelines keep shortcuts
@@ -129,10 +132,12 @@ struct HiDefRadioApp: App {
         // radio window's layout isn't touched. Not opened at launch (only the first scene is); its
         // content sets its size (.contentSize: no resizing). Closing the radio window closes this
         // one too (RadioWindow), so the app still quits with the radio window.
+        #if HIDEF_DEV
         Window("Gain Sweep", id: "sweep") {
             SweepWindow(radio: Radio.shared)
         }
         .windowResizability(.contentSize)
+        #endif
 
         // Build 66: Android's debug text and speed test, in a window of its own (Radio > Debug
         // Info) - resizable (the text can be long), from its content's least size up; it opens at

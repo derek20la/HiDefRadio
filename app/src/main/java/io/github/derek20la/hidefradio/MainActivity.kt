@@ -1628,7 +1628,7 @@ class MainActivity : AppCompatActivity() {
     private fun showDebugOpen() {
         binding.sampleText.visibility = if (debugOpen) View.VISIBLE else View.GONE
         binding.speedTest.visibility = if (debugOpen) View.VISIBLE else View.GONE      // build 12
-        binding.sweepButton.visibility = if (debugOpen) View.VISIBLE else View.GONE    // T3-pre
+        binding.sweepButton.visibility = if (debugOpen && devBuild) View.VISIBLE else View.GONE  // T3-pre; 1.5.1: dev app only
         updateSweep(RadioService.instance)
         binding.debugToggle.setText(if (debugOpen) R.string.hide_debug else R.string.show_debug)
         showSpeedTestBusy()
