@@ -886,6 +886,22 @@ static void am_fh_discard(sync_t *st)
             decode_store_pl_pu_s_t(&st->input->decode, st->am_soft_pl, st->am_soft_pu, st->am_soft_s, st->am_soft_t, (unsigned int)b);
     st->am_fh_mask = 0;
 }
+
+// (b) the mode changed with MA1 blocks of this frame stored: decode them with their own 2-pilot H (the
+// partial-frame fallback), as step (a) did, instead of erasing them. Called before the noise estimate
+// restarts, so they keep their MA1 estimate. Any change counts, not only to MA3: MA3 never stores
+// blocks, so stored blocks are always MA1. The current block's bins are kept aside meanwhile.
+static void am_fh_flush(sync_t *st)
+{
+    const int pidx = OUTER_PARTITION_START_AM, sidx = MIDDLE_PARTITION_START_AM, tidx = INNER_PARTITION_START_AM;
+    for (int g = 0; g < 4; g++)
+        for (int c = 0; c < PARTITION_WIDTH_AM; c++)
+            memcpy(st->am_fh_save[g][c], st->buffer[am_fh_bin(g, c, pidx, sidx, tidx)], sizeof(st->am_fh_save[g][c]));
+    am_fh_frame(st, pidx, sidx, tidx);
+    for (int g = 0; g < 4; g++)
+        for (int c = 0; c < PARTITION_WIDTH_AM; c++)
+            memcpy(st->buffer[am_fh_bin(g, c, pidx, sidx, tidx)], st->am_fh_save[g][c], sizeof(st->am_fh_save[g][c]));
+}
 // ---- end of the HiDef Radio patch (2026-12-19) ------------------------------------------------
 
 static void adjust_ref(sync_t *st, unsigned int ref, int cfo)
@@ -1671,6 +1687,8 @@ void sync_process_am(sync_t *st)
         // HiDef Radio patch (2026-12-17): MA1 <-> MA3 changes the constellations; start a new estimate
         if (st->psmi != st->am_var_psmi)
         {
+            if (st->am_fh_mask)
+                am_fh_flush(st);    // HiDef Radio patch (2026-12-19): (b) the stored MA1 blocks first
             am_var_reset(st);
             st->am_var_psmi = st->psmi;
         }
@@ -1699,7 +1717,8 @@ void sync_process_am(sync_t *st)
         const int secondary_index = MIDDLE_PARTITION_START_AM;
         const int tertiary_index = (!is_ma3) ? INNER_PARTITION_START_AM : MIDDLE_PARTITION_START_AM;
 
-        // HiDef Radio patch (2026-12-19): (b) on in MA1; a frame begun in MA1 and not finished there is erased
+        // HiDef Radio patch (2026-12-19): (b) on in MA1; blocks still stored here (not expected: a mode change
+        // flushes them above) are erased
         const int fh_on = hidef_am_b > 0 && !is_ma3;
         if (!fh_on && st->am_fh_mask)
             am_fh_discard(st);

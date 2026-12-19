@@ -81,6 +81,7 @@ typedef struct
     int am_fh_adj[8];
     int am_fh_pend;
     unsigned int am_fh_mask;
+    float complex am_fh_save[4][PARTITION_WIDTH_AM][BLKSZ];   // (b) the current block's bins during a flush
 } sync_t;
 
 // HiDef Radio patch (2026-12-19): (a2) option B, the analog carrier's window leak taken off an AM FFT
