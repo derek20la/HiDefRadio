@@ -6,7 +6,7 @@ A radio for the **RTL-SDR dongle**, on Android and the Mac. Listen to **HD Radio
 
 On Android, plug the dongle into the phone with a USB-OTG adapter: no root, no computer, no internet connection needed. A dongle on another computer over your Wi-Fi works too. Everything you hear and see comes from the antenna: audio, station names, song titles, station logos and album art.
 
-> **Status: 1.5.** Android: on [Google Play](https://play.google.com/store/apps/details?id=io.github.derek20la.hidefradio), and as an APK on the [Releases](https://github.com/derek20la/HiDefRadio/releases) page. Mac: a first beta, also on the [Releases](https://github.com/derek20la/HiDefRadio/releases) page.
+> **Status: 1.5.1.** Android: on [Google Play](https://play.google.com/store/apps/details?id=io.github.derek20la.hidefradio), and as an APK on the [Releases](https://github.com/derek20la/HiDefRadio/releases) page. Mac: a beta, also on the [Releases](https://github.com/derek20la/HiDefRadio/releases) page.
 
 <p>
   <img src="store/screenshots/1_hd_station_and_favorites.png" width="250" alt="An HD station with its logo, song title and the favorites strip">
@@ -21,13 +21,13 @@ On Android, plug the dongle into the phone with a USB-OTG adapter: no root, no c
   <img src="store/mac/2_light_compact.png" width="298" alt="HiDef Radio for Mac in light mode, the compact window without the signal details">
 </p>
 
-The same radio on the Mac: HD Radio and analog FM and AM from an RTL-SDR dongle, as a universal app (Apple silicon and Intel) for macOS 14 or later. **[Download the 1.5 beta 1](https://github.com/derek20la/HiDefRadio/releases/tag/v1.5-mac-beta1)**. The beta is not signed with an Apple Developer ID, so macOS stops it the first time you open it: follow "The first open: Open Anyway" on that release page.
+The same radio on the Mac: HD Radio and analog FM and AM from an RTL-SDR dongle, as a universal app (Apple silicon and Intel) for macOS 14 or later. **[Download the 1.5.1 beta 1](https://github.com/derek20la/HiDefRadio/releases/tag/v1.5.1-mac-beta1)**. The beta is not signed with an Apple Developer ID, so macOS stops it the first time you open it: follow "The first open: Open Anyway" on that release page.
 
 ## Features
 
 ### What it receives
 
-- **HD Radio on FM and AM**: HD1 and the extra programs (HD2 up to HD8), with a button for each program the station carries. AM needs a dongle that tunes AM: the RTL-SDR Blog V4 or V4L.
+- **HD Radio on FM and AM**: HD1 and the extra programs (HD2 up to HD8), with a button for each program the station carries. On AM the **enhanced layer (P3)** is decoded too, for fuller sound on the stations that send it. AM needs a dongle that tunes AM: the RTL-SDR Blog V4 or V4L.
 - **Analog FM in stereo**, with a stereo-to-mono blend as the signal gets noisy, and **RDS / RBDS**: call letters, program type, RadioText, title and artist.
 - **Analog AM** with a synchronous detector, and **C-QUAM AM stereo**.
 - Band plans for the Americas, Europe and most of the world, Japan and Brazil.
@@ -45,7 +45,7 @@ The same radio on the Mac: HD Radio and analog FM and AM from an RTL-SDR dongle,
 
 - A "now playing" screen with a glowing VFD-style frequency display, station name, title and artist, album art and station logos.
 - **Favorites** as a strip of logo tiles: drag to reorder, long-press to rename or delete, export and import as a text file.
-- **Recording**: AAC audio, CU8 IQ samples, or both, into a folder you choose.
+- **Recording**: AAC audio, CU8 IQ samples, or both, into a folder you choose, with an optional gain log (a small .txt with every gain change and why).
 - **Android:** plays in the background, with media controls in the notification, on the lock screen, and from headsets, Bluetooth and car radios. **Mac:** Now Playing in Control Center.
 - Light, dark gray and true black themes. On a tablet or the Mac the signal details stay open beside the radio.
 
@@ -54,7 +54,6 @@ The same radio on the Mac: HD Radio and analog FM and AM from an RTL-SDR dongle,
 - **Signal details**: sync, MER per sideband, BER, bit rate, quieting, carrier level and offset, pilot and stereo, the RDS code, the analog/HD alignment, gain and overload.
 - A **5-bar signal meter** for analog FM, based on quieting rather than carrier level.
 - **Tuner gain**, automatic or manual. Auto picks the gain by the quality of the HD signal and remembers it for each station.
-- A **gain sweep** that records a station at several gains, to find the best one for your antenna.
 - A **speed test** and a **battery line**, to see what the decoders cost on your phone.
 - A **built-in station list** from FCC data (the US, plus the Canadian and Mexican stations on file). Nothing is looked up online.
 - A notice when the HD on a frequency belongs to **another station** than the analog you hear.
@@ -198,7 +197,7 @@ HiDef Radio stands on the shoulders of these projects:
 
 - **Code from FAAD2 is copyright (c) Nero AG, www.nero.com.**
 - **Changes to bundled code** (every fix, and the exact version of each library, is in [`core/external/PINS.md`](core/external/PINS.md)):
-  - nrsc5: our fork [derek20la/nrsc5](https://github.com/derek20la/nrsc5/tree/hidef) = v3.2.0 + four fixes: a faster HD search, the standard left / right and polarity in HD audio, MER named by its true sideband, and AM HD that keeps its sync through a short fade.
+  - nrsc5: our fork [derek20la/nrsc5](https://github.com/derek20la/nrsc5/tree/hidef) = v3.2.0 + our changes: a faster HD search, the standard left / right and polarity in HD audio, MER named by its true sideband, AM HD that keeps its sync through a short fade, and for 1.5.1 soft-decision AM HD decoding with the enhanced layer (P3).
   - librtlsdr: our fork [derek20la/rtl-sdr-blog](https://github.com/derek20la/rtl-sdr-blog/tree/hidef) adds `rtlsdr_open_fd()`, so Android's USB permission can open the dongle, and a macOS fix for stopping the stream safely.
   - FAAD2: nrsc5's HDC patch. FFTW: one line, so NEON is always used on 64-bit ARM.
 - **Station list** (`app/src/main/assets/stations/`): made from the FCC's FM Query and AM Query (US government data, public domain) by `tools/fcc/make_stations.py`. To refresh it, follow the steps at the top of that script.
