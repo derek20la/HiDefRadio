@@ -235,12 +235,20 @@ static std::atomic<bool> g_direct{false};
 // tells us (g_direct), and on FM the tuner is always in use.
 static std::atomic<bool> g_gainNoEffect{false};
 
-// 1.5.2 (build 89): THE GAIN LOG's queue (engine.h: hidef_take_gain_changes). Every real gain
-// change goes through noteGain(): it sets g_gainTenths / g_gainAuto as before and queues the change
-// with why, if the gain or the mode changed. Read-only for everything else: no decision looks here.
+// 1.5.2 (build 89): THE GAIN LOG's queue (engine.h: hidef_take_gain_changes). 1.5.2 S1 (C4): EVERY
+// write to the tuner's gain goes through applyTunerGainLogged(), which queues it with why - each of
+// the search's bursts too, and its pick even when the gain stays the same. noteGain() sets the gain
+// shown (g_gainTenths / g_gainAuto) as before; it queues only what no tuner write logged: a change
+// of mode, and "no tuner gain" (-1). Read-only for everything else: no decision looks here.
 static std::mutex g_gainLogMutex;
 static std::deque<hidef_gain_change> g_gainLog;            // oldest first, at most GAIN_LOG_MAX
-constexpr size_t GAIN_LOG_MAX = 64;
+constexpr size_t GAIN_LOG_MAX = 128;
+// The last tune's own lines (its search's bursts and pick), kept apart for the next recording's
+// header: they happen before the recording starts (C4). Cleared when a tune starts.
+static std::vector<hidef_gain_change> g_gainLogTune;
+static bool g_gainLogInTune = false;                      // (under g_gainLogMutex) a tune is running
+static std::atomic<int> g_tunerTenths{-1};                // the last gain written to the tuner
+static std::atomic<int> g_tunerReason{HIDEF_GAIN_TUNE};   // and why (the header's "Start gain")
 static_assert(HIDEF_GAIN_CLIP == gainkeeper::CAUSE_CLIP && HIDEF_GAIN_NEAR_TOP == gainkeeper::CAUSE_NEAR_TOP &&
               HIDEF_GAIN_QUIET_UP == gainkeeper::CAUSE_QUIET_UP && HIDEF_GAIN_SYNC_WALK == gainkeeper::CAUSE_SYNC_WALK &&
               HIDEF_GAIN_BACK == gainkeeper::CAUSE_BACK && HIDEF_GAIN_TRY == gainkeeper::CAUSE_TRY,
@@ -250,13 +258,43 @@ int64_t hidef_clock_ms(void) {
     return std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now().time_since_epoch()).count();
 }
 
+static void queueGainChange(int from, int to, int cause, bool fromAuto, bool autoGain, const char *metrics) {
+    hidef_gain_change c{hidef_clock_ms(), from, to, cause, fromAuto, autoGain, {0}};
+    if (metrics != nullptr) snprintf(c.metrics, sizeof(c.metrics), "%s", metrics);
+    std::lock_guard<std::mutex> lock(g_gainLogMutex);
+    if (g_gainLog.size() >= GAIN_LOG_MAX) g_gainLog.pop_front();
+    g_gainLog.push_back(c);
+    if (g_gainLogInTune && g_gainLogTune.size() < GAIN_LOG_MAX) g_gainLogTune.push_back(c);
+}
+
+// A tune's lines start (clears the last tune's) / end (later lines are not the tune's own).
+static void gainLogTune(bool starting) {
+    std::lock_guard<std::mutex> lock(g_gainLogMutex);
+    if (starting) g_gainLogTune.clear();
+    g_gainLogInTune = starting;
+}
+
 static void noteGain(int toTenths, bool autoGain, int cause) {
     const int from = g_gainTenths.exchange(toTenths);
     const bool wasAuto = g_gainAuto.exchange(autoGain);
     if (from == toTenths && wasAuto == autoGain) return;
-    std::lock_guard<std::mutex> lock(g_gainLogMutex);
-    if (g_gainLog.size() >= GAIN_LOG_MAX) g_gainLog.pop_front();
-    g_gainLog.push_back(hidef_gain_change{hidef_clock_ms(), from, toTenths, cause, wasAuto, autoGain});
+    if (wasAuto != autoGain)        // the gain itself was logged by its tuner write: "28.0 -> 28.0 dB  mode Manual"
+        queueGainChange(toTenths < 0 ? from : toTenths, toTenths, HIDEF_GAIN_MODE, wasAuto, autoGain, nullptr);
+    else if (toTenths < 0) queueGainChange(from, toTenths, cause, wasAuto, autoGain, nullptr);
+    // else: the tuner write that made it was logged by applyTunerGainLogged()
+}
+
+// 1.5.2 S1 (C4): THE ONE PLACE the tuner's gain is written. Sets it (the source picks the nearest
+// step), reads back the step really set and queues the line, always - even when the gain stays the
+// same. Returns setGain()'s answer (0 = done). [metrics]: the figures behind it, or nullptr.
+static int applyTunerGainLogged(int tenths, int reason, const char *metrics = nullptr) {
+    const int rc = g_src->setGain(tenths);
+    const int actual = rc == 0 ? g_src->gain() : tenths;
+    const int from = g_tunerTenths.exchange(actual);
+    g_tunerReason = reason;
+    const bool autoGain = g_gainAuto.load();
+    queueGainChange(from, actual, reason, autoGain, autoGain, metrics);
+    return rc;
 }
 
 int hidef_take_gain_changes(hidef_gain_change *out, int max) {
@@ -366,9 +404,29 @@ static std::string gainLogGain(int tenths) {
 }
 
 // 1.5.2: a header written before the station's name arrived (an HD name comes a few seconds
-// after the tune) gets it later as one line of the table, "0:00:07   Station: XEKA" - see
+// after the tune) gets it later as one line of the table, "   7.0s  Station: <name>" - see
 // hidef_gain_log_take. Set by the header, cleared once that line is written.
 static std::atomic<bool> g_gainLogNeedsStation{false};
+
+// 1.5.2 S1 (GAIN-DESIGN section 3): the words for each reason (engine.h's HIDEF_GAIN_...).
+static const char *gainLogWhy(const hidef_gain_change &c) {
+    static const char *const WHY[] = {"watchdog", "clipping", "near the top", "too quiet (up)",
+        "no-sync walk down", "walk back", "MER/BER try", "set by hand", "new tune",
+        "tune search", "tune search pick", "remembered check", "remembered verified", "remembered rejected",
+        "AM knee check", "stage 2 trim", "overload down", "mode", "gain sweep"};
+    if (c.cause == HIDEF_GAIN_MODE) return c.autoGain ? "mode Auto" : "mode Manual";
+    return c.cause >= 0 && c.cause <= HIDEF_GAIN_SWEEP ? WHY[c.cause] : "watchdog";
+}
+
+// One line: "<t>s  <old> -> <new> dB  <reason>  [metrics]"; before the recording's start = 0.0s.
+static std::string gainLogLine(const hidef_gain_change &c, int64_t startMs) {
+    const double sec = std::max<int64_t>(0, c.atMs - startMs) / 1000.0;
+    const std::string gains = gainLogGain(c.fromTenths) + " -> " + gainLogGain(c.toTenths) + " dB";
+    char b[200];
+    snprintf(b, sizeof(b), "%7.1fs  %-18s  %s%s%s\n", sec, gains.c_str(), gainLogWhy(c),
+             c.metrics[0] != 0 ? "  " : "", c.metrics);
+    return b;
+}
 
 char *hidef_gain_log_header(int freqHz, const char *station, int program, const char *what) {
     g_gainLogNeedsStation = station == nullptr || station[0] == 0;
@@ -380,19 +438,30 @@ char *hidef_gain_log_header(int freqHz, const char *station, int program, const 
     if (program > 0) { snprintf(b, sizeof(b), ", HD%d", program + 1); s += b; }
     s += "\n";
     if (station != nullptr && station[0] != 0) { s += "Station: "; s += station; s += "\n"; }
-    s += "App: HiDef Radio "; s += hidef_version(); s += "\n";
+    s += "App: HiDef Radio "; s += hidef_version(); s += "\n";       // "1.5.2 (build 95)"
     if (what != nullptr && what[0] != 0) { s += "Recording: "; s += what; s += "\n"; }
     bool autoGain = true;
     const int gain = hidef_get_gain_now(&autoGain);
     s += "Gain mode: "; s += autoGain ? "Auto" : "Manual"; s += "\n";
-    s += "Starting gain: "; s += gain < 0 ? "none (tuner AGC or direct sampling)" : gainLogGain(gain) + " dB"; s += "\n\n";
-    s += "Time      Gain (dB)        Why\n";
+    s += "Start gain: ";
+    if (gain < 0) s += "none (tuner AGC or direct sampling)";
+    else {
+        hidef_gain_change last{};
+        last.cause = g_tunerReason.load();
+        s += gainLogGain(gain) + " dB (" + gainLogWhy(last) + ")";
+    }
+    s += "\n\n";
+    s += "    Time  Gain                Why\n";
+    std::vector<hidef_gain_change> tune;                 // C4: the last tune's lines, at 0.0s
+    {
+        std::lock_guard<std::mutex> lock(g_gainLogMutex);
+        tune = g_gainLogTune;
+    }
+    for (const hidef_gain_change &c : tune) s += gainLogLine(c, INT64_MAX);
     return dupText(s);
 }
 
 char *hidef_gain_log_take(int64_t startMs) {
-    static const char *const WHY[] = {"watchdog", "clipping", "near the top", "too quiet (up)",
-        "no-sync walk down", "walk back", "MER/BER try", "set by hand", "new tune/search"};
     hidef_gain_change c[GAIN_LOG_MAX];
     const int n = hidef_take_gain_changes(c, (int)GAIN_LOG_MAX);
     std::string name;
@@ -402,20 +471,12 @@ char *hidef_gain_log_take(int64_t startMs) {
     }
     if (n == 0 && name.empty()) return nullptr;
     std::string s;
-    char b[160];
-    for (int k = 0; k < n; k++) {
-        const long long sec = std::max<long long>(0, (c[k].atMs - startMs) / 1000);
-        const std::string gains = gainLogGain(c[k].fromTenths) + " -> " + gainLogGain(c[k].toTenths);
-        const char *why = c[k].cause >= 0 && c[k].cause <= HIDEF_GAIN_TUNE ? WHY[c[k].cause] : "watchdog";
-        snprintf(b, sizeof(b), "%lld:%02lld:%02lld   %-15s  %s%s\n", sec / 3600, sec / 60 % 60, sec % 60,
-                 gains.c_str(), why,
-                 c[k].fromAuto == c[k].autoGain ? "" : c[k].autoGain ? " (now Auto)" : " (now Manual)");
-        s += b;
-    }
+    for (int k = 0; k < n; k++) s += gainLogLine(c[k], startMs);
     if (!name.empty()) {            // after this batch's changes: they happened before it arrived
         g_gainLogNeedsStation = false;
-        const long long sec = std::max<long long>(0, (hidef_clock_ms() - startMs) / 1000);
-        snprintf(b, sizeof(b), "%lld:%02lld:%02lld   Station: %s\n", sec / 3600, sec / 60 % 60, sec % 60, name.c_str());
+        const double sec = std::max<int64_t>(0, hidef_clock_ms() - startMs) / 1000.0;
+        char b[160];
+        snprintf(b, sizeof(b), "%7.1fs  Station: %s\n", sec, name.c_str());
         s += b;
     }
     return dupText(s);
@@ -1529,9 +1590,9 @@ static const float HINT_QUALITY_DROP_DB = 2.0f;       // a remembered gain whose
                                                       //   the wrong side of its cliff: -5 dB, but jumping about +-1.5)
 
 // Sets [gain] and reads one burst - the same burst nrsc5's search (and our measurePeak(), until
-// build 42) reads, first quarter skipped the same way - and works out the peak and the HD figure from it. False if the dongle didn't answer.
+// build 42) reads (1.5.2 S1: whole - readBurst() settles 0.20 s first) - and works out the peak and the HD figure from it. False if the dongle didn't answer.
 static bool measureFm(std::vector<uint8_t> &buf, int gain, gainscore::Quality *q) {
-    if (g_src->setGain(gain) != 0) {
+    if (applyTunerGainLogged(gain, HIDEF_GAIN_SEARCH) != 0) {
         LOGE("auto-gain: set_tuner_gain(%d) failed", gain);
         return false;
     }
@@ -1540,8 +1601,8 @@ static bool measureFm(std::vector<uint8_t> &buf, int gain, gainscore::Quality *q
         LOGE("auto-gain: read_sync failed");
         return false;
     }
-    const int skip = (n / 4) & ~1;                        // bytes; whole IQ pairs
-    *q = gainscore::measure(buf.data() + skip, (n - skip) / 2, (double)SAMPLE_RATE);
+    // 1.5.2 S1: no "first quarter skipped" any more - readBurst() drops 0.20 s after the gain call (C7)
+    *q = gainscore::measure(buf.data(), n / 2, (double)SAMPLE_RATE);
     LOGI("auto-gain: try %.1f dB -> peak %.1f dBFS, HD sidebands %.1f%s / %.1f%s dB over the floor",
          gain / 10.0f, q->peakDbfs, q->lower.overFloorDb, q->lower.hd ? "" : " (not HD)",
          q->upper.overFloorDb, q->upper.hd ? "" : " (not HD)");
@@ -1606,7 +1667,7 @@ static int doAutoGainFm(float *chosenPeakDbfs, int hintTenths, int hintQuality, 
     float rivalFig = 0.0f;                                //   ... and its HD figure (its own better sideband)
     // Build 41: the remembered gain wins - chosen as if it had passed the test below.
     auto takeRival = [&](const char *why) {
-        g_src->setGain(gains[(size_t)rival]);
+        applyTunerGainLogged(gains[(size_t)rival], HIDEF_GAIN_PICK);
         *chosenPeakDbfs = seen[(size_t)rival].peakDbfs;
         *usedHint = true;
         *swept = true;
@@ -1650,7 +1711,7 @@ static int doAutoGainFm(float *chosenPeakDbfs, int hintTenths, int hintQuality, 
         if (!betterUp && hintQuality >= 0 && s != 0 && peak < HINT_MAX_FM_DBFS && peak > SWEEP_MIN_PEAK_DBFS &&   // build 41: was HINT_MAX_DBFS
             fig >= hintQuality / 10.0f - HINT_QUALITY_DROP_DB) {
             // Build 39a: a tested gain that still looks as it did - no search (the gain is set).
-            if (lookedUp) g_src->setGain(hintTenths);     // (build 41: the look higher up moved it)
+            if (lookedUp) applyTunerGainLogged(hintTenths, HIDEF_GAIN_REM_OK);     // (build 41: the look higher up moved it)
             *chosenPeakDbfs = peak;
             *usedHint = true;
             *swept = true;
@@ -1709,7 +1770,7 @@ static int doAutoGainFm(float *chosenPeakDbfs, int hintTenths, int hintQuality, 
         }
         if (start < 0 && rival >= 0) return takeRival("the search found no HD below it");   // build 41
         if (start < 0) {
-            g_src->setGain(byPeak);                       // no HD: the peak rule's gain, as before build 39
+            applyTunerGainLogged(byPeak, HIDEF_GAIN_PICK);   // no HD: the peak rule's gain, as before build 39
             *chosenPeakDbfs = seen[(size_t)a].peakDbfs;
             LOGI("auto-gain: no HD sidebands - staying with %.1f dB (peak %.1f dBFS)", byPeak / 10.0f, *chosenPeakDbfs);
             return byPeak;
@@ -1772,7 +1833,7 @@ static int doAutoGainFm(float *chosenPeakDbfs, int hintTenths, int hintQuality, 
         return takeRival("clearly better HD than the search's");
     }
 
-    g_src->setGain(gains[(size_t)chosen]);
+    applyTunerGainLogged(gains[(size_t)chosen], HIDEF_GAIN_PICK);
     *chosenPeakDbfs = seen[(size_t)chosen].peakDbfs;
     *usedHint = gains[(size_t)chosen] == hintTenths;
     *swept = true;
@@ -1831,7 +1892,7 @@ static int doAutoGainFm(float *chosenPeakDbfs, int hintTenths, int hintQuality, 
 //
 // The watchdog (GainKeeper.kt) has AM rules to match (build 42): it never climbs above the gain
 // chosen here on the peak alone, and it steps down only for a real clip.
-static const int   AM_BURST_BYTES = 160 * 1024;       // one burst: 55 ms; the first quarter skipped, the rest = 3 pieces of 14 ms
+static const int   AM_BURST_BYTES = 160 * 1024;       // one burst: 55 ms (1.5.2 S1: all of it - readBurst() settles first)
 static const int   AM_SWEEP_LOW_TENTHS = 254;         // the sweep starts at the step nearest this (25.4 dB: KBRT 740 was 3 dB worse
                                                       //   there than at 33.8; no recording was better lower down)
 static const int   AM_SWEEP_STRIDE_TENTHS = 40;       // ... and goes up at least this far at a time (4 dB: one burst's figure
@@ -1849,11 +1910,11 @@ static const int   AM_HD_MIN_GAINS = 2;               // HD = at least this many
 static const int   AM_EFFECT_READS = 6;               // build 42b, rtl_tcp: bursts per gain when "no effect" is checked again
                                                       //   (~0.175 s each - the 0.12 s wait + 55 ms: ~1 s per gain)
 
-// Sets [gain], reads one AM burst and works out the peak and the HD figure from it (first quarter
-// skipped, as on FM). [lateReads] (build 42b, rtl_tcp): that many bursts are read and thrown away
+// Sets [gain], reads one AM burst and works out the peak and the HD figure from it (whole: readBurst()
+// settles 0.20 s first, 1.5.2 S1). [lateReads] (build 42b, rtl_tcp): that many bursts are read and thrown away
 // first - the samples come late (see doAutoGainAm). False if the dongle didn't answer.
 static bool measureAmBurst(std::vector<uint8_t> &buf, int gain, gainscore::AmQuality *q, int lateReads) {
-    if (g_src->setGain(gain) != 0) {
+    if (applyTunerGainLogged(gain, HIDEF_GAIN_SEARCH) != 0) {
         LOGE("auto-gain: set_tuner_gain(%d) failed", gain);
         return false;
     }
@@ -1867,8 +1928,8 @@ static bool measureAmBurst(std::vector<uint8_t> &buf, int gain, gainscore::AmQua
         LOGE("auto-gain: read_sync failed");
         return false;
     }
-    const int skip = (n / 4) & ~1;                        // bytes; whole IQ pairs
-    *q = gainscore::measureAm(buf.data() + skip, (n - skip) / 2, (double)SAMPLE_RATE);
+    // 1.5.2 S1: no "first quarter skipped" any more - readBurst() drops 0.20 s after the gain call (C7)
+    *q = gainscore::measureAm(buf.data(), n / 2, (double)SAMPLE_RATE);
     LOGI("auto-gain (AM): try %.1f dB -> peak %.1f dBFS%s, HD %.1f dB over the floor%s (pieces %.1f / %.1f / %.1f; lower %.1f, upper %.1f)",
          gain / 10.0f, q->peakDbfs, q->peakDbfs >= AM_CLIP_DBFS ? " - clips" : "", q->overFloorDb, q->hd ? "" : " (not HD)",
          q->partDb[0], q->partDb[1], q->partDb[2], q->lowerDb, q->upperDb);
@@ -1965,7 +2026,7 @@ static int doAutoGainAm(float *chosenPeakDbfs, int hintTenths, bool checkEffect,
         bool lateDown = false;                            // the lowest step's change came only in the second pass
         const int order[2] = {0, sweep[0]};
         for (int pass = 0; pass < 2 && moved < 0; pass++) {
-            if (g_src->setGain(gains[(size_t)order[pass]]) != 0) return -1;
+            if (applyTunerGainLogged(gains[(size_t)order[pass]], HIDEF_GAIN_SEARCH) != 0) return -1;
             for (int r = 0, limit = AM_EFFECT_READS; r < limit; r++) {
                 float p = 0.0f;
                 if (!peakOfBurst(&p)) return -1;
@@ -2067,7 +2128,7 @@ static int doAutoGainAm(float *chosenPeakDbfs, int hintTenths, bool checkEffect,
         LOGI("auto-gain (AM): every gain tried clips - %.1f dB, the lowest (peak %.1f dBFS; %d bursts)",
              gains[(size_t)choice] / 10.0f, seen[(size_t)choice].peakDbfs, tries);
     }
-    g_src->setGain(gains[(size_t)choice]);
+    applyTunerGainLogged(gains[(size_t)choice], HIDEF_GAIN_PICK);
     *chosenPeakDbfs = seen[(size_t)choice].peakDbfs;
     return gains[(size_t)choice];
 }
@@ -2600,8 +2661,8 @@ static void sweepPrescan() {
             p.gainTenths = g;
             const Clock::time_point t0 = Clock::now();
             int n = 0;
-            if (g_src->setGain(g) == 0 && g_src->readBurst(buf.data(), (int)buf.size(), &n) && n >= (int)buf.size() / 2) {
-                const int skip = (n / 4) & ~1;
+            if (applyTunerGainLogged(g, HIDEF_GAIN_SWEEP) == 0 && g_src->readBurst(buf.data(), (int)buf.size(), &n) && n >= (int)buf.size() / 2) {
+                const int skip = 0;               // 1.5.2 S1: readBurst() settles 0.20 s after the gain call (C7)
                 unsigned long long clip = 0, sq = 0;
                 uint8_t lo = 255, hi = 0;
                 for (int i = skip; i < n; i++) {
@@ -2623,7 +2684,7 @@ static void sweepPrescan() {
             scan.push_back(p);
         }
         // Auto's choice back (or the tuner's AGC, if Auto fell back to it), then fresh samples only.
-        if (g_gainTenths.load() >= 0) g_src->setGain(g_gainTenths.load());
+        if (g_gainTenths.load() >= 0) applyTunerGainLogged(g_gainTenths.load(), HIDEF_GAIN_SWEEP);
         else g_src->setGainMode(false);
         g_src->flush();
         // (A read_sync length must be whole USB blocks - a multiple of 16 KB here, as the bursts' -
@@ -2667,7 +2728,7 @@ static void sweepSetGainLogged(int tenths, int call, double tFile) {
     c.samplesBefore = g_sweepIqOn ? g_iqRec.taken() / 2 : 0;
     c.wallMsBefore = wallMs();
     c.steadyUsBefore = steadyUs();
-    g_src->setGain(tenths);
+    applyTunerGainLogged(tenths, HIDEF_GAIN_SWEEP);
     c.steadyUsAfter = steadyUs();
     c.wallMsAfter = wallMs();
     c.samplesAfter = g_sweepIqOn ? g_iqRec.taken() / 2 : 0;
@@ -2747,6 +2808,7 @@ char *hidef_start_stream(int freqHz, int gainTenthsDb, int hintTenthsDb, int hin
 
     std::string gainText;
     char gbuf[96];
+    gainLogTune(true);                                    // 1.5.2 S1 (C4): this tune's own log lines start
     g_gainNoEffect = false;                               // build 32: found out afresh on every tune
     g_gainSwept = false;                                  // build 39: likewise
     g_gainQuality = -1; g_gainSweptTenths = -1;           // build 39a
@@ -2757,7 +2819,7 @@ char *hidef_start_stream(int freqHz, int gainTenthsDb, int hintTenthsDb, int hin
         g_gainSearchMs = -1;
     } else if (gainTenthsDb >= 0) {
         g_src->setGainMode(true);                         // manual gain
-        g_src->setGain(gainTenthsDb);                     // picks the nearest supported step
+        applyTunerGainLogged(gainTenthsDb, HIDEF_GAIN_TUNE);   // picks the nearest supported step
         int actual = g_src->gain();
         snprintf(gbuf, sizeof(gbuf), "gain %.1f dB (manual)", actual / 10.0f);
         gainText = gbuf;
@@ -2801,6 +2863,7 @@ char *hidef_start_stream(int freqHz, int gainTenthsDb, int hintTenthsDb, int hin
         g_src->flush();                                   // discard auto-gain leftovers
         LOGI("auto-gain took %d ms (%lld ms since tuning)", g_gainSearchMs.load(), msSinceTune());
     }
+    gainLogTune(false);                                   // 1.5.2 S1: ... and end
     g_peakMax = -99.0f;                                   // M10c: the watchdog starts fresh
 
     forgetHdStatus();                        // the previous station's HD status and pictures
@@ -3455,7 +3518,7 @@ int hidef_set_gain(int gainTenthsDb) {
     if (g_src == nullptr || gainTenthsDb < 0) return -1;
     if (g_direct) return -1;                            // 14c: direct sampling - the tuner is off
     g_src->setGainMode(true);                           // manual gain
-    g_src->setGain(gainTenthsDb);
+    applyTunerGainLogged(gainTenthsDb, HIDEF_GAIN_HAND);
     int actual = g_src->gain();
     noteGain(actual, false, HIDEF_GAIN_HAND);           // shown in the signal details
     g_gainSwept = false;                                // build 39: a gain set by hand
@@ -3500,7 +3563,7 @@ static int setAutoGain(int gainTenthsDb, int cause) {
     if (g_src == nullptr || !g_streaming || gainTenthsDb < 0) return -1;
     if (g_direct) return -1;                            // 14c: direct sampling - the tuner is off
     int before = g_gainTenths.load();
-    g_src->setGain(gainTenthsDb);                       // still in manual mode since doAutoGain
+    applyTunerGainLogged(gainTenthsDb, cause);          // still in manual mode since doAutoGain
     int actual = g_src->gain();
     noteGain(actual, true, cause);
     g_peakMax = -99.0f;                                 // measure the new gain from scratch

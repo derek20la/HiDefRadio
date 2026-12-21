@@ -34,9 +34,13 @@
 #include "iqsource.hpp"
 #include "rtl-sdr.h"          // librtlsdr (with our rtlsdr_open_fd patch)
 #include "log.hpp"            // 0b-3: Logcat on Android, stderr elsewhere
+#include <algorithm>
+#include <atomic>
+#include <cmath>
 #include <cstring>
 #include <memory>
 #include <string>
+#include <vector>
 
 #define IQ_USB_TAG "HiDefRadio-native"          // the same Logcat tag as engine.cpp
 #define IQ_USB_LOGI(...) HIDEF_LOGI(IQ_USB_TAG, __VA_ARGS__)    // log.hpp (0b-3)
@@ -131,10 +135,15 @@ public:
     const char *kind() const override { return "USB"; }
     std::string describe() const override { return describe_; }
 
-    int setSampleRate(uint32_t rate) override { return rtlsdr_set_sample_rate(dev_, rate); }
+    int setSampleRate(uint32_t rate) override {
+        int r = rtlsdr_set_sample_rate(dev_, rate);
+        if (r == 0) rate_ = rate;
+        return r;
+    }
     uint32_t sampleRate() override { return rtlsdr_get_sample_rate(dev_); }
     int setFrequency(uint32_t hz) override { return rtlsdr_set_center_freq(dev_, hz); }
     uint32_t frequency() override { return rtlsdr_get_center_freq(dev_); }
+    // C20c: flush() resets the USB FIFO, NOT needSettle_ (tuner switch dip occurs in real time).
     void flush() override { rtlsdr_reset_buffer(dev_); }
     // > 0 = direct sampling on input I (1) or Q (2); 0 = the tuner is in use; -1 = error.
     bool directSampling() override { return rtlsdr_get_direct_sampling(dev_) > 0; }
@@ -151,17 +160,61 @@ public:
         return gains;
     }
     int setGainMode(bool manual) override { return rtlsdr_set_tuner_gain_mode(dev_, manual ? 1 : 0); }
-    int setGain(int tenths) override { return rtlsdr_set_tuner_gain(dev_, tenths); }
+    int setGain(int tenths) override {
+        int r = rtlsdr_set_tuner_gain(dev_, tenths);
+        needSettle_ = true;                        // next readBurst() drops BURST_SETTLE_S samples (C7/C20c)
+        return r;
+    }
     int gain() override { return rtlsdr_get_tuner_gain(dev_); }
 
     bool readBurst(uint8_t *buf, int len, int *got) override {
         *got = 0;
-        return rtlsdr_read_sync(dev_, buf, len, got) == 0 && *got > 0;
+        if (!buf || len <= 0) return false;
+
+        // C7 / C20c: after setGain(), read and discard BURST_SETTLE_S of samples in <= 64 KB
+        // chunks (rounded up to 512-byte USB bulk packet alignment).
+        if (needSettle_.exchange(false)) {
+            const uint32_t rate = rate_.load();
+            size_t rem = (size_t)std::llround(BURST_SETTLE_S * (double)(rate > 0 ? rate : 1488375u)) * 2;
+            rem = (rem + 511u) & ~(size_t)511u;
+            std::vector<uint8_t> discard(65536);
+            while (rem > 0) {
+                const int chunk = (int)std::min(rem, discard.size());
+                int n = 0;
+                if (rtlsdr_read_sync(dev_, discard.data(), chunk, &n) != 0 || n <= 0)
+                    return false;
+                rem -= std::min(rem, (size_t)n);
+            }
+        }
+
+        // Read the requested burst, keeping every rtlsdr_read_sync() transfer 512-byte aligned.
+        size_t done = 0;
+        const size_t aligned = (size_t)len & ~(size_t)511u;
+        while (done < aligned) {
+            const int chunk = (int)std::min(aligned - done, (size_t)262144);
+            int n = 0;
+            if (rtlsdr_read_sync(dev_, buf + done, chunk, &n) != 0 || n <= 0) break;
+            done += std::min(aligned - done, (size_t)n);
+        }
+        const size_t tail = (size_t)len - aligned;
+        if (done == aligned && tail > 0) {
+            uint8_t pad[512];
+            int n = 0;
+            if (rtlsdr_read_sync(dev_, pad, (int)sizeof(pad), &n) == 0 && n > 0) {
+                const size_t copyN = std::min(tail, (size_t)n);
+                std::memcpy(buf + done, pad, copyN);
+                done += copyN;
+            }
+        }
+        *got = (int)done;
+        return done > 0;
     }
     // rtlsdr_read_async() only returns when cancelled - by cancel(), or because the dongle
     // was unplugged (then libusb reports the transfer errors and the driver gives up).
     int stream(SampleFn fn, void *ctx) override {
-        return rtlsdr_read_async(dev_, fn, ctx, 0, 0);    // 0, 0 = the driver's default buffers
+        const int r = rtlsdr_read_async(dev_, fn, ctx, 0, 0);    // 0, 0 = the driver's default buffers
+        needSettle_ = false;
+        return r;
     }
     void cancel() override {
         IQ_USB_LOGI("rtlsdr_cancel_async()");
@@ -200,6 +253,8 @@ private:
 
     rtlsdr_dev_t *dev_;
     std::string describe_;
+    std::atomic<uint32_t> rate_{0};
+    std::atomic<bool> needSettle_{false};
 };
 
 }  // namespace iq

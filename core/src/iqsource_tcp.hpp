@@ -46,7 +46,7 @@
 // our buffer, in the phone's and the server's network buffers, and in the dongle's USB buffer
 // on the server. flush() empties our buffer and throws away the next TUNE_DROP_S as well
 // (0.4 s - measured as BYTES, not time, so a test run is the same every time). After a gain
-// change readBurst() does the same with BURST_SETTLE_S (0.12 s), so the auto-gain measures
+// change readBurst() does the same with BURST_SETTLE_S (0.20 s), so the auto-gain measures
 // the new gain, not the old one.
 //
 // WHEN THE NETWORK IS TOO SLOW: the radio needs 2.98 MB/s (about 24 Mbit/s), steadily. If the
@@ -61,6 +61,7 @@
 
 #include "iqsource.hpp"
 #include "log.hpp"          // 0b-3: Logcat on Android, stderr elsewhere
+#include <algorithm>
 #include <arpa/inet.h>
 #include <atomic>
 #include <cerrno>
@@ -106,7 +107,6 @@ class TcpSource final : public Source {
 public:
     static constexpr size_t BLOCK = 262144;            // bytes per onSamples() call (= librtlsdr's default buffer)
     static constexpr double TUNE_DROP_S = 0.4;         // thrown away after a retune (see the top)
-    static constexpr double BURST_SETTLE_S = 0.12;     // thrown away before an auto-gain measurement
     static constexpr double IDLE_KEEP_S = 1.0;         // kept while nobody streams
     static constexpr double STREAM_KEEP_S = 3.0;       // at most this far behind while streaming
     static constexpr int CONNECT_TIMEOUT_MS = 4000;
@@ -213,15 +213,20 @@ public:
     int setGainMode(bool manual) override { return command(0x03, manual ? 1u : 0u); }
     int setGain(int tenths) override {
         gain_ = nearestStep(tenths);
+        needSettle_ = true;                               // next readBurst() drops BURST_SETTLE_S samples
         return command(0x04, (uint32_t)tenths);           // the server's driver picks the nearest step too
     }
     int gain() override { return gain_; }
 
     bool readBurst(uint8_t *out, int len, int *got) override {
         *got = 0;
+        if (len <= 0) return false;
         std::unique_lock<std::mutex> lock(mutex_);
-        buf_.clear(); head_ = 0;
-        drop_ = bytesFor(BURST_SETTLE_S);                 // samples from before the last command
+        if (needSettle_.exchange(false)) {
+            buf_.clear(); head_ = 0;
+            const size_t settle = bytesFor(BURST_SETTLE_S);   // samples from before the last setGain()
+            if (drop_ < settle) drop_ = settle;
+        }
         const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(2);
         while (available() < (size_t)len && !lost_ && !stop_)
             if (cv_.wait_until(lock, until) == std::cv_status::timeout) break;
@@ -262,6 +267,7 @@ public:
         std::lock_guard<std::mutex> lock(mutex_);
         streaming_ = false;
         cancel_ = false;                                   // (set before this stream began: still honoured above)
+        needSettle_ = false;
         if (result < 0) IQ_TCP_LOGE("rtl_tcp: connection to %s lost", where_.c_str());
 #ifdef HIDEF_HARNESS
         if (result < 0) rtl_stub_eof = 1;
@@ -413,7 +419,7 @@ private:
     std::vector<uint8_t> buf_;                 // samples received; buf_[head_ ..] not yet handed out
     size_t head_ = 0, drop_ = 0, dropped_ = 0;
     bool streaming_ = false, cancel_ = false;  // under mutex_
-    std::atomic<bool> stop_{false}, lost_{false};
+    std::atomic<bool> stop_{false}, lost_{false}, needSettle_{false};
     std::atomic<uint32_t> rate_{0}, freq_{0};
     std::atomic<int> gain_{0};
 };

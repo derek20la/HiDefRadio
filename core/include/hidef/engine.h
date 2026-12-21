@@ -209,10 +209,11 @@ bool hidef_watch_gain(int64_t nowMs, hidef_gain_watch *out);
 
 // ---- the gain log (1.5.2, build 89: Settings > Recording > "Save a gain log with recordings") ----
 //
-// Every real gain change, whoever made it - a tune (its search's result), a gain set by hand, the
-// watchdog - is queued here, with why. The search's own tries (inside hidef_start_stream) are not:
-// only the gain it ends on. A change is queued when the gain changes or the mode (auto / manual)
-// does. Read-only: nothing here changes a gain. The queue keeps the last 64; older ones drop out.
+// Every write to the tuner's gain, whoever made it - a tune and each of its search's bursts, a gain
+// set by hand, the watchdog - is queued here, with why (1.5.2 S1, C4: one choke point in the engine,
+// applyTunerGainLogged; a search's pick is queued even when the gain stays the same). A change of
+// mode (auto / manual) alone is queued too. Read-only: nothing here changes a gain. The queue keeps
+// the last 128; older ones drop out.
 
 // Why (hidef_gain_change.cause), each with its words in the log.
 enum {
@@ -224,7 +225,18 @@ enum {
     HIDEF_GAIN_BACK = 5,        // a try or walk didn't help -> back     "walk back"
     HIDEF_GAIN_TRY = 6,         // a MER (FM) or BER (AM) try            "MER/BER try"
     HIDEF_GAIN_HAND = 7,        // set by hand (hidef_set_gain)          "set by hand"
-    HIDEF_GAIN_TUNE = 8         // a new tune, and its search            "new tune/search"
+    HIDEF_GAIN_TUNE = 8,        // a new tune with a gain given          "new tune"
+    // 1.5.2 S1 (GAIN-DESIGN section 3); the new search's reasons arrive with S2 and later
+    HIDEF_GAIN_SEARCH = 9,      // one burst of the tune's search        "tune search"
+    HIDEF_GAIN_PICK = 10,       // the gain the search ends on           "tune search pick"
+    HIDEF_GAIN_REM_CHECK = 11,  // the remembered gain, checked          "remembered check"
+    HIDEF_GAIN_REM_OK = 12,     // ... and kept                          "remembered verified"
+    HIDEF_GAIN_REM_REJECT = 13, // ... and not kept                      "remembered rejected"
+    HIDEF_GAIN_KNEE = 14,       // AM: one gain lower, after the lock    "AM knee check"
+    HIDEF_GAIN_TRIM = 15,       // the one decoded check after the lock  "stage 2 trim"
+    HIDEF_GAIN_OVERLOAD = 16,   // overloaded -> down                    "overload down"
+    HIDEF_GAIN_MODE = 17,       // only the mode changed                 "mode Auto" / "mode Manual"
+    HIDEF_GAIN_SWEEP = 18       // the gain sweep (test builds)          "gain sweep"
 };
 
 typedef struct hidef_gain_change {
@@ -232,6 +244,7 @@ typedef struct hidef_gain_change {
     int fromTenths, toTenths;   // tenths of a dB; -1 = no tuner gain (tuner AGC, direct sampling)
     int cause;                  // HIDEF_GAIN_...
     bool fromAuto, autoGain;    // before / after the change: auto gain (true) or manual (false)
+    char metrics[64];           // 1.5.2 S1: the figures behind it ("car=-24.1 rms=-12.3"), or ""
 } hidef_gain_change;
 
 // A steady millisecond clock (never jumps): the one atMs is on. Read it when a recording starts.
@@ -249,11 +262,14 @@ int hidef_get_gain_now(bool *autoGain);
 // HD2 and up are named; what = "Audio" / "IQ" / "Audio and IQ"), the app version, the gain now.
 // Allocated, ends in an empty line; free with hidef_free().
 char *hidef_gain_log_header(int freqHz, const char *station, int program, const char *what);
-// The queued changes as the file's lines ("0:00:12   33.8 -> 28.0 dB   clipping\n" ...), timed
-// from startMs (hidef_clock_ms() when the recording started); takes them from the queue. NULL if
-// there were none. Free with hidef_free(). Before a recording starts, call it once and drop the
-// answer: what is queued from before is not this recording's. If the header had no station, the
-// first call after the name arrives adds "0:00:07   Station: XEKA" (once per recording).
+// 1.5.2 S1 (C4): the header also ends with the last tune's own lines (its search's bursts and pick),
+// logged at 0.0s - they happened before the recording started.
+// The queued changes as the file's lines ("  12.4s  33.8 -> 28.0 dB  clipping\n" ...), timed
+// from startMs (hidef_clock_ms() when the recording started; earlier ones at 0.0s); takes them from
+// the queue. NULL if there were none. Free with hidef_free(). Before a recording starts, call it
+// once and drop the answer: what is queued from before is not this recording's (the last tune's
+// lines come with the header). If the header had no station, the first call after the name arrives
+// adds "   7.0s  Station: <name>" (once per recording).
 char *hidef_gain_log_take(int64_t startMs);
 
 // ---- pictures -------------------------------------------------------------------------------

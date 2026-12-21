@@ -74,6 +74,9 @@ using SampleFn = void (*)(unsigned char *buf, uint32_t len, void *ctx);
 
 class Source {
 public:
+    // Samples discarded by readBurst() after a setGain() call on every source (USB and rtl_tcp).
+    static constexpr double BURST_SETTLE_S = 0.20;
+
     virtual ~Source() = default;     // closes the source (the stream must be stopped first)
 
     // A short word for logs and the debug text: "USB", later "rtl_tcp".
@@ -100,7 +103,8 @@ public:
 
     // ---- samples ----
     // A short burst of samples, read and returned at once (the auto-gain's measurements;
-    // only while not streaming). *got = bytes really read. Returns false if nothing came.
+    // only while not streaming). After setGain(), drops BURST_SETTLE_S of samples first.
+    // *got = bytes really read. Returns false if nothing came.
     virtual bool readBurst(uint8_t *buf, int len, int *got) = 0;
     // Feeds fn(buf, len, ctx) block after block until cancel(); then returns. The return
     // value is only for the log (librtlsdr's own code).
