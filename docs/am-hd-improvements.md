@@ -1,11 +1,13 @@
 # AM HD improvements in our nrsc5 fork
 
-HiDef Radio decodes HD Radio with a fork of [nrsc5](https://github.com/theori-io/nrsc5) (v3.2.0 base) and a patched faad2 (2.11.2). This page describes two AM HD improvements we built and tested in that fork:
+HiDef Radio decodes HD Radio with a fork of [nrsc5](https://github.com/theori-io/nrsc5) (v3.2.0 base) and a patched faad2 (2.11.2). This page describes the AM HD improvements we built and tested, in that fork and in the app:
 
 1. **Soft-decision AM demodulation**, with per-carrier channel-state information (CSI) and impulse weighting.
 2. **End-to-end AM MA1 P3 enhanced audio (stream 1) decoding.** This builds on nrsc5 [PR #245](https://github.com/theori-io/nrsc5/pull/245), [PR #475](https://github.com/theori-io/nrsc5/pull/475) and [Issue #487](https://github.com/theori-io/nrsc5/issues/487).
+3. **AM re-lock after a lost sync:** a one-line fix for a stock nrsc5 bug.
+4. **Holding on to AM HD through a short gap:** part of the app's blend.
 
-Both ship in HiDef Radio 1.5.1. If any of this is useful upstream, we're happy to share diffs and unit tests, or to break pieces out into PRs.
+All four ship in HiDef Radio 1.5.1. If any of this is useful upstream, we're happy to share diffs and unit tests, or to break pieces out into PRs.
 
 ---
 
@@ -166,3 +168,36 @@ Offline, on the same 63 takes of XEKAM 950:
 - **Bit errors:** P3 bit errors fell 39 % and P1 bit errors 10 %.
 - **Lock time and sync losses:** unchanged.
 - **Stress tests:** a 161-recording corpus across all three stations, a burst-noise matrix, forced MA3, signal dropouts and forced MA1 ↔ MA3 mode flips all pass. The mode-flip test found one bug, now fixed: blocks stored at a mode change are decoded instead of erased.
+
+---
+
+## 3. AM re-lock after a lost sync (`sync.c`)
+
+**The bug in stock nrsc5.** In `sync_process_am()`, the `cfo_wait` counter counted down in every block, including in fine sync. FM only counts it down while waiting.
+
+So after a few seconds of noise, a lost sync found `cfo_wait` far below 0. The test that should hold the decoder and search for the block offset again never held, and AM could stay in coarse sync for good, until a retune.
+
+**The fix** is one condition: count down only while waiting, as FM does.
+
+```c
+-    else
++    else if (st->cfo_wait > 0)
+```
+
+**The result.** On recordings with a stretch of noise, AM re-locked in 4 of 4 recordings, against 1 of 4 before. Nothing changes while sync holds, and FM is untouched.
+
+---
+
+## 4. Holding on to AM HD through a short gap (the app's blend)
+
+This one is in HiDef Radio's blend (`core/src/blend.hpp`), not in nrsc5.
+
+**The problem.** On AM, HD often drops for only 0.09–0.28 s, from a lightning crash, a passing car or a short fade. An ordinary blend answers every dropout with a full fade to analog and a slow fade back. The listener hears analog for seconds because of a gap shorter than a third of a second.
+
+**The AM hold.** The blend looks ahead in the HD audio it has already decoded, because it plays with a delay. When it sees bad HD frames coming, it measures the gap:
+
+- **A gap of 0.3 s or less** ("short"): it stays on the HD until the gap is close. Then it dips to analog in 50 ms, covers the gap with the analog, and comes back up in 50 ms as soon as the HD is good again.
+- **A longer gap:** a real dropout, with the ordinary fade to analog.
+- **Spacing:** at least 0.5 s of HD between two dips. A dip on its way back up that meets another short gap goes straight back down, instead of counting as a new dropout.
+
+The result is that a short AM HD dropout sounds like a brief flicker instead of seconds of analog. This has been in the app since 1.4.2.
