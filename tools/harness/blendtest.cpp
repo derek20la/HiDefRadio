@@ -188,6 +188,7 @@ int main() {
     {
         b.reset(); al = align::Status(); aW = 0;                 // (the time line starts over with the tune)
         b.setRestartLatency(RATE * 3); b.setOffsetTolerance(200);
+        b.setAm(true);                                           // (2026-12-20: an AM tune - no silent re-base)
         // the HD now arrives at its own index = the analog's (offset 0): change hdL's anchor
         auto pushAm = [&](double secs) {
             long long n = (long long)(secs * RATE);
@@ -227,9 +228,137 @@ int main() {
         check("AM: the alignment moving by 150 frames does not re-align (tolerance 200)", b.status().state == HD && b.status().toAnalog == 1);
         al.offsetFrames = 500; playAm(2.0);
         check("AM: ... 500 frames does (as 3 would on FM)", b.status().toAnalog == 2);
-        b.setRestartLatency(RESTART_LATENCY); b.setOffsetTolerance(OFFSET_TOLERANCE); b.reset(); al = align::Status(); aW = 0;
+        // 2026-12-20, the silent re-base (FM only): fully on the HD, a new alignment moves the play
+        // point and the offset together - the HD heard goes on, no fade. Same rig, now as an FM tune.
+        b.setAm(false);
+        playAm(6.0);                                             // back on the HD after the 500-frame re-alignment
+        check("FM: back on the HD after the re-alignment", b.status().state == HD && b.status().toAnalog == 2);
+        al.offsetFrames = 500 + 441; playAm(1.0);                // ~10 ms, a station's creep (forward)
+        check("FM: a 441-frame move on the HD is taken silently (a re-base, no fade)", b.status().state == HD && b.status().toAnalog == 2 && b.status().rebases == 1);
+        al.offsetFrames = 500 + 441 + 5000; playAm(2.0);         // over REBASE_MAX (100 ms): not a drift
+        check("FM: a 5,000-frame move still fades out and back in, as before", b.status().toAnalog == 3 && b.status().rebases == 1);
+        b.setRestartLatency(RESTART_LATENCY); b.setOffsetTolerance(OFFSET_TOLERANCE); b.setAm(false); b.reset(); al = align::Status(); aW = 0;
         got = playAm(0.5);
         check("back to FM's figures: audio from the first block again (hold-back 0)", got > 0);
+        // 2026-12-20, the early first blend (FM): the aligner is still "measuring" but has its close pair.
+        // The blend goes to the HD once there are 2.5 s of clean HD BEHIND the read point as well as the
+        // look-ahead - not on AM, and not with a close pair of an older epoch. (The same rig as AM's: the
+        // analog plays 3 s behind live and the HD arrives at its own index, offset 0.)
+        auto earlyRig = [&](bool am, int closeEpoch) {
+            b.setRestartLatency(RATE * 3); b.setOffsetTolerance(200); b.setAm(am); b.reset(); al = align::Status(); aW = 0;
+            dropFrom = dropTo = -1;
+            playAm(4.0);                                         // the analog plays, ~1 s of it so far
+            al.state = 1; al.accepted = 2; al.gainDb = 0; al.offsetFrames = 0;
+            al.closePair = true; al.closeOffset = 0; al.closeEpoch = closeEpoch; al.epoch = 0;
+        };
+        earlyRig(false, 0);
+        playAm(0.5);
+        check("FM early blend: not yet - less than 2.5 s of HD behind the read point", b.status().state == ANALOG && b.status().toHd == 0);
+        playAm(2.5);
+        check("FM early blend: then the HD, on the close pair (\"measuring\")", b.status().state == HD && b.status().toHd == 1 && b.status().aligned
+              && b.status().reason == "HD is good (early)");
+        earlyRig(true, 0);
+        playAm(4.0);
+        check("AM: no early blend on a close pair", b.status().state == ANALOG && b.status().toHd == 0);
+        earlyRig(false, -1);
+        playAm(4.0);
+        check("FM early blend: not on a close pair of an older epoch", b.status().state == ANALOG && b.status().toHd == 0);
+        // a gap in the HD behind the read point: the early blend waits until it is more than 2.5 s back
+        {
+            b.setAm(false);
+            b.setRestartLatency(RATE * 3); b.setOffsetTolerance(200); b.reset(); al = align::Status(); aW = 0;
+            dropFrom = (long long)(2.0 * RATE); dropTo = dropFrom + 4096;            // a short HD gap 2 s after the tune
+            playAm(4.0); dropFrom = dropTo = -1;
+            al.state = 1; al.accepted = 2; al.offsetFrames = 0; al.closePair = true; al.closeOffset = 0; al.closeEpoch = 0; al.epoch = 0;
+            playAm(2.0);                                         // read point ~3 s: the gap is ~1 s behind it
+            check("FM early blend: waits while a gap lies within 2.5 s behind the read point", b.status().state == ANALOG && b.status().toHd == 0);
+            playAm(2.0);                                         // the gap is now > 2.5 s behind
+            check("FM early blend: ... and goes once it is further back", b.status().state == HD && b.status().toHd == 1);
+        }
+        b.setRestartLatency(RESTART_LATENCY); b.setOffsetTolerance(OFFSET_TOLERANCE); b.setAm(false); b.reset(); al = align::Status(); aW = 0;
+    }
+    // ---- 2026-12-20: the silent re-base on the FM rig (latency 0.3 s, hold-back 0: the reader takes the
+    // analog as soon as it is there, as the app's audio player does). "Silent" is checked sample by sample:
+    // the heard HD frame must run on by exactly one per output frame (hdL counts up), across the move.
+    {
+        long long prevL = LLONG_MIN; bool smooth = true;
+        auto rd = [&](size_t want) {
+            size_t got = b.read(out.data(), want, 0, al);
+            for (size_t i = 0; i < got; i++) {
+                long long L = out[2 * i];
+                if (prevL != LLONG_MIN && L != ((prevL + 10000 + 1) % 20000) - 10000) smooth = false;
+                prevL = L;
+            }
+            return got;
+        };
+        auto run = [&](double secs) { for (long long d = 0; d < (long long)(secs * RATE); d += 2048) { pushSecond(2048.0 / RATE); rd(2048); } };
+        auto watch = [&]() { prevL = LLONG_MIN; smooth = true; };
+        auto fmRig = [&](long long off) {
+            b.setRestartLatency(RESTART_LATENCY); b.setOffsetTolerance(OFFSET_TOLERANCE); b.setAm(false);
+            b.reset(); al = align::Status(); aW = 0; dropFrom = dropTo = -1;
+            al.state = 2; al.offsetFrames = off; al.accepted = 2; al.gainDb = 0;
+            run(12.0);
+        };
+        fmRig(OFF);
+        check("FM rig: on the aligned HD", b.status().state == HD && b.status().toHd == 1);
+        watch(); al.offsetFrames = OFF + 441; run(1.0);       // the creep direction (forward)
+        check("FM: a 441-frame forward move: silent re-base, the HD runs on", b.status().rebases == 1 && b.status().toAnalog == 0 && smooth);
+        // a small backward move while fewer than 64 frames of analog are ready (the end of a push)
+        watch(); pushSecond(2048.0 / RATE); rd(2048 - 30);    // 30 frames left
+        al.offsetFrames -= 10; rd(2048);
+        run(0.5);
+        check("FM: a small backward move with < 64 frames ready: silent (Gemini's #1)", b.status().rebases == 2 && b.status().toAnalog == 0 && smooth);
+        // a forward move bigger than one push's analog: waits for a read with enough, then silent
+        watch(); al.offsetFrames += 3000;
+        pushSecond(2048.0 / RATE); rd(2048);
+        check("FM: a 3,000-frame forward move waits (one push's analog is not enough)", b.status().rebases == 2 && b.status().state == HD);
+        pushSecond(2 * 2048.0 / RATE); rd(2048);
+        run(0.5);
+        check("FM: ... and is made silently once two pushes are ready", b.status().rebases == 3 && b.status().toAnalog == 0 && smooth);
+        // the drain cap: net forward so far 441 - 10 + 3000 = 3431 frames. Back 3000 pays it back;
+        // forward 2646 (60 ms) is then fine; another 2646 would make the net 5723 > 4410 (100 ms): a fade.
+        watch(); al.offsetFrames -= 3000; run(0.5);
+        check("FM drain cap: a backward move pays the drain back (silent)", b.status().rebases == 4 && b.status().toAnalog == 0 && smooth);
+        watch(); al.offsetFrames += 2646; pushSecond(2 * 2048.0 / RATE); rd(2048); run(0.5);
+        check("FM drain cap: +60 ms with the net at 431 frames: silent", b.status().rebases == 5 && b.status().toAnalog == 0 && smooth);
+        al.offsetFrames += 2646; pushSecond(2 * 2048.0 / RATE); rd(2048); run(0.5);
+        check("FM drain cap: another +60 ms would drain more than 100 ms: a fade", b.status().rebases == 5 && b.status().toAnalog == 1);
+        // a forward move that can't be made within 1 s (one push's analog each time): a fade
+        fmRig(OFF);
+        al.offsetFrames = OFF + 3000; run(1.5);
+        check("FM: a forward move that finds no room within 1 s: a fade", b.status().rebases == 0 && b.status().toAnalog == 1);
+        // a backward move past the back end of the analog (the reader 3.6 s behind; offset 2.05 s so the HD is still there)
+        fmRig(RATE * 205 / 100);
+        check("FM rig (offset 2.05 s): on the HD", b.status().state == HD);
+        pushSecond(3.6);                                       // pushed, not read: the reader falls 3.6 s behind
+        al.offsetFrames -= 4000; rd(2048);
+        check("FM: a backward move past the analog's back end: a fade (re-aligning)", b.status().rebases == 0 && b.status().toAnalog == 1
+              && b.status().reason == "re-aligning");
+        // a polarity flip with the move: a fade (hdSign_ is only taken up on full analog)
+        fmRig(OFF);
+        al.inverted = true; al.offsetFrames = OFF + 441; run(1.0);
+        check("FM: a move with a polarity flip: a fade, not a re-base", b.status().rebases == 0 && b.status().toAnalog == 1);
+        // a move while fading to the HD waits, then is made silently on the HD
+        b.setRestartLatency(RESTART_LATENCY); b.setOffsetTolerance(OFFSET_TOLERANCE); b.setAm(false);
+        b.reset(); al = align::Status(); aW = 0; dropFrom = dropTo = -1;
+        al.state = 2; al.offsetFrames = OFF; al.accepted = 2; al.gainDb = 0;
+        for (int i = 0; i < 400 && b.status().state != TO_HD; i++) run(2048.0 / RATE);
+        check("FM rig: fading to the HD", b.status().state == TO_HD);
+        al.offsetFrames = OFF + 441; run(0.2);
+        check("FM: a move during the fade: no fade back, still going to the HD", b.status().toAnalog == 0 && b.status().rebases == 0);
+        watch(); run(1.0);
+        check("FM: ... taken silently once fully on the HD", b.status().state == HD && b.status().rebases == 1 && b.status().toAnalog == 0);
+        // "measuring" with the close pair: the early blend, then re-bases on the close pair's offset
+        b.reset(); al = align::Status(); aW = 0; dropFrom = dropTo = -1;
+        al.state = 1; al.accepted = 2; al.gainDb = 0; al.offsetFrames = OFF;
+        al.closePair = true; al.closeOffset = OFF; al.closeEpoch = 0; al.epoch = 0;
+        run(12.0);
+        check("FM \"measuring\": the early blend on the close pair", b.status().state == HD && b.status().reason == "HD is good (early)");
+        watch(); al.closeOffset = OFF + 441; run(1.0);
+        check("FM \"measuring\": a close-pair move: silent re-base", b.status().rebases == 1 && b.status().toAnalog == 0 && smooth);
+        al.closeOffset = OFF + 441 + 5000; run(1.0);
+        check("FM \"measuring\": a close-pair move over 100 ms: a fade", b.status().rebases == 1 && b.status().toAnalog == 1);
+        b.reset(); al = align::Status(); aW = 0;
     }
     printf(fails ? "%d FAILED\n" : "all passed\n", fails);
     return fails;

@@ -151,6 +151,32 @@ static const long long CLEAN_FRAMES = RATE * 2;           // HD must be good thi
 static const long long RESTART_LATENCY = RATE * 3 / 10;   // play 0.3 s behind the newest analog after a (re)start (FM; see setRestartLatency)
 static const long long FALL_BEHIND = RATE * 36 / 10;      // the reader this far behind its usual place (3.6 s: it was paused?) skips forward
 static const long long UNALIGNED_LATENCY = RATE * 3 / 10; // unaligned HD plays this far behind live (like Digital only)
+// The silent re-base (2026-12-20, 104.5 XHLTN: a station whose HD-to-analog delay creeps ~10 ms a minute
+// and snaps back once a minute; before this, every move was a "re-aligning" fade out and back in).
+// FM only. Fully on aligned HD, a new alignment moves the play point and the offset by the same amount:
+// the HD read point (play_ - offset_) - what is heard - continues sample for sample, and only the muted
+// analog read point moves. The output's lag behind live changes by the step (a few ms).
+//   - A move bigger than REBASE_MAX is not a drift: today's fade, as before.
+//   - Backwards (the analog read point goes back) needs the analog still in the ring: REBASE_MARGIN
+//     from its oldest end and from the FALL_BEHIND point.
+//   - Forwards needs analog that has ARRIVED: the audio player takes the analog as soon as it is there
+//     (the 0.3 s FM latency sits in the device's buffer, not in our ring), so a forward move waits for a
+//     read with enough analog ready (REBASE_MIN_READY left over) - one push of the IQ is ~90 ms. If it
+//     can't happen within REBASE_WAIT of play, today's fade instead.
+static const long long REBASE_MAX = RATE / 10;            // 100 ms
+static const long long REBASE_MARGIN = RATE / 4;          // 0.25 s from the back end of the analog ring
+static const long long REBASE_MIN_READY = 64;             // frames still ready after a forward move
+static const long long REBASE_WAIT = RATE;                // 1 s
+// A forward move makes the reader skip analog it would have played, so it reaches the newest analog that
+// much sooner and waits: the device's buffer gives it up. Backward moves pay it back (104.5's snap-back,
+// once a minute). REBASE_DRAIN_MAX = the most the silent re-bases may have taken in all (net); a forward
+// move beyond it fades instead (a fade jumps the HD read point and costs the device buffer nothing).
+static const long long REBASE_DRAIN_MAX = RATE / 10;      // 100 ms
+// The early first blend (2026-12-20, FM only): before the aligner says "ok", its close pair (two strong
+// results within 2.9 ms, aligner.hpp Status::closePair) is enough to fade to the HD - if the HD has been
+// clean for EARLY_BEHIND behind the read point as well as the usual 2 s ahead (4.5 s in all; straight
+// ahead there is only ~2.5 s of HD on FM).
+static const long long EARLY_BEHIND = RATE * 5 / 2;       // 2.5 s
 static const long long UNALIGNED_CLEAN = RATE / 5;        // ... so only this much look-ahead exists then
 static const long long NOMATCH_FRAMES = RATE * 20;        // "no match" counts from this long after tuning
 static const long long HD_HELD_RESET = RATE * 10;         // HD held this long = the flapping counter starts over
@@ -207,6 +233,7 @@ struct Status {
     bool mismatch = false;        // the aligner says the HD1 and the analog don't match (another station?)
     int toHd = 0, toAnalog = 0;   // fades started, since the tune
     int dips = 0;                 // build 43: quick dips over short HD gaps (AM), since the tune
+    int rebases = 0;              // 2026-12-20: silent re-bases (FM, a new alignment taken while on HD), since the tune
     long long hdFrames = 0;      // frames played from the HD (blended) since the tune
     long long hdSince = 0;        // frames since the current HD stretch began (0 when not on HD)
     float matchDb = 0;            // the analog level correction in use (dB, negative = turned down)
@@ -238,6 +265,7 @@ public:
         alone_ = false; heardAnalog_ = true; aGain_ = 1.0f; rampStep_ = 1;     // "the HD plays alone" 
         hdGoodRun_ = 0; silentFrames_ = 0; needGood_ = ALONE_FIRST_GOOD;
         dip_ = false; sinceDip_ = DIP_SPACING; dipStart_ = 0;   // the AM hold (build 43): the first dip may come at once
+        rebaseRefused_ = false; rebaseWaiting_ = false; rebaseSince_ = 0; rebaseNet_ = 0;
         st_ = Status();
     }
 
@@ -288,6 +316,12 @@ public:
     void setAmHold(bool on) {
         std::lock_guard<std::mutex> lock(m_);
         amHold_ = on;
+    }
+    // AM or FM (2026-12-20): the silent re-base is FM only. Not the AM hold above - that is an option.
+    // Not cleared by reset() - engine.cpp sets it on every tune.
+    void setAm(bool on) {
+        std::lock_guard<std::mutex> lock(m_);
+        am_ = on;
     }
     // How far the aligner's figure may move before the blend re-aligns (fade out, new offset,
     // fade in): 3 frames on FM, where the alignment is good to a fraction of a frame; 100 on
@@ -380,6 +414,7 @@ public:
         if (restart_) {
             play_ = std::max(0LL, aWritten_ - latency_);
             restart_ = false;
+            rebaseNet_ = 0; rebaseWaiting_ = false;       // (2026-12-20) the reader starts over: nothing drained
             if (state_ != ANALOG) { state_ = ANALOG; ramp_ = 0; }   // start on the analog...
             if (dip_) { dip_ = false; rampStep_ = 1; }    // (build 43: a quick dip that was running is over)
             hdStreak_ = 0; dwellUntil_ = 0;
@@ -394,8 +429,10 @@ public:
             // The reader fell far behind (it was paused?): skip forward, like the rings do.
             // (FM: 3.9 s behind the newest analog, exactly as before the latency became settable.)
             play_ = aWritten_ - latency_;
+            rebaseNet_ = 0; rebaseWaiting_ = false;       // (2026-12-20) as after a restart
         }
         cv_.wait_for(lock, std::chrono::milliseconds(timeoutMs), [this] { return aWritten_ - holdBack_ > play_; });
+        if (aWritten_ - holdBack_ > play_) rebase(al);    // 2026-12-20: FM, a new alignment taken silently while on HD
         const long long ready = aWritten_ - holdBack_ - play_;   // (negative while the hold-back fills, AM)
         if (ready <= 0) return 0;
         size_t n = (size_t)std::min<long long>((long long)frames, ready);
@@ -550,6 +587,42 @@ private:
         st_.reason = why;
     }
 
+    // 2026-12-20, the silent re-base (see REBASE_MAX). Called with m_ held, once per read(), before the
+    // block is sized. Sets rebaseRefused_ when the move can't be made silently: decide() then fades as before.
+    void rebase(const align::Status &al) {
+        rebaseRefused_ = false;
+        const bool close = closeOk(al);
+        if (am_ || foreign_ || alone_ || !aligned_ || state_ != HD || ramp_ != FADE_FRAMES || dip_
+            || (al.state != 2 && !close)) { rebaseWaiting_ = false; return; }
+        const long long target = al.state == 2 ? al.offsetFrames : al.closeOffset;
+        const long long tol = std::max((long long)tolerance_, (long long)al.toleranceFrames);
+        const long long delta = target - offset_;
+        if (std::llabs(delta) <= tol) { rebaseWaiting_ = false; return; }
+        auto refuse = [this] { rebaseRefused_ = true; rebaseWaiting_ = false; };
+        if (std::llabs(delta) > REBASE_MAX) { refuse(); return; }
+        // The polarity changed (a new epoch of the aligner): hdSign_ is only taken up on full analog, so fade.
+        if ((al.inverted ? -1.0f : 1.0f) != hdSign_) { refuse(); return; }
+        if (delta > 0 && rebaseNet_ + delta > REBASE_DRAIN_MAX) { refuse(); return; }   // the device buffer cap
+        const long long np = play_ + delta;
+        const long long lo = std::max({0LL, aWritten_ - latency_ - FALL_BEHIND, aWritten_ - (long long)ANALOG_RING}) + REBASE_MARGIN;
+        if (np < lo) { refuse(); return; }                 // the analog is gone (either direction)
+        const long long hi = aWritten_ - holdBack_ - REBASE_MIN_READY;
+        if (delta < 0 || np <= hi) {                       // backwards always fits; forwards once the analog has arrived
+            play_ = np; offset_ = target;                  // play_ - offset_ (the heard HD) unchanged
+            rebaseNet_ += delta;
+            st_.rebases++; rebaseWaiting_ = false;
+            return;
+        }
+        // Forwards, not enough analog ready this time: wait for a read right after the next push.
+        if (!rebaseWaiting_) { rebaseWaiting_ = true; rebaseSince_ = play_; }
+        else if (play_ - rebaseSince_ > REBASE_WAIT) refuse();
+    }
+
+    // 2026-12-20: the aligner's close pair is usable (FM, still "measuring", this epoch).
+    bool closeOk(const align::Status &al) const {
+        return !am_ && al.state == 1 && al.closePair && al.closeEpoch == al.epoch;
+    }
+
     // Called with m_ held, once per read(): should the blend change direction?
     // `reading` = how many frames this read() is about to play (build 43: a quick dip must be
     // down before the gap, and this read plays on without another decision).
@@ -586,6 +659,12 @@ private:
                 // on a station with a short delay, what there is (build 43, cleanNeed).
                 if (hdClean(play_ - al.offsetFrames, cleanNeed(al.offsetFrames, amHold_ ? CLEAN_FRAMES_AM : CLEAN_FRAMES)))
                     goToHd(resume, true, al.offsetFrames, "HD is good");
+            } else if (closeOk(al)) {
+                // 2026-12-20, the early first blend (FM): the close pair, and 2.5 s of clean HD behind
+                // the read point besides the usual look-ahead.
+                const long long off = al.closeOffset;
+                if (hdClean(play_ - off - EARLY_BEHIND, EARLY_BEHIND + cleanNeed(off, CLEAN_FRAMES)))
+                    goToHd(resume, true, off, "HD is good (early)");
             } else if (noMatch && (unmatchedPlaysHd_ || sameStation_ == SAME_YES)) {
                 // No time alignment possible: play the HD ~0.3 s behind live (a one-time jump).
                 long long off = play_ - (hdFrontier_ - UNALIGNED_LATENCY);
@@ -611,6 +690,9 @@ private:
         // during the 0.5 s crossfade - nothing like a fade out and in.
         long long tol = std::max((long long)tolerance_, (long long)al.toleranceFrames);
         bool realign = aligned_ && alignedOk && std::llabs(al.offsetFrames - offset_) > tol;
+        // 2026-12-20: on FM a move is taken silently by rebase() - a fade only when that was refused
+        // (too big, or the analog isn't there); during a fade nothing, the re-base waits for full HD.
+        if (!am_) realign = aligned_ && state_ == HD && rebaseRefused_;
         // Build 43, the AM hold: something bad ahead while on the (aligned) HD - a short gap that
         // a quick dip can bridge? Then stay on the HD until the gap is close, and dip.
         if (bad && !realign && amHold_ && aligned_ && state_ == HD && sinceDip_ >= DIP_SPACING) {
@@ -788,6 +870,10 @@ private:
     long long silentFrames_ = 0, needGood_ = ALONE_FIRST_GOOD;
     // The AM hold (build 43)
     bool amHold_ = false;                                 // setAmHold: quick dips + AM's own waits (AM tunes)
+    bool am_ = false;                                     // setAm: an AM tune (no silent re-base)
+    bool rebaseRefused_ = false;                          // rebase(): this move can't be silent - decide() fades
+    bool rebaseWaiting_ = false; long long rebaseSince_ = 0;   // rebase(): a forward move waiting for analog
+    long long rebaseNet_ = 0;                             // rebase(): net frames the silent re-bases moved forward (REBASE_DRAIN_MAX)
     bool dip_ = false;                                    // a quick dip is running (down, or on its way down or up)
     long long sinceDip_ = DIP_SPACING;                    // frames of HD played since the last dip ended
     long long dipStart_ = 0;                              // play_ when the running dip began (DIP_GIVE_UP)

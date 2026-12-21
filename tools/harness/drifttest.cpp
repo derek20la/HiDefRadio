@@ -436,7 +436,9 @@ int main(int argc, char **argv) {
     { Setup su; su.correction = false; su.ppm = [](double) { return 1.0; }; Outcome o = run(su);
       report("no correction, 1 ppm (a good dongle)", o, o.firstOk > 0 && o.firstOk < 20 && o.toHdAt > 0); }
     { Setup su; su.correction = false; su.ppm = [](double) { return 57.0; }; Outcome o = run(su);
-      report("no correction, 57 ppm: must NOT lock", o, o.toHdAt < 0 || o.hdShare < 0.3); }
+      // (2026-12-20: the aligner still never says "ok" - the drift is still seen - but the blend now plays
+      //  the HD on the aligner's close pair and follows the drift with silent re-bases, as on 104.5.)
+      report("no correction, 57 ppm: never \"ok\"", o, o.firstOk < 0); }
     // 2. With the correction: any crystal, the first guess within a couple of ppm.
     for (double p : { 0.0, 1.0, -1.0, 30.0, -30.0, 57.0, -57.0, 100.0, -100.0, 150.0, -150.0 }) {
         Setup su; su.ppm = [p](double) { return p; }; su.guessErrPpm = p >= 0 ? 1.5 : -1.5;
@@ -474,9 +476,10 @@ int main(int argc, char **argv) {
       report("warming up, 40 -> 60 ppm in 10 minutes", o, o.firstOk > 0 && o.firstOk < 20 && o.okShare > 0.6 && o.toAnalog == 0 && o.worst <= 4.0); }
     // 6. nrsc5 re-times its output by one piece after a hiccup (seen on the air): a jump of
     //    2,048 frames. The offsets start over; the crystal's figure must survive.
+    //    (2026-12-20: the new offset is taken by a silent re-base on the HD - no fade out and in any more.)
     { Setup su; su.ppm = [](double) { return -57.0; }; su.hdJumpAt = 60; su.seconds = 150;
       Outcome o = run(su);
-      report("-57 ppm, the HD jumps by one piece at 60 s", o, o.firstOk > 0 && o.firstOk < 20 && o.epochs >= 1 && o.toHd == 2 && o.toAnalog == 1 && std::fabs(o.ppmErr) < 1.5 && o.worst <= 3.5); }
+      report("-57 ppm, the HD jumps by one piece at 60 s", o, o.firstOk > 0 && o.firstOk < 20 && o.epochs >= 1 && o.toHd == 1 && o.toAnalog == 0 && std::fabs(o.ppmErr) < 1.5 && o.worst <= 3.5); }
     // 6b. A USB hiccup: the dongle loses samples worth 18 frames (seen on a Windows recording:
     //     18 and 5). The blend uses the offset it had - so the analog must be steered back to
     //     it (same offset as before: "moved" stays small), without a fade back to analog.

@@ -129,6 +129,7 @@ static const float  NO_MATCH_MIN_COVER = 0.5f;
 static const float  ACCEPT_WEAK = 0.30f;               // a result at least this good is a candidate (unrelated programmes: <= 0.11)
 static const int    CAND_WINDOW = 6;                   // candidates of the last this many attempts count
 static const int    CAND_NEEDED = 3;                   // ... and this many in one place make a match
+static const double CLOSE_MAX_SECONDS = 12.0;          // 2026-12-20: a close pair's two results at most this far apart
 static const int    CLUSTER_FRAMES = 128;              // "one place" = within this of each other (2.9 ms; the false peak sits +1010)
 static const int    SCATTER_SMALL = 2;                 // MAD up to this = a normal station: the old rules, unchanged
 static const int    TOL_PER_MAD = 3;                   // a scattering station: tolerance = this x MAD ...
@@ -273,6 +274,14 @@ struct Status {
     int   toleranceFrames = 0;    // how far a result (or the blend's offset) may sit from the median and
                                   // still count as the same alignment: AGREE_FRAMES (or AM's) while the
                                   // scatter is small, TOL_PER_MAD x MAD up to TOL_MAX_FRAMES otherwise
+    // 2026-12-20, the "close pair" (FM only): the last two accepted STRONG results (r >= ACCEPT_CORR, not
+    // weak) of one epoch lie within CLUSTER_FRAMES of each other and at most CLOSE_MAX_SECONDS apart. On a
+    // station whose delay drifts (104.5 XHLTN: ~1 ms per measurement) "ok" (3 frames) is reached only by
+    // luck; this is enough for blend.hpp's early first blend and its silent re-base. The +1010-frame
+    // false peak can't pair with the true one (1010 > 128), and unrelated audio never reaches r 0.5.
+    bool  closePair = false;
+    long long closeOffset = 0;    // ... the newer of the two
+    int   closeEpoch = -1;        // ... and its epoch: only valid while this equals `epoch`
 };
 
 class Aligner {
@@ -291,6 +300,7 @@ public:
         hdFirstBlockLen_ = 0;
         envAccA_ = envAccH_ = 0; envCntA_ = envCntH_ = 0;
         results_.clear(); cands_.clear(); status_ = Status(); nextTryFrame_ = 0; failures_ = 0;
+        haveStrong_ = false;
         status_.toleranceFrames = agreeFrames_;
         hintFrames_ = (long long)(EXPECTED_D_SECONDS * FRAME_RATE); hintFailed_ = false;
         envFa_.init(); envFh_.init();
@@ -642,6 +652,16 @@ private:
             if (scattering && std::llabs(offsetFrames - status_.offsetFrames) <= status_.toleranceFrames) agree = true;
             if (!joining.empty()) agree = true;
             status_.state = agree ? 2 : 1;
+            // 2026-12-20, the close pair (see Status::closePair): FM, strong results only.
+            if (!envMode_ && !weak) {
+                const bool close = haveStrong_ && lastStrong_.epoch == out.epoch && lastStrong_.sign == out.sign
+                                   && std::llabs(out.offsetFrames - lastStrong_.offsetFrames) <= CLUSTER_FRAMES
+                                   && out.at - lastStrong_.at <= (long long)(CLOSE_MAX_SECONDS * FRAME_RATE);
+                status_.closePair = close;
+                status_.closeOffset = close ? out.offsetFrames : 0;
+                status_.closeEpoch = close ? out.epoch : -1;
+                lastStrong_ = out; haveStrong_ = true;
+            }
             // Re-measure every 5 s - but confirm a first result after 1 s already (the
             // blend waits for two agreeing results, so this gets the HD in ~4 s sooner).
             nextTryFrame_ = aNext_ + (results_.size() < 2 ? 1 : 5) * FRAME_RATE;
@@ -744,6 +764,7 @@ private:
     bool hdRun_ = false; long long hdRunFrames_ = 0, hdAnchor_ = 0, hdLower_ = 0, hdUpper_ = 0, hdFirstBlockLen_ = 0;
     float envAccA_ = 0, envAccH_ = 0; int envCntA_ = 0, envCntH_ = 0;
     std::vector<Result> results_; Status status_;
+    Result lastStrong_; bool haveStrong_ = false;           // 2026-12-20: the last strong accepted result (the close pair)
     struct Cand { Result res; int attempt = 0; bool inResults = false; };   // see finish(): weak results
     std::vector<Cand> cands_;
     long long nextTryFrame_ = 0; int failures_ = 0;

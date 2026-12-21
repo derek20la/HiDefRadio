@@ -2849,6 +2849,7 @@ char *hidef_start_stream(int freqHz, int gainTenthsDb, int hintTenthsDb, int hin
     // a full fade and a wait, and real dropouts get AM's own shorter waits (blend.hpp, "the AM
     // hold"). FM: off, as ever. (Only the harness ever switches it off on AM: setAmHoldNative.)
     g_blend.setAmHold(amMode && g_amHoldAllowed.load());
+    g_blend.setAm(amMode);                   // 2026-12-20: the silent re-base is FM only (blend.hpp)
     g_drift.setPointSigma(amMode ? AM_ALIGN_SIGMA_FRAMES : 1.0);
     // ... and the clock correction does not steer on AM (1.1): with measurements good to a
     // millisecond it would take minutes to know the crystal's error to a few ppm, and a wrong
@@ -3316,10 +3317,11 @@ char *hidef_get_signal(void) {
                           : b.state == blend::HD ? "hd" : b.state == blend::TO_HD ? "toHd"
                           : b.state == blend::TO_ANALOG ? "toAnalog" : "analog";
         snprintf(buf, sizeof(buf),
-                 "blendState=%s\nblendAligned=%d\nblendMismatch=%d\nblendToHd=%d\nblendToAnalog=%d\nblendDips=%d\n"
+                 "blendState=%s\nblendAligned=%d\nblendMismatch=%d\nblendToHd=%d\nblendToAnalog=%d\nblendDips=%d\nblendRebases=%d\n"
                  "blendHdSecs=%.0f\nblendSinceSecs=%.0f\nblendMatchDb=%.1f\nblendReason=%s\n",
                  state, b.aligned ? 1 : 0, b.mismatch ? 1 : 0, b.toHd, b.toAnalog,
                  b.dips,                                // build 43: quick dips over short HD gaps (AM)
+                 b.rebases,                             // 2026-12-20: silent re-bases (FM)
                  b.hdFrames / 44100.0, b.hdSince / 44100.0, b.matchDb, b.reason.c_str());
         out += buf;
         snprintf(buf, sizeof(buf), "blendSilent=%d\nblendSilentSecs=%.0f\nblendSilences=%d\n",
@@ -3334,9 +3336,10 @@ char *hidef_get_signal(void) {
         snprintf(buf, sizeof(buf),
                  "alignState=%s\nalignMs=%.1f\nalignFrames=%lld\nalignCorr=%.3f\nalignGainDb=%.1f\n"
                  "alignCount=%d\nalignTries=%d\nalignJumps=%d\nalignScatter=%d\nalignTol=%d\n"   // build 32: scatter (MAD) + tolerance, frames
-                 "alignInverted=%d\n",                 // 1.5.1: 1 = the HD is the analog upside down (the blend inverts it)
+                 "alignInverted=%d\n"                 // 1.5.1: 1 = the HD is the analog upside down (the blend inverts it)
+                 "alignClose=%d\n",                   // 2026-12-20: the close pair (FM's early first blend, aligner.hpp)
                  state, a.dMs, a.offsetFrames, a.corr, a.gainDb, a.accepted, a.attempts, a.jumps, a.scatterFrames, a.toleranceFrames,
-                 a.inverted ? 1 : 0);
+                 a.inverted ? 1 : 0, a.closePair && a.closeEpoch == a.epoch ? 1 : 0);
         out += buf;
     }
     // Build 6: the clock correction (drift.hpp). clockState: off (nothing known, or the
