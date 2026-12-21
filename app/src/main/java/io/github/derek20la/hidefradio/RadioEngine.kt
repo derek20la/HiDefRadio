@@ -115,9 +115,8 @@ object RadioEngine {
 
     /**
      * macOS port 2a-2: the gain watchdog itself - hidef_watch_gain() (core/include/hidef/engine.h;
-     * the rules: core/src/gainkeeper.hpp, the C++ port of the old GainKeeper.kt). Once a second
-     * while the radio is on: takes the peak, checks, reads the signal and sets a new AUTO gain
-     * itself (live, no gap). Engine thread only. nowMs = SystemClock.elapsedRealtime().
+     * the rules: core/src/gainwatch.hpp). Once a second while the radio is on: takes the peak and
+     * reports what the watchdog did (since 1.5.2 it runs by itself on the streaming thread). Engine thread only. nowMs = SystemClock.elapsedRealtime().
      * The answer as GainWatch reads it (jni.cpp: the order).
      */
     external fun watchGainNative(nowMs: Long): DoubleArray

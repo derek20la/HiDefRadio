@@ -7,8 +7,7 @@ package io.github.derek20la.hidefradio
  * RadioEngine.watchGainNative() as a DoubleArray: jni.cpp fills it in this order. A double
  * carries every int, float and millisecond time exactly. Gains in tenths of a dB; -1 = none.
  *
- * Until build 46 the watchdog was Kotlin (GainKeeper.kt, now in tools/harness for the old
- * comparisons) and RadioService / MainActivity read the keeper's state directly; now the engine
+ * Until build 46 the watchdog was Kotlin (GainKeeper.kt) and RadioService / MainActivity read the keeper's state directly; now the engine
  * runs it (Android and the Mac share it) and this is the state it reports.
  */
 class GainWatch(v: DoubleArray) {

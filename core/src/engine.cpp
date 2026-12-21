@@ -36,7 +36,7 @@
 #include "iqrecord.hpp"         // 1.3 (build 34): IQ recording - the samples, as they come, into a file
 #include "gainscan.hpp"         // 1.5.2 S2: the auto-gain at tune (gainburst.hpp, gaintable.hpp)
 #include "gainstage2.hpp"       // 1.5.2 S3: stage 2, one decoded check after the lock
-#include "gainkeeper.hpp"       // macOS port 2a-2: the gain watchdog's rules (was the app's GainKeeper.kt)
+#include "gainwatch.hpp"        // 1.5.2 S4: the gain watchdog's rules W1-W5
 #include "sweep.hpp"            // T3-pre (build 64): the gain sweep - its plan, names, sequencer, .csv rows
 
 // nrsc5.h is a C header without C++ guards, so tell the C++ compiler
@@ -250,10 +250,6 @@ static std::vector<hidef_gain_change> g_gainLogTune;
 static bool g_gainLogInTune = false;                      // (under g_gainLogMutex) a tune is running
 static std::atomic<int> g_tunerTenths{-1};                // the last gain written to the tuner
 static std::atomic<int> g_tunerReason{HIDEF_GAIN_TUNE};   // and why (the header's "Start gain")
-static_assert(HIDEF_GAIN_CLIP == gainkeeper::CAUSE_CLIP && HIDEF_GAIN_NEAR_TOP == gainkeeper::CAUSE_NEAR_TOP &&
-              HIDEF_GAIN_QUIET_UP == gainkeeper::CAUSE_QUIET_UP && HIDEF_GAIN_SYNC_WALK == gainkeeper::CAUSE_SYNC_WALK &&
-              HIDEF_GAIN_BACK == gainkeeper::CAUSE_BACK && HIDEF_GAIN_TRY == gainkeeper::CAUSE_TRY,
-              "gainkeeper.hpp's CAUSE_... must match engine.h's HIDEF_GAIN_...");
 
 int64_t hidef_clock_ms(void) {
     return std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now().time_since_epoch()).count();
@@ -319,13 +315,13 @@ int hidef_get_gain_now(bool *autoGain) {
 static std::atomic<bool> g_gainRemembered{false};   // true = the remembered gain was fine (no search)
 static std::atomic<int> g_gainSearchMs{-1};         // how long the auto-gain took (-1 = manual gain)
 // Build 39: true = this tune's gain was chosen by the FM quality sweep (doAutoGainFm() found HD
-// sidebands and picked the gain where they stand out best). The watchdog (GainKeeper.kt) then
+// sidebands and picked the gain where they stand out best). The watchdog then
 // treats that gain as tested: it doesn't climb above it on the peak alone, and only such a gain
 // is remembered (GainMemory.kt). False on manual gain and on FM stations without HD.
 // Build 42: on AM true whenever doAutoGainAm() chose the gain - by its HD figure, or without HD
 // the middle gain. Either way the watchdog must not climb above it because the peak looks quiet
 // (on the V4's AM input the peak hardly follows the gain past ~30 dB - that is how the peak rule
-// got to 49.6 dB), and GainKeeper.kt's AM rules (its tick's [am]) take care of that.
+// got to 49.6 dB).
 static std::atomic<bool> g_gainSwept{false};
 // Build 39a: ... and how far the HD sideband stood out of the noise at that gain (tenths of a
 // dB) - GainMemory keeps it with the gain, so the next tune can tell with ONE look whether the
@@ -1946,50 +1942,162 @@ static std::atomic<bool> g_stage2Active{false};      // the watchdog waits while
 static int g_s2Tune = -1;
 static bool g_s2Am = false;
 static unsigned long long g_s2Bytes = 0, g_s2SecBytes = 0, g_s2Clip = 0, g_s2Sq = 0;
-static std::vector<uint8_t> g_s2Slice;               // FM: the first 50 ms of each second
+static std::vector<uint8_t> g_s2Slice;               // the first 50 ms (FM) / 200 ms (AM) of each second
 static size_t g_s2SliceN = 0;
 static float g_s2CarDb = -99.0f;
+static float g_s2FloorDb = -99.0f;                   // S4: FM car-floor (C23) / AM C/N (C6) of the same slice
+static float g_s2AmCarDb = -99.0f;                   // S4: AM carrier (the watchdog's; stage 2 doesn't use it)
+static float g_s2SbDb = -99.0f;                      // S4: FM, the better sideband that isn't a neighbour's spill
 static const unsigned long long S2_SECOND_BYTES = 2ull * SAMPLE_RATE;
 
-static void stage2Disarm() { g_stage2.reset(); g_stage2Active = false; }
+// 1.5.2 S4: the watchdog W1-W5 (gainwatch.hpp) takes over from stage 2 when that is done, on the
+// same one-second ticks. Same owner: the tune while stopped, then the streaming thread alone.
+static std::unique_ptr<gainwatch::Watch> g_watch;
+static gainscan::Result g_watchScan;                 // the tune's scan, to seed the watchdog
+static int g_watchSettled = -1;                      // the last gain that stayed (tenths)
+static int g_watchOff = 0;                           // seconds in a row the tuner had another gain
+// What hidef_watch_gain() (control thread) reports: copied out after every tick.
+struct WatchReport {
+    int tune = -1;                                   // the tune it belongs to (-1 = not watching)
+    int sets = 0;                                    // gain changes asked for on this tune
+    int from = -1, to = -1, why = HIDEF_WHY_RULES;   // the newest one
+    int stays = 0;                                   // changes that stayed ...
+    int downs = 0, ups = 0, lastFrom = -1, lastTo = -1;   // ... and their figures
+    int tries = 0, kept = 0, trying = -1;
+    bool walking = false, berTrying = false, tested = false;
+    int stableS = 0;
+};
+static std::mutex g_watchMutex;
+static WatchReport g_watchReport;                    // (under g_watchMutex)
+
+static void stage2Disarm() {
+    g_stage2.reset(); g_stage2Active = false;
+    g_watch.reset();
+    std::lock_guard<std::mutex> lock(g_watchMutex);
+    g_watchReport = WatchReport{};
+}
+static void watchArm(const gainscan::Result &r, const gainstage2::Baseline *b) {
+    g_watch.reset(new gainwatch::Watch(gaintable::build(g_src->gainSteps()), r, b, g_s2Am));
+    g_watchSettled = g_watch->currentGain();
+    g_watchOff = 0;
+    std::lock_guard<std::mutex> lock(g_watchMutex);
+    g_watchReport.tune = g_s2Tune;
+}
 static void stage2Arm(const gainscan::Result &r, bool am) {
     g_stage2.reset(new gainstage2::Stage2(gaintable::build(g_src->gainSteps()), r, am));
+    g_watch.reset();
+    g_watchScan = r;
     g_s2Am = am;
     g_s2Tune = g_tuneGen.load();
     g_s2Bytes = g_s2SecBytes = g_s2Clip = g_s2Sq = 0;
     g_s2SliceN = 0;
     g_s2CarDb = -99.0f;
-    if (!am) g_s2Slice.assign((size_t)gainburst::FM_BURST_SAMPLES * 2, 0);
+    g_s2FloorDb = g_s2AmCarDb = g_s2SbDb = -99.0f;
+    g_s2Slice.assign((size_t)(am ? gainburst::AM_BURST_SAMPLES : gainburst::FM_BURST_SAMPLES) * 2, 0);
     g_stage2Active = true;
+}
+
+// The watchdog's second (S4): tick it, hand a change to the gain writer, copy its state out.
+static void watchTick(const gainwatch::Tick &k) {
+    // The tuner has another gain than the watchdog thinks (hidef_set_auto_gain()): start over from it.
+    // Two seconds in a row, so a write still under way doesn't count.
+    g_watchOff = k.gain != g_watch->currentGain() ? g_watchOff + 1 : 0;
+    if (g_watchOff >= 2) {
+        LOGI("auto-gain: watchdog starts over at %.1f dB", k.gain / 10.0f);
+        gainscan::Result r = g_watchScan;
+        r.gain = k.gain;
+        r.carDb = r.rmsDbfs = r.carFloorDb = -99.0f;
+        watchArm(r, nullptr);
+        return;
+    }
+    const int before = g_watch->currentGain();
+    const gainwatch::Action a = g_watch->tick(k);
+    if (a.line[0]) LOGI("auto-gain: %s (t=%.0f s)", a.line, k.t);
+    if (a.kind == gainwatch::Action::SET) {
+        GainJob j;
+        j.gain = a.gain;
+        switch (a.reason) {
+        case gainwatch::CLIP:        j.reason = HIDEF_GAIN_CLIP; break;
+        case gainwatch::OVERLOAD:    j.reason = HIDEF_GAIN_OVERLOAD; break;
+        case gainwatch::QUIET_UP:    j.reason = HIDEF_GAIN_QUIET_UP; break;
+        case gainwatch::NOSYNC_WALK: j.reason = HIDEF_GAIN_SYNC_WALK; break;
+        case gainwatch::TRY:         j.reason = HIDEF_GAIN_TRY; break;
+        case gainwatch::BACK:        j.reason = HIDEF_GAIN_BACK; break;
+        }
+        j.tuneGen = g_s2Tune;
+        std::snprintf(j.metrics, sizeof j.metrics, "%s", a.metrics);
+        gainWriterPost(j);
+    }
+    const int now = g_watch->currentGain();
+    const bool busy = g_watch->busy();
+    const gainwatch::Counts &c = g_watch->counts();
+    std::lock_guard<std::mutex> lock(g_watchMutex);
+    WatchReport &r = g_watchReport;
+    if (a.kind == gainwatch::Action::SET) {
+        r.sets++;
+        r.from = before;
+        r.to = a.gain;
+        r.walking = a.reason == gainwatch::NOSYNC_WALK;
+        r.berTrying = g_s2Am && a.reason == gainwatch::TRY;
+        r.why = r.walking ? HIDEF_WHY_WALKING : r.berTrying ? HIDEF_WHY_BER : busy ? HIDEF_WHY_TRYING : HIDEF_WHY_RULES;
+    }
+    if (!busy) {
+        r.walking = r.berTrying = false;
+        if (now != g_watchSettled) {                 // a change that stayed
+            (now < g_watchSettled ? r.downs : r.ups)++;
+            r.stays++;
+            r.lastFrom = g_watchSettled;
+            r.lastTo = now;
+            g_watchSettled = now;
+        }
+    }
+    r.trying = busy ? now : -1;
+    r.tries = c.w4;
+    r.kept = c.w4Kept;
+    r.tested = g_watch->lastWasTry();
+    r.stableS = g_watch->stableSeconds();
 }
 
 // Each block, at the end of onSamples() (the decoder has seen it). clipped / sq: onSamples' sums.
 static void stage2Samples(const unsigned char *buf, uint32_t len, unsigned long long clipped, unsigned long long sq) {
-    if (!g_stage2) return;
+    if (!g_stage2 && !g_watch) return;
     if (!g_gainAuto.load() || g_s2Tune != g_tuneGen.load()) {
-        LOGI("auto-gain: stage 2 stopped (gain set by hand)");
+        LOGI("auto-gain: %s stopped (gain set by hand)", g_stage2 ? "stage 2" : "watchdog");
         stage2Disarm();
         return;
     }
-    if (!g_s2Am && g_s2SliceN < g_s2Slice.size()) {  // FM carrier, as the scan reads it (+-100 kHz)
+    if (g_s2SliceN < g_s2Slice.size() && !(g_s2Am && g_stage2)) {   // the carrier etc., as the scan reads them
         const size_t take = std::min((size_t)len, g_s2Slice.size() - g_s2SliceN);
         std::memcpy(&g_s2Slice[g_s2SliceN], buf, take);
         g_s2SliceN += take;
-        if (g_s2SliceN == g_s2Slice.size()) {
+        if (g_s2SliceN == g_s2Slice.size() && g_s2Am) {
+            const gainburst::AmBurst b = gainburst::measureAm(g_s2Slice.data(), gainburst::AM_BURST_SAMPLES, (double)SAMPLE_RATE);
+            if (b.valid) { g_s2AmCarDb = b.carDb; g_s2FloorDb = b.cnDb; }
+        } else if (g_s2SliceN == g_s2Slice.size()) {
             const gainburst::FmBurst b = gainburst::measureFm(g_s2Slice.data(), gainburst::FM_BURST_SAMPLES, (double)SAMPLE_RATE);
             g_s2CarDb = b.valid ? b.carDb : -99.0f;
+            if (b.valid) {
+                g_s2FloorDb = b.carFloorDb;
+                if (!gainburst::isFmSpill(b.sbL, b.adjL, b.rip3L)) g_s2SbDb = b.sbL;
+                if (!gainburst::isFmSpill(b.sbU, b.adjU, b.rip3U)) g_s2SbDb = std::max(g_s2SbDb, b.sbU);
+            }
         }
     }
     g_s2Bytes += len; g_s2SecBytes += len; g_s2Clip += clipped; g_s2Sq += sq;
     if (g_s2SecBytes < S2_SECOND_BYTES) return;
 
-    gainstage2::Tick k;                              // one second of stream time
+    gainwatch::Tick k;                               // one second of stream time (stage 2 reads its part)
     k.t = (double)g_s2Bytes / (double)S2_SECOND_BYTES;
     k.gain = g_tunerTenths.load();
     k.clipRate = (float)((double)g_s2Clip / (double)g_s2SecBytes);
     const double rms = std::sqrt((double)g_s2Sq / (double)g_s2SecBytes) / 255.0;   // as sweepTakeLevels()
     k.rmsDbfs = rms > 0 ? (float)(20.0 * std::log10(rms)) : -99.0f;
-    k.carDb = g_s2Am ? -99.0f : g_s2CarDb;
+    k.carDb = g_s2Am ? g_s2AmCarDb : g_s2CarDb;      // (AM: -99 while stage 2 runs)
+    k.carFloorDb = g_s2Am ? -99.0f : g_s2FloorDb;
+    k.amCnDb = g_s2Am ? g_s2FloorDb : -99.0f;
+    k.quietDb = g_s2Am ? -99.0f : g_fmQuietDb.load();
+    k.cleanSbDb = g_s2SbDb;
+    k.hdDecoding = !(demodWanted() && g_audioSource.load() != SOURCE_AUTO);   // false = "Analog only"
     {
         std::lock_guard<std::mutex> lock(g_statusMutex);
         const DecoderStatus &st = g_status;
@@ -2006,8 +2114,9 @@ static void stage2Samples(const unsigned char *buf, uint32_t len, unsigned long 
     }
     g_s2SecBytes = g_s2Clip = g_s2Sq = 0;
     g_s2SliceN = 0;
-    g_s2CarDb = -99.0f;
+    g_s2CarDb = g_s2FloorDb = g_s2AmCarDb = g_s2SbDb = -99.0f;
 
+    if (!g_stage2) { watchTick(k); return; }
     const gainstage2::Action a = g_stage2->tick(k);
     if (a.line[0]) LOGI("auto-gain: %s (t=%.0f s)", a.line, k.t);
     if (a.kind == gainstage2::Action::SET) {
@@ -2020,7 +2129,16 @@ static void stage2Samples(const unsigned char *buf, uint32_t len, unsigned long 
     }
     if (a.kind == gainstage2::Action::DONE || g_stage2->done()) {
         LOGI("auto-gain: stage 2 final %.1f dB, %d probes", g_stage2->finalGain() / 10.0f, g_stage2->probes());
-        stage2Disarm();
+        const gainstage2::Baseline base = g_stage2->baseline();
+        const bool has = g_stage2->hasBaseline();
+        gainscan::Result r = g_watchScan;
+        if (g_stage2->finalGain() != r.gain) {       // a kept change: the scan's levels were another gain's
+            r.gain = g_stage2->finalGain();
+            r.carDb = r.rmsDbfs = r.carFloorDb = -99.0f;
+        }
+        g_stage2.reset();
+        watchArm(r, has ? &base : nullptr);
+        g_stage2Active = false;
     }
 }
 
@@ -3109,9 +3227,8 @@ int hidef_set_gain(int gainTenthsDb) {
 }
 
 // ======================= Milestone 10c: gain watchdog =======================
-// Its hands and eyes (the next three), and since step 2a-2 of the macOS port the
-// watchdog itself: hidef_watch_gain(), after them, with the rules in gainkeeper.hpp.
-// (Until then the watchdog was Kotlin: GainKeeper.kt, driven by RadioService once a second.)
+// Its hands and eyes (the next three), then hidef_watch_gain(), which reports what it did. The
+// watchdog itself runs on the streaming thread since 1.5.2 S4: watchTick(), rules in gainwatch.hpp.
 
 // Kotlin (RadioEngine): external fun takePeakMaxNative(): Float
 // The loudest block's peak (dBFS) since the last call, then starts over.
@@ -3140,7 +3257,7 @@ int *hidef_get_gain_steps(int *count) {
 // Must run on the engine thread (never at the same time as a tune).
 static int setAutoGain(int gainTenthsDb, int cause);
 int hidef_set_auto_gain(int gainTenthsDb) { return setAutoGain(gainTenthsDb, HIDEF_GAIN_WATCHDOG); }
-// The same, with why (the gain log): hidef_watch_gain() gives the keeper's reason.
+// The same, with why (the gain log).
 static int setAutoGain(int gainTenthsDb, int cause) {
     if (g_src == nullptr || !g_streaming || gainTenthsDb < 0) return -1;
     if (g_direct) return -1;                            // 14c: direct sampling - the tuner is off
@@ -3154,29 +3271,19 @@ static int setAutoGain(int gainTenthsDb, int cause) {
     return actual;
 }
 
-// ---- macOS port, step 2a-2: the watchdog runs in the engine ----
+// ---- what the watchdog did, for the apps ----
 //
-// Until build 46 this was RadioService.watchGain() in Kotlin, once a second on the app's main
-// thread: take the peak; the checks (auto gain, streaming); read the signal details (this file's
-// hidef_get_signal() text, parsed by Signal.parse); GainKeeper.tick(); a new gain set on the
-// engine thread with hidef_set_auto_gain(); and "remember this gain" once it had held a while.
-// hidef_watch_gain() does the same, in the same order, with the readings taken straight from the
-// engine - each one EXACTLY the value Kotlin parsed from the text (key by key below) - so the
-// port's proof (tools/harness/gainkeeperdiff.sh: the same readings in -> the same answers out)
-// carries over to the running app. The remembering itself stays in each app (Android's
-// GainMemory): the answer only says what may be remembered.
-// Control thread only: it sets the gain, and nobody else touches the keeper.
+// Until 1.5.2 S4 the rules ran in here (gainkeeper.hpp, once a second on the control thread). Now
+// watchTick() runs them on the streaming thread, once per second of samples, and this only reads
+// its report: a change since the last call, the state for the details screen, and whether the app
+// may remember the gain. The remembering itself stays in each app (Android's GainMemory).
+// Control thread only.
+static int g_watchSeenTune = -1;             // the tune (g_tuneGen) of the last call ...
+static int g_watchSeenSets = 0, g_watchSeenStays = 0;   // ... the changes it had seen ...
+static int64_t g_watchLastAtMs = 0;          // ... and when it saw the last one that stayed
 
-// The watchdog: a new one for each tune, from the tuner's gain steps, restarted at the first call
-// that sees the tune. (The app built one per session and called restart() on each tune - the
-// same thing: restart() resets everything a fresh one has; see gainkeeper.hpp.) nullptr until
-// the first tune is watched.
-static std::unique_ptr<gainkeeper::GainKeeper> g_keeper;
-static int g_keeperTune = -1;                // the tune (g_tuneGen) g_keeper was made for
-
-// RadioService's REMEMBER_GAIN_AFTER_MS: the gain unchanged this long on a station that
-// decodes -> the app may remember it for the next tune.
-static constexpr int64_t REMEMBER_GAIN_AFTER_MS = 20000;
+// The gain unchanged this long on a station that decodes -> the app may remember it.
+static constexpr int REMEMBER_GAIN_AFTER_S = 20;
 
 // A number as the app's Signal.parse() got it. hidef_get_signal() prints it with "%.1f" (MER,
 // FM quieting, the AM S-meter) or "%.6f" (BER), and Kotlin reads that text with toFloatOrNull().
@@ -3198,22 +3305,6 @@ static float shownAs6(double v, float orElse) {
     return std::strtof(b, nullptr);
 }
 
-// The watchdog's state for the details screen (MainActivity's "Watchdog" row read these from
-// the Kotlin keeper). Nothing yet = the defaults hidef_watch_gain() set.
-static void keeperState(hidef_gain_watch *w) {
-    if (!g_keeper) return;
-    w->downs = g_keeper->downs();
-    w->ups = g_keeper->ups();
-    w->lastFromTenths = g_keeper->lastFrom();
-    w->lastToTenths = g_keeper->lastTo();
-    w->lastAtMs = g_keeper->lastAtMs();
-    w->tries = g_keeper->tries();
-    w->kept = g_keeper->kept();
-    w->tryingToTenths = g_keeper->tryingTo();
-    w->walking = g_keeper->walking();
-    w->berTrying = g_keeper->berTrying();
-}
-
 static bool watchGain(int64_t nowMs, hidef_gain_watch *out) {
     hidef_gain_watch w{};                    // all 0 / false, then the "none"s:
     w.action = HIDEF_WATCH_OFF;
@@ -3222,114 +3313,72 @@ static bool watchGain(int64_t nowMs, hidef_gain_watch *out) {
     w.ber = -1.0f;
     w.freqHz = w.rememberTenths = w.rememberQuality = -1;
     w.lastFromTenths = w.lastToTenths = w.tryingToTenths = -1;
+    w.peakDbfs = hidef_take_peak_max();      // always, so each reading = 1 second
 
-    // Always take the peak, so each reading = 1 second (RadioService did it first thing too).
-    w.peakDbfs = hidef_take_peak_max();
-
-    // The checks. Kotlin: retuning || !s.gainAuto || s.gainDb < 0 || !isStreaming -> restart.
-    // "retuning" needs no check of its own here: a tune runs on this same control thread, so it
-    // is never under way during this call - and the next check sees that one happened.
-    // gain = Kotlin's Math.round(s.gainDb * 10): the text prints g_gainTenths / 10 as "%.1f", and
-    // that comes back as the same tenths for every gain from 0.0 to 100.0 dB (checked, 2a-2).
+    WatchReport r;
+    {
+        std::lock_guard<std::mutex> lock(g_watchMutex);
+        r = g_watchReport;
+    }
+    const int tune = g_tuneGen.load();
     const int gain = g_gainTenths.load();
     if (g_src == nullptr || !g_streaming.load() || !g_gainAuto.load() || gain < 0) {
-        if (g_keeper) g_keeper->restart(nowMs);   // a gain set by hand, stopping...: start over
-        keeperState(&w);
-        *out = w;
+        *out = w;                            // a gain set by hand, the tuner's AGC, not streaming
         return false;
     }
-    // A new tune since the last call: a new watchdog, started now. It reads from the next call on
-    // (as in the app, where the restart came from a call during the retune, the reading after it).
-    if (!g_keeper || g_keeperTune != g_tuneGen.load()) {
-        g_keeper.reset(new gainkeeper::GainKeeper(g_src->gainSteps()));
-        g_keeperTune = g_tuneGen.load();
-        g_keeper->restart(nowMs);
+    if (g_watchSeenTune != tune) {           // a new tune since the last call
+        g_watchSeenTune = tune;
+        g_watchSeenSets = g_watchSeenStays = 0;
+        g_watchLastAtMs = 0;
         w.action = HIDEF_WATCH_RESTARTED;
-        keeperState(&w);
         *out = w;
         return false;
     }
-    // 1.5.2 S3: stage 2 is still checking this tune's gain -> the watchdog waits, then starts fresh.
-    if (g_stage2Active.load()) {
-        g_keeper->restart(nowMs);
-        w.action = HIDEF_WATCH_STEADY;
-        keeperState(&w);
-        *out = w;
-        return false;
-    }
+    w.action = HIDEF_WATCH_STEADY;
 
-    // ---- the readings: Signal.parse(hidef_get_signal()) as RadioService handed it to tick() ----
-    // The same snapshot of the decoder status hidef_get_signal() takes.
     DecoderStatus st;
     {
         std::lock_guard<std::mutex> lock(g_statusMutex);
         st = g_status;
     }
-    const bool am = g_mode == NRSC5_MODE_AM;                    // "am=%d"            -> s.am
-    const bool noEffect = g_gainNoEffect.load();                // "gainNoEffect=%d"  -> s.gainNoEffect
-    // "gainQuality=%d" -> s.gainQuality (the text's own rule: the tune's HD figure while its gain is set)
-    const int quality = gain == g_gainSweptTenths.load() ? g_gainQuality.load() : -1;
-    const bool demodOn = demodWanted();                         // "demodOn=%d"       -> s.demodOn
-    const bool sourceAuto = g_audioSource.load() == SOURCE_AUTO;   // "audioSource=auto" -> s.auto
-    const float merLower = shownAs1(st.merLower, 0.0f);         // "merLower=%.1f"    -> s.merLower (default 0)
-    const float merUpper = shownAs1(st.merUpper, 0.0f);         // "merUpper=%.1f"    -> s.merUpper
-    const float ber = shownAs6(st.berCount > 0 ? st.ber : -1.0f, -1.0f);   // "ber=%.6f" -> s.ber
-    const float quietDb = shownAs1(g_fmQuietDb.load(), -99.0f); // "fmQuietDb=%.1f"   -> s.fmQuietDb (default -99)
-    // "amSnrDb=%.1f" -> s.amSnrDb: the text prints -99.0 while the analog AM is off (its amOn)
-    const float amSnrDb = am && demodOn ? shownAs1(g_amSnrDb.load(), -99.0f) : -99.0f;
-    w.merLower = merLower;
-    w.merUpper = merUpper;
-    w.ber = ber;
+    w.merLower = shownAs1(st.merLower, 0.0f);
+    w.merUpper = shownAs1(st.merUpper, 0.0f);
+    w.ber = shownAs6(st.berCount > 0 ? st.ber : -1.0f, -1.0f);
+    if (r.tune != tune) {                    // stage 2 is still checking this tune's gain
+        *out = w;
+        return false;
+    }
 
-    // RadioService's tick(), argument by argument (and its comments, in short):
-    const int newGain = g_keeper->tick(nowMs, gain, w.peakDbfs,
-        st.synced,                          // "locked=%d" -> s.locked (the raw sync state)
-        st.merCount,                        // "merCount=%d" -> s.merCount
-        merLower, merUpper,
-        g_gainSwept.load(),                 // "gainSwept=%d" -> s.gainSwept
-        !am,                                // fm: build 41, the FM-only rules ...
-        !(demodOn && !sourceAuto),          // hdDecoding: ... and rule 4 ("no sync -> lower") only
-                                            //   while the HD decoder runs (not "Analog only") ...
-        quietDb,                            // ... checked against the analog's quieting
-        am,                                 // build 42: the AM rules
-        // build 43, AM: the BER try (counter + latest reading), and rule 4's walk for a tune whose
-        // gain the search chose by its HD figure, checked against the AM carrier-to-noise. None of
-        // it where the gain does nothing (rtl_tcp on AM, build 32: "gainNoEffect").
-        am && !noEffect ? st.berCount : -1, // "berCount=%d" -> s.berCount
-        ber,
-        am && !noEffect && quality >= 0,    // amByHd
-        am ? amSnrDb : -99.0f);
-
-    if (newGain != gainkeeper::NO_CHANGE) {
-        // Why, in the app's old order: the walk, the BER try, a MER try ("trying": the keeper
-        // decides after ~5 s), else the rules.
-        w.why = g_keeper->walking() ? HIDEF_WHY_WALKING
-              : g_keeper->berTrying() ? HIDEF_WHY_BER
-              : g_keeper->tryingTo() >= 0 ? HIDEF_WHY_TRYING : HIDEF_WHY_RULES;
+    if (r.stays != g_watchSeenStays) { g_watchSeenStays = r.stays; g_watchLastAtMs = nowMs; }
+    w.downs = r.downs;
+    w.ups = r.ups;
+    w.lastFromTenths = r.lastFrom;
+    w.lastToTenths = r.lastTo;
+    w.lastAtMs = g_watchLastAtMs;
+    w.tries = r.tries;
+    w.kept = r.kept;
+    w.tryingToTenths = r.trying;
+    w.walking = r.walking;
+    w.berTrying = r.berTrying;
+    if (r.sets != g_watchSeenSets) {         // changed since the last call (the newest, if several)
+        g_watchSeenSets = r.sets;
         w.action = HIDEF_WATCH_CHANGED;
-        w.fromTenths = gain;
-        w.toTenths = newGain;
-        setAutoGain(newGain, g_keeper->lastCause());   // live, no gap (it also starts the next peak afresh)
-        keeperState(&w);
+        w.fromTenths = r.from;
+        w.toTenths = r.to;
+        w.why = r.why;
         *out = w;
         return true;
     }
-    w.action = HIDEF_WATCH_STEADY;
     // Happy for a while on a station that decodes -> the app may remember this gain for next time.
-    // Build 39, FM: only a gain that was TESTED - chosen by the tune's quality sweep or by a MER
-    // try that was kept (gainTrusted) - not one the peak rules moved to. (A gain the watchdog
-    // climbed to "because it was quiet" is how 103.5 KOST got a remembered gain that killed its
-    // HD, tune after tune.) AM: as before (build 42: the AM search doesn't use it - it measures on
-    // every tune - but it does no harm either).
-    if (st.synced && (am || g_keeper->gainTrusted()) && g_keeper->stableForMs(nowMs) >= REMEMBER_GAIN_AFTER_MS) {
+    // FM: only a gain that was TESTED (the tune's checks, or a try the watchdog kept).
+    const bool am = g_mode == NRSC5_MODE_AM;
+    if (st.synced && r.trying < 0 && (am || r.tested) && r.stableS >= REMEMBER_GAIN_AFTER_S) {
+        const int quality = gain == g_gainSweptTenths.load() ? g_gainQuality.load() : -1;
         w.remember = true;
         w.freqHz = g_tunedHz.load();
         w.rememberTenths = gain;
-        // Build 39a, FM: with the sweep's HD figure for this gain, or 0 = "tested" if a MER try
-        // moved it since - a tested gain needs no search next time (doAutoGainFm).
-        w.rememberQuality = am ? -1 : std::max(quality, 0);
+        w.rememberQuality = am ? -1 : std::max(quality, 0);   // FM: the tune's HD figure, or 0 = "tested"
     }
-    keeperState(&w);
     *out = w;
     return false;
 }
@@ -3352,7 +3401,7 @@ static std::string watchText(const hidef_gain_watch &w) {
     }
 }
 
-// The watchdog, once a second (engine.h). T3-pre: the body is watchGain() above, unchanged; this
+// The watchdog's report, once a second (engine.h). T3-pre: the body is watchGain() above; this
 // only notes what it did for the gain sweep's .csv.
 bool hidef_watch_gain(int64_t nowMs, hidef_gain_watch *out) {
     const bool changed = watchGain(nowMs, out);

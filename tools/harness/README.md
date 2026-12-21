@@ -784,20 +784,19 @@ recording without HD - silence on the sub-channel, the analog back on HD1 (`blen
 
     IQFILE=903.cu8 IQSTEP=1 PRINT=1 WAVOUT=out.wav build/apptest 90300000 2 9 0.01:prog:3 4:prog:0 7:prog:3
 
-## gainkeeperdiff: the gain watchdog in Kotlin and C++, side by side (macOS port, step 2a-1)
+## watchsim: the gain watchdog W1-W5 (1.5.2, step S4)
 
-The engine's C++ gain watchdog (`core/src/gainkeeper.hpp`) is a line-by-line port of the app's
-`GainKeeper.kt`. `gainkeeperdiff.sh` proves they decide the same: `gainkeeperdiff.py` plays a tuner
-and a station second by second (the peak, the HD's MER, sync and BER, the analog's quieting / C/N
-all depend on the gain; clips, fades, restarts, jumps in time) and gives every reading to both
-watchdogs at once - `gainkeeperdiff.kt` (the Kotlin file as it is) and `gainkeeperdiff.cpp` (the
-port). Their answers and everything the app reads from them must be identical every second; the
-answer is the next second's gain. Most runs round their readings as the app's text does (MER
-"11.6"), so averages land exactly on thresholds, where 32-bit against 64-bit arithmetic decides.
+The watchdog is `core/src/gainwatch.hpp` since 1.5.2: a pure state machine, one tick per second of
+samples, driven by `watchTick()` in engine.cpp after stage 2 (`gainstage2.hpp`) is done.
+`watchsim.cpp` plays it a made-up station second by second - fades, a +10 dB step, clips, sync loss,
+walking, marginal HD, no HD, the AM knee - ten cases, PASS or FAIL each:
 
-    cd tools/harness && sh gainkeeperdiff.sh [runs] [first seed]     # default 300 from seed 1
+    c++ -std=c++17 -O2 -I core/src tools/harness/watchsim.cpp -o watchsim && ./watchsim
 
-It needs kotlinc and java (by default those inside Android Studio on a Mac), clang++ and python3,
-and ends with how often each rule fired. 2026-12-03: 5,300 runs (6.3 million ticks) identical; a
-copy with the keep margin 0.49 dB instead of 0.5, and one summing averages in float instead of
-Kotlin's Double, were both caught at once.
+On real recordings `apptest` with `GAIN=auto` runs it too (log lines `auto-gain: watch: ...`). One
+recording doesn't answer a gain change, so a no-sync probe there looks like compression; give it
+level-scaled copies as GAINFILES for that.
+
+The old watchdog (`GainKeeper.kt`, its port `gainkeeper.hpp`) and its tools (`gainkeeperdiff`,
+`gainkeeperreplay`, `gainkeepertest`) were removed in this step; the sections above that name them
+are history (git has the files).

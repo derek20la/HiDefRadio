@@ -146,15 +146,13 @@ int *hidef_get_gain_steps(int *count);
 
 // ---- the gain watchdog (macOS port, step 2a-2) ----------------------------------------------
 //
-// While you listen, the watchdog keeps adjusting the AUTO gain: down when the dongle overloads,
-// up when it is quiet, and by trying the neighbouring gains' MER (FM) or BER (AM) - the rules
-// are in core/src/gainkeeper.hpp, a line-by-line port of the app's old GainKeeper.kt (proven
-// decision for decision: tools/harness/gainkeeperdiff.sh). A gain you set by hand is left alone.
-// Until step 2a-2 the app ran it (RadioService.watchGain()); now the engine does, so the Mac app
-// gets the same watchdog without writing it twice.
+// While you listen, the watchdog keeps adjusting the AUTO gain: down when the dongle clips or
+// overloads, up in a fade, and by trying a neighbouring gain while HD is marginal - rules W1-W5 in
+// core/src/gainwatch.hpp. A gain you set by hand is left alone. Since 1.5.2 it runs by itself on
+// the streaming thread, once per second of samples; hidef_watch_gain() reports what it did.
 //
-// Call hidef_watch_gain() once a second while the radio is on, from the control thread (it sets
-// the gain itself). nowMs = any steady millisecond clock (Android: SystemClock.elapsedRealtime());
+// Call hidef_watch_gain() once a second while the radio is on, from the control thread (the
+// gain is already set). nowMs = any steady millisecond clock (Android: SystemClock.elapsedRealtime());
 // the same clock every time - the answer's lastAtMs is on it too.
 
 // What one call did (hidef_gain_watch.action).

@@ -90,8 +90,8 @@ import java.util.concurrent.atomic.AtomicInteger
  * "quality sweep", engine.cpp); the watchdog doesn't climb above that gain on the peak
  * alone, and only a tested gain is remembered (GainKeeper.gainTrusted).
  * Build 46 (macOS port 2a-2): the watchdog runs in the engine (hidef_watch_gain; its rules are
- * core/src/gainkeeper.hpp, the C++ port of GainKeeper.kt), so the Mac app shares it; this
- * service still calls it once a second, logs its changes and keeps GainMemory.
+ * core/src/gainwatch.hpp since 1.5.2), so the Mac app shares it; this
+ * service still asks it once a second, logs its changes and keeps GainMemory.
  */
 class RadioService : Service() {
 
@@ -692,10 +692,10 @@ class RadioService : Service() {
      * hidef_watch_gain() in engine.cpp, which does what this function did until then, in the same
      * order: take the last second's peak, the checks (auto gain, streaming; a new tune = start
      * over), the tick with the signal readings - exactly the values Signal.parse() gave this
-     * function - and a new gain set live, no gap. The rules: core/src/gainkeeper.hpp, the C++ port
-     * of GainKeeper.kt (proven decision for decision: tools/harness/gainkeeperdiff.sh).
+     * function - and a new gain set live, no gap. Since 1.5.2 the watchdog ticks by itself on
+     * the streaming thread (the rules: core/src/gainwatch.hpp) and this call only fetches its report.
      *
-     * It sets the gain, so it is a control call: it runs on the engine thread, and this
+     * It is still a control call: it runs on the engine thread, and this
      * once-a-second tick (main thread) only posts it there -
      *  - not while retuning: the engine thread is busy with the tune, and the engine notices
      *    the new tune itself (before: GainKeeper.restart() on every tick of the retune);
