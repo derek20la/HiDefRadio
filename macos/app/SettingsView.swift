@@ -120,6 +120,10 @@ struct SettingsView: View {
             Text("Recent servers")
                 .font(.subheadline).foregroundStyle(.secondary)
                 .accessibilityAddTraits(.isHeader)
+            if recentServers.isEmpty {
+                Text("None yet - a server is added here after it connects.")
+                    .font(.callout).foregroundStyle(.secondary)
+            } else {
             List(selection: $recentPick) {
                 ForEach(recentServers, id: \.self) { entry in
                     Text(entry)
@@ -140,6 +144,7 @@ struct SettingsView: View {
             .onChange(of: recentPick) { _, pick in if let pick { tcpServer = pick } }
             .onAppear { recentPick = recentServers.contains(tcpServer) ? tcpServer : nil }
             .accessibilityLabel("Recent servers")
+            }
         }
     }
 
@@ -169,7 +174,7 @@ struct SettingsView: View {
                     Button("Look again") { Task { await look() } }
                 } else {
                     TextField("Server", text: $tcpServer, prompt: Text("192.168.1.20:1234"))
-                    if !recentServers.isEmpty { recentServerList }
+                    recentServerList                    // build 94: always there
                 }
             } header: {
                 Text("Source")

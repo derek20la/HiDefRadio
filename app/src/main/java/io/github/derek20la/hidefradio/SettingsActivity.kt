@@ -10,7 +10,6 @@ import android.text.format.DateUtils
 import android.text.format.Formatter
 import android.util.TypedValue
 import android.view.Gravity
-import android.view.View
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -128,12 +127,7 @@ class SettingsActivity : AppCompatActivity() {
 
             // --- 1.2: Source ---
             // The server's address: a URL-style keyboard, one line, a hint of what to type.
-            // 1.5.2: our own popup instead of the standard one - the same field, and under it the
-            // servers that connected lately (serverPopup).
-            findPreference<EditTextPreference>(Settings.KEY_TCP_HOST)?.setOnPreferenceClickListener { pref ->
-                serverPopup(pref as EditTextPreference)
-                true
-            }
+            // 1.5.2: the server popup is our own (onDisplayPreferenceDialog -> serverPopup).
             // The port: digits only, 1 .. 65535 (anything else is refused, the old value stays).
             findPreference<EditTextPreference>(Settings.KEY_TCP_PORT)?.let { pref ->
                 pref.setOnBindEditTextListener { edit ->
@@ -232,11 +226,18 @@ class SettingsActivity : AppCompatActivity() {
         /**
          * 1.5.2: the rtl_tcp server popup - the server field as before (it takes "host:port" too:
          * the port goes to the port setting), and under it "Recent servers", the last ones that
-         * connected (Settings.recentServers; hidden when there are none). Tap one = use it (saved,
+         * connected (Settings.recentServers; build 94: always there, "None yet" when empty). Tap one = use it (saved,
          * popup closed - the radio uses it at the next Start). Touch and hold = remove it, no
          * question (it comes back the next time it connects). TalkBack: "Recent server, host:port",
          * double-tap to use, the "Remove" action (the touch-and-hold one, renamed).
          */
+        // 1.5.2: the server's popup is serverPopup, INSTEAD of the standard one (build 93 opened both:
+        // a click listener runs after the standard popup is already shown - this is where it's shown).
+        override fun onDisplayPreferenceDialog(preference: Preference) {
+            if (preference.key == Settings.KEY_TCP_HOST && preference is EditTextPreference) serverPopup(preference)
+            else super.onDisplayPreferenceDialog(preference)
+        }
+
         private fun serverPopup(hostPref: EditTextPreference) {
             val ctx = requireContext()
             val density = resources.displayMetrics.density
@@ -282,10 +283,11 @@ class SettingsActivity : AppCompatActivity() {
                 ctx.theme.resolveAttribute(android.R.attr.selectableItemBackground, it, true)
             }.resourceId
             val recent = Settings.recentServers(ctx)
+            // Build 94: always shown (Derek: a section that comes and goes is confusing) - empty, it
+            // says how servers get there.
             fun showList() {
                 val any = Settings.recentServers(ctx).isNotEmpty()
-                header.visibility = if (any) View.VISIBLE else View.GONE
-                help.visibility = header.visibility
+                help.text = getString(if (any) R.string.recent_servers_help else R.string.recent_servers_none)
             }
             for (entry in recent) {
                 val row = TextView(ctx).apply {
@@ -304,9 +306,8 @@ class SettingsActivity : AppCompatActivity() {
                     Settings.removeRecentServer(ctx, entry)
                     column.removeView(row)
                     showList()
-                    // said by TalkBack (a live region) and shown, even when the list is now empty
-                    help.text = getString(R.string.recent_server_removed, entry)
-                    help.visibility = View.VISIBLE
+                    // said by TalkBack (a live region) and shown
+                    help.text = getString(R.string.recent_server_removed, entry) + "\n" + help.text
                     true
                 }
                 ViewCompat.replaceAccessibilityAction(row, AccessibilityNodeInfoCompat.AccessibilityActionCompat.ACTION_CLICK,

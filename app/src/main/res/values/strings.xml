@@ -142,6 +142,7 @@
     <string name="recent_server_remove">Remove</string>
     <string name="recent_server_removed">Removed %1$s</string>
     <string name="recent_servers_help">Tap one to use it, touch and hold to remove it.</string>
+    <string name="recent_servers_none">None yet - a server is added here after it connects.</string>
     <string name="setting_source_help">rtl_tcp: the dongle sits on a PC or Raspberry Pi running rtl_tcp, and the phone gets the samples over your Wi-Fi - the antenna can be anywhere, and the phone can charge while it plays. It needs a steady 24 Mbit/s, so use 5 GHz Wi-Fi or a wired server. This is the only thing the app uses the network for. On Android 17 and later, Android asks once for \"Nearby devices\" (local network access) the first time you start the radio this way. A dongle plugged into the phone always comes first.</string>
     <string name="tcp_connecting">Connecting to %1$s…</string>
     <!-- Build 35: a dongle plugged into the phone wins over rtl_tcp -->
