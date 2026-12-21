@@ -35,6 +35,7 @@
 #include "stationid.hpp"        // build 10: whose station is this? (RDS codes, call letters, the audio)
 #include "iqrecord.hpp"         // 1.3 (build 34): IQ recording - the samples, as they come, into a file
 #include "gainscan.hpp"         // 1.5.2 S2: the auto-gain at tune (gainburst.hpp, gaintable.hpp)
+#include "gainstage2.hpp"       // 1.5.2 S3: stage 2, one decoded check after the lock
 #include "gainkeeper.hpp"       // macOS port 2a-2: the gain watchdog's rules (was the app's GainKeeper.kt)
 #include "sweep.hpp"            // T3-pre (build 64): the gain sweep - its plan, names, sequencer, .csv rows
 
@@ -287,7 +288,12 @@ static void noteGain(int toTenths, bool autoGain, int cause) {
 // 1.5.2 S1 (C4): THE ONE PLACE the tuner's gain is written. Sets it (the source picks the nearest
 // step), reads back the step really set and queues the line, always - even when the gain stays the
 // same. Returns setGain()'s answer (0 = done). [metrics]: the figures behind it, or nullptr.
+// 1.5.2 S3: held around every tuner gain write, so the stage-2 gain writer (its own thread), a gain
+// set by hand and the watchdog never overlap (iqsource.hpp: one control call at a time). Recursive:
+// the writer holds it around its checks AND the write.
+static std::recursive_mutex g_gainCtlMutex;
 static int applyTunerGainLogged(int tenths, int reason, const char *metrics = nullptr) {
+    std::lock_guard<std::recursive_mutex> ctl(g_gainCtlMutex);
     const int rc = g_src->setGain(tenths);
     const int actual = rc == 0 ? g_src->gain() : tenths;
     const int from = g_tunerTenths.exchange(actual);
@@ -1502,7 +1508,7 @@ static gainscan::Reading readScanBurst(std::vector<uint8_t> &buf, bool am, int g
 // caller falls back to the tuner's AGC) or AUTO_GAIN_NO_EFFECT (rtl_tcp: the gain changes nothing;
 // the fallback gain is set). *byHd = picked by the HD figures; *quality = the pick's HD figure
 // (tenths of a dB, 0 without HD); *peakDbfs = the peak at the pick.
-static int doAutoGainScan(bool am, float *peakDbfs, bool *byHd, int *quality) {
+static int doAutoGainScan(bool am, float *peakDbfs, bool *byHd, int *quality, gainscan::Result *resOut) {
     *peakDbfs = 0.0f; *byHd = false; *quality = 0;
     const gaintable::Table t = gaintable::build(g_src->gainSteps());
     if (t.steps.empty()) { LOGE("auto-gain: the tuner has no gain steps"); return -1; }
@@ -1544,6 +1550,7 @@ static int doAutoGainScan(bool am, float *peakDbfs, bool *byHd, int *quality) {
     io.note = [](const char *text) { gainLogNote(text); };
 
     const gainscan::Result res = am ? gainscan::scanAm(t, io) : gainscan::scanFm(t, io);
+    if (resOut != nullptr) *resOut = res;                // 1.5.2 S3: stage 2 starts from it
     if (res.kind == gainscan::FAILED || res.gain < 0) {
         LOGE("auto-gain: scan failed after %d reads (%s)", res.reads, res.metrics);
         return -1;
@@ -1873,6 +1880,150 @@ static bool openHd() {
     return true;
 }
 
+// ======================= 1.5.2 S3: stage 2 - one decoded check after the lock =======================
+// gainstage2.hpp decides once per second of STREAM time (counted in samples, so harness replays are
+// deterministic), on the streaming thread, from the decoder's figures. It never writes the tuner
+// there: on a USB dongle onSamples() runs inside libusb's transfer callback, and a control transfer
+// from there can deadlock. Its gain changes go to the GAIN WRITER, a small thread of its own (started
+// and joined with the stream), which writes them through applyTunerGainLogged() - unless the tune
+// changed, the gain went to manual or the stream stopped meanwhile. Harness builds wait for each
+// write to finish before the next block: the same code path, no timing jitter.
+struct GainJob { int gain = -1, reason = 0, tuneGen = -1; char metrics[64] = {0}; };
+static std::mutex g_gwMutex;
+static std::condition_variable g_gwCv;
+static GainJob g_gwJob;
+static bool g_gwHas = false, g_gwBusy = false, g_gwStop = false;
+static std::thread g_gwThread;
+
+static void gainWriterMain() {
+    std::unique_lock<std::mutex> lk(g_gwMutex);
+    for (;;) {
+        g_gwCv.wait(lk, [] { return g_gwHas || g_gwStop; });
+        if (g_gwStop) { g_gwHas = false; g_gwCv.notify_all(); return; }
+        const GainJob j = g_gwJob;
+        g_gwHas = false;
+        g_gwBusy = true;
+        lk.unlock();
+        {
+            std::lock_guard<std::recursive_mutex> ctl(g_gainCtlMutex);
+            if (j.tuneGen == g_tuneGen.load() && g_gainAuto.load() && g_streaming.load() && g_src != nullptr && !g_direct.load()) {
+                applyTunerGainLogged(j.gain, j.reason, j.metrics[0] ? j.metrics : nullptr);
+                noteGain(g_src->gain(), true, j.reason);
+                g_peakMax = -99.0f;                       // the watchdog measures the new gain afresh
+            } else {
+                LOGI("auto-gain: stage 2 write to %.1f dB dropped (tune or mode changed)", j.gain / 10.0f);
+            }
+        }
+        lk.lock();
+        g_gwBusy = false;
+        g_gwCv.notify_all();
+    }
+}
+static void gainWriterStart() {
+    { std::lock_guard<std::mutex> lk(g_gwMutex); g_gwHas = g_gwBusy = g_gwStop = false; }
+    g_gwThread = std::thread(gainWriterMain);
+}
+static void gainWriterStop() {                       // after the stream thread: nothing posts any more
+    if (!g_gwThread.joinable()) return;
+    { std::lock_guard<std::mutex> lk(g_gwMutex); g_gwStop = true; }
+    g_gwCv.notify_all();
+    g_gwThread.join();
+}
+static void gainWriterPost(const GainJob &j) {
+    std::unique_lock<std::mutex> lk(g_gwMutex);
+    if (g_gwStop || !g_gwThread.joinable()) return;
+    g_gwJob = j;                                     // a newer job replaces one not yet taken
+    g_gwHas = true;
+    g_gwCv.notify_all();
+#ifdef HIDEF_HARNESS
+    g_gwCv.wait(lk, [] { return (!g_gwHas && !g_gwBusy) || g_gwStop; });
+#endif
+}
+
+// Stage 2's state: set by the tune (stream stopped), then the streaming thread's alone.
+static std::unique_ptr<gainstage2::Stage2> g_stage2;
+static std::atomic<bool> g_stage2Active{false};      // the watchdog waits while true
+static int g_s2Tune = -1;
+static bool g_s2Am = false;
+static unsigned long long g_s2Bytes = 0, g_s2SecBytes = 0, g_s2Clip = 0, g_s2Sq = 0;
+static std::vector<uint8_t> g_s2Slice;               // FM: the first 50 ms of each second
+static size_t g_s2SliceN = 0;
+static float g_s2CarDb = -99.0f;
+static const unsigned long long S2_SECOND_BYTES = 2ull * SAMPLE_RATE;
+
+static void stage2Disarm() { g_stage2.reset(); g_stage2Active = false; }
+static void stage2Arm(const gainscan::Result &r, bool am) {
+    g_stage2.reset(new gainstage2::Stage2(gaintable::build(g_src->gainSteps()), r, am));
+    g_s2Am = am;
+    g_s2Tune = g_tuneGen.load();
+    g_s2Bytes = g_s2SecBytes = g_s2Clip = g_s2Sq = 0;
+    g_s2SliceN = 0;
+    g_s2CarDb = -99.0f;
+    if (!am) g_s2Slice.assign((size_t)gainburst::FM_BURST_SAMPLES * 2, 0);
+    g_stage2Active = true;
+}
+
+// Each block, at the end of onSamples() (the decoder has seen it). clipped / sq: onSamples' sums.
+static void stage2Samples(const unsigned char *buf, uint32_t len, unsigned long long clipped, unsigned long long sq) {
+    if (!g_stage2) return;
+    if (!g_gainAuto.load() || g_s2Tune != g_tuneGen.load()) {
+        LOGI("auto-gain: stage 2 stopped (gain set by hand)");
+        stage2Disarm();
+        return;
+    }
+    if (!g_s2Am && g_s2SliceN < g_s2Slice.size()) {  // FM carrier, as the scan reads it (+-100 kHz)
+        const size_t take = std::min((size_t)len, g_s2Slice.size() - g_s2SliceN);
+        std::memcpy(&g_s2Slice[g_s2SliceN], buf, take);
+        g_s2SliceN += take;
+        if (g_s2SliceN == g_s2Slice.size()) {
+            const gainburst::FmBurst b = gainburst::measureFm(g_s2Slice.data(), gainburst::FM_BURST_SAMPLES, (double)SAMPLE_RATE);
+            g_s2CarDb = b.valid ? b.carDb : -99.0f;
+        }
+    }
+    g_s2Bytes += len; g_s2SecBytes += len; g_s2Clip += clipped; g_s2Sq += sq;
+    if (g_s2SecBytes < S2_SECOND_BYTES) return;
+
+    gainstage2::Tick k;                              // one second of stream time
+    k.t = (double)g_s2Bytes / (double)S2_SECOND_BYTES;
+    k.gain = g_tunerTenths.load();
+    k.clipRate = (float)((double)g_s2Clip / (double)g_s2SecBytes);
+    const double rms = std::sqrt((double)g_s2Sq / (double)g_s2SecBytes) / 255.0;   // as sweepTakeLevels()
+    k.rmsDbfs = rms > 0 ? (float)(20.0 * std::log10(rms)) : -99.0f;
+    k.carDb = g_s2Am ? -99.0f : g_s2CarDb;
+    {
+        std::lock_guard<std::mutex> lock(g_statusMutex);
+        const DecoderStatus &st = g_status;
+        k.synced = st.synced;
+        k.merLower = st.merLower; k.merUpper = st.merUpper; k.merCount = st.merCount;
+        k.berSum = st.berSum; k.berCount = st.berCount;
+        const int p = g_program.load();
+        if (p >= 0 && p < MAX_PROGRAMS) k.crcErrors = st.programs[p].crcErrors;
+        const AmFigures &a = st.amTotal;
+        k.am.frames = a.frames; k.am.p3Frames = a.p3Frames;
+        k.am.p1Bits = a.p1Bits; k.am.p1Errors = a.p1Errors; k.am.p3Bits = a.p3Bits; k.am.p3Errors = a.p3Errors;
+        for (int g = 0; g < 4; g++) { k.am.merErr[g] = a.merErr[g]; k.am.merCount[g] = a.merCount[g]; }
+        for (int c = 0; c < 2; c++) { k.am.pkt[c] = a.pkt[c]; k.am.pktOk[c] = a.pktOk[c]; }
+    }
+    g_s2SecBytes = g_s2Clip = g_s2Sq = 0;
+    g_s2SliceN = 0;
+    g_s2CarDb = -99.0f;
+
+    const gainstage2::Action a = g_stage2->tick(k);
+    if (a.line[0]) LOGI("auto-gain: %s (t=%.0f s)", a.line, k.t);
+    if (a.kind == gainstage2::Action::SET) {
+        GainJob j;
+        j.gain = a.gain;
+        j.reason = a.reason == gainstage2::KNEE ? HIDEF_GAIN_KNEE : a.reason == gainstage2::TRIM ? HIDEF_GAIN_TRIM : HIDEF_GAIN_BACK;
+        j.tuneGen = g_s2Tune;
+        std::snprintf(j.metrics, sizeof j.metrics, "%s", a.metrics);
+        gainWriterPost(j);
+    }
+    if (a.kind == gainstage2::Action::DONE || g_stage2->done()) {
+        LOGI("auto-gain: stage 2 final %.1f dB, %d probes", g_stage2->finalGain() / 10.0f, g_stage2->probes());
+        stage2Disarm();
+    }
+}
+
 // The source calls this every time a block of samples arrives (build 17: iq::Source::stream;
 // for the USB dongle that is librtlsdr, about 6 times per second, 262,144 bytes each). It runs on the
 // streaming thread, so it must be quick.
@@ -1996,6 +2147,7 @@ static void onSamples(unsigned char *buf, uint32_t len, void * /* ctx */) {
     // sleeps between blocks and the phone clocks its core up while it works; a reading taken
     // at the start of the work shows the idle speed, not the speed the work was done at.
     if (len > 0) g_coreMeter.add(len / 2.0 / SAMPLE_RATE * 1000.0);
+    stage2Samples(buf, len, clipped, sq);    // 1.5.2 S3: stage 2's once-a-second check (if armed)
 }
 
 // Body of the streaming thread. The source's stream() (USB: rtlsdr_read_async) only returns
@@ -2236,6 +2388,7 @@ char *hidef_start_stream(int freqHz, int gainTenthsDb, int hintTenthsDb, int hin
     std::string gainText;
     char gbuf[96];
     gainLogTune(true);                                    // 1.5.2 S1 (C4): this tune's own log lines start
+    stage2Disarm();                                       // 1.5.2 S3: only an Auto pick below arms it
     g_gainNoEffect = false;                               // build 32: found out afresh on every tune
     g_gainSwept = false;                                  // build 39: likewise
     g_gainQuality = -1; g_gainSweptTenths = -1;           // build 39a
@@ -2263,7 +2416,8 @@ char *hidef_start_stream(int freqHz, int gainTenthsDb, int hintTenthsDb, int hin
         const bool am = freqHz < AM_BELOW_HZ;
         bool amByHd = false;
         int quality = 0;
-        int chosen = doAutoGainScan(am, &peak, &amByHd, &quality);
+        gainscan::Result scanRes;
+        int chosen = doAutoGainScan(am, &peak, &amByHd, &quality, &scanRes);
         const bool swept = chosen >= 0 && (am || amByHd);
         if (chosen == AUTO_GAIN_NO_EFFECT) {
             gainText = "gain has no effect (the server's dongle is probably in direct sampling; fallback gain set)";
@@ -2279,6 +2433,7 @@ char *hidef_start_stream(int freqHz, int gainTenthsDb, int hintTenthsDb, int hin
             gainText = gbuf;
             g_gainSwept = swept;                          // build 39 (build 42: AM too)
             if (swept) { g_gainQuality = am && !amByHd ? -1 : quality; g_gainSweptTenths = chosen; }   // build 39a
+            stage2Arm(scanRes, am);                       // 1.5.2 S3: the decoded check after the lock
         }
         noteGain(chosen, true, HIDEF_GAIN_TUNE);          // 9d (-1 = tuner AGC)
         g_gainRemembered = usedHint;                      // M10c
@@ -2376,6 +2531,7 @@ char *hidef_start_stream(int freqHz, int gainTenthsDb, int hintTenthsDb, int hin
     g_bytes = 0;
     g_level = 0.0f;
     g_streaming = true;
+    gainWriterStart();                       // 1.5.2 S3: stage 2's tuner writes (never from the sample callback)
     g_streamThread = std::thread(streamThreadMain);
     sweepStreamStarted();                    // T3-pre: a gain sweep's step 0 records from here (else nothing)
 
@@ -2393,6 +2549,8 @@ static void stopStreaming() {
         g_streamThread.join();   // wait until the source's stream() has returned
         LOGI("streaming thread stopped");
     }
+    gainWriterStop();            // 1.5.2 S3: nothing posts any more; a write under way ends first
+    stage2Disarm();
     g_streaming = false;
 
     // 1.3: no more samples -> an IQ recording ends here, with everything it got in the file.
@@ -2940,6 +3098,7 @@ char *hidef_get_signal(void) {
 int hidef_set_gain(int gainTenthsDb) {
     if (g_src == nullptr || gainTenthsDb < 0) return -1;
     if (g_direct) return -1;                            // 14c: direct sampling - the tuner is off
+    std::lock_guard<std::recursive_mutex> ctl(g_gainCtlMutex);   // 1.5.2 S3: never between the gain writer's check and write
     g_src->setGainMode(true);                           // manual gain
     applyTunerGainLogged(gainTenthsDb, HIDEF_GAIN_HAND);
     int actual = g_src->gain();
@@ -2985,6 +3144,7 @@ int hidef_set_auto_gain(int gainTenthsDb) { return setAutoGain(gainTenthsDb, HID
 static int setAutoGain(int gainTenthsDb, int cause) {
     if (g_src == nullptr || !g_streaming || gainTenthsDb < 0) return -1;
     if (g_direct) return -1;                            // 14c: direct sampling - the tuner is off
+    std::lock_guard<std::recursive_mutex> ctl(g_gainCtlMutex);   // 1.5.2 S3
     int before = g_gainTenths.load();
     applyTunerGainLogged(gainTenthsDb, cause);          // still in manual mode since doAutoGain
     int actual = g_src->gain();
@@ -3085,6 +3245,14 @@ static bool watchGain(int64_t nowMs, hidef_gain_watch *out) {
         g_keeperTune = g_tuneGen.load();
         g_keeper->restart(nowMs);
         w.action = HIDEF_WATCH_RESTARTED;
+        keeperState(&w);
+        *out = w;
+        return false;
+    }
+    // 1.5.2 S3: stage 2 is still checking this tune's gain -> the watchdog waits, then starts fresh.
+    if (g_stage2Active.load()) {
+        g_keeper->restart(nowMs);
+        w.action = HIDEF_WATCH_STEADY;
         keeperState(&w);
         *out = w;
         return false;

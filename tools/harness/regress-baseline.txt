@@ -1,6 +1,6 @@
 # run: regress.sh, 2026-12-21
-# run: commit b3277f1 (+ uncommitted changes)
-# run: engine sources eed04416eb99ceb8 (engine.cpp + *.hpp + engine.h + jni.cpp)
+# run: commit 3f2c1e9 (+ uncommitted changes)
+# run: engine sources 91fbc4d3ddcca97f (engine.cpp + *.hpp + engine.h + jni.cpp)
 # run: recordings (local folder)
 # build: Apple clang version 21.0.0 (clang-2100.4.1.1)
 # build: nrsc5: gcc -O2 -w -std=gnu11 -D_GNU_SOURCE -DHAVE_FAAD2 -DUSE_FAAD2; apptest: clang++ -std=c++17 -O2 -w -DHIDEF_HARNESS -I stub -I nrsc5/include -I rtl-sdr-blog/include; tests: clang++ -std=c++17 -O2 (mkhdgap, mkcochannel -O3) -w
@@ -43,7 +43,7 @@ d7536f4b3017b83c6dfda982ecb980246ca7041ed6ceeb6382e79055e0755453  kbrt-auto.err
 f20f4a28b65d158fda2fa9b454a1a5ce7f5ad60e0a9b179015e8e7f693a51c48  kklq-nodrift.err
 5e73872d703dfd7e9dad5ba4f7f294372229bcecd48174bff5ba7d77269894d4  kmzt-auto.err
 08d5d82d18961adfb87b1fc661c156341fadaf98e1aa6025ae4d8fe4a2ceaf4c  kmzt-hd.err
-0879519788a25ac590461665cccf849436b3b8dce1641a5e5ea02664065dd7e9  kost-again.err
+6d8cd70efc4e3f5d6b898270af3de02ef24757ced618774489dee9126c896346  kost-again.err
 6d3ae2f91cd27fa6503512fb85bf88db92e6dd1fad83027360a9071514c20078  kost-analog.err
 f4d1cc36b854b05321c3deb004d5c8a24c2e8d267c646c88d7e992ace3f6a261  kost-auto.err
 2ee3b5c0d31ea7b1be1ef84d57ebd7f2851d4d7d3cba72b5df6d08cf0a7b46d1  kost-hd.err

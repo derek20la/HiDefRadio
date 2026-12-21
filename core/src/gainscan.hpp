@@ -541,16 +541,24 @@ struct Scanner {
             }
 
             // Carrier slope strictly over >= 5.0 dB stride, both cars > -48 dBFS (C22).
+            // A subsequent clearly linear climb clears any earlier false knee from uneven low steps or noise.
             const int prev = nearestBelowMinDg(pts, b.gain, 50);
             if (prev >= 0 && carOf(pts[(size_t)prev], am) > -48.0f && carOf(b, am) > -48.0f) {
+                const float dCar = carOf(b, am) - carOf(pts[(size_t)prev], am);
                 const float dg = (float)(b.gain - pts[(size_t)prev].gain) * 0.1f;
-                const float sCar = (carOf(b, am) - carOf(pts[(size_t)prev], am)) / dg;
-                if (!am && sCar < 0.55f && fmKnee == NO_KNEE)
-                    fmKnee = b.gain;
-                if (am && sCar < 0.50f && amKnee == NO_KNEE)
-                    amKnee = pts[(size_t)prev].gain;
-                if (am && sCar < 0.60f && amAnalogKnee == NO_KNEE)
-                    amAnalogKnee = b.gain;
+                const float sCar = dCar / dg;
+                if (sCar >= 0.70f && dCar >= 3.0f) {
+                    fmKnee = NO_KNEE;
+                    amKnee = NO_KNEE;
+                    amAnalogKnee = NO_KNEE;
+                } else {
+                    if (!am && sCar < 0.55f && fmKnee == NO_KNEE)
+                        fmKnee = b.gain;
+                    if (am && sCar < 0.50f && amKnee == NO_KNEE)
+                        amKnee = pts[(size_t)prev].gain;
+                    if (am && sCar < 0.60f && amAnalogKnee == NO_KNEE)
+                        amAnalogKnee = b.gain;
+                }
             }
 
             if (am) {
