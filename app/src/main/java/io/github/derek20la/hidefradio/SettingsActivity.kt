@@ -8,6 +8,11 @@ import android.os.Bundle
 import android.text.InputType
 import android.text.format.DateUtils
 import android.text.format.Formatter
+import android.util.TypedValue
+import android.view.Gravity
+import android.view.View
+import android.widget.EditText
+import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
@@ -16,6 +21,7 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.pm.PackageInfoCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.accessibility.AccessibilityNodeInfoCompat
 import androidx.preference.EditTextPreference
 import androidx.preference.ListPreference
 import androidx.preference.Preference
@@ -122,10 +128,11 @@ class SettingsActivity : AppCompatActivity() {
 
             // --- 1.2: Source ---
             // The server's address: a URL-style keyboard, one line, a hint of what to type.
-            findPreference<EditTextPreference>(Settings.KEY_TCP_HOST)?.setOnBindEditTextListener { edit ->
-                edit.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
-                edit.setSingleLine()
-                edit.hint = getString(R.string.setting_tcp_host_hint)
+            // 1.5.2: our own popup instead of the standard one - the same field, and under it the
+            // servers that connected lately (serverPopup).
+            findPreference<EditTextPreference>(Settings.KEY_TCP_HOST)?.setOnPreferenceClickListener { pref ->
+                serverPopup(pref as EditTextPreference)
+                true
             }
             // The port: digits only, 1 .. 65535 (anything else is refused, the old value stays).
             findPreference<EditTextPreference>(Settings.KEY_TCP_PORT)?.let { pref ->
@@ -222,6 +229,103 @@ class SettingsActivity : AppCompatActivity() {
         }
 
         /** 1.3: "Music/HiDef Radio - tap to choose another." or "Not chosen yet ..." */
+        /**
+         * 1.5.2: the rtl_tcp server popup - the server field as before (it takes "host:port" too:
+         * the port goes to the port setting), and under it "Recent servers", the last ones that
+         * connected (Settings.recentServers; hidden when there are none). Tap one = use it (saved,
+         * popup closed - the radio uses it at the next Start). Touch and hold = remove it, no
+         * question (it comes back the next time it connects). TalkBack: "Recent server, host:port",
+         * double-tap to use, the "Remove" action (the touch-and-hold one, renamed).
+         */
+        private fun serverPopup(hostPref: EditTextPreference) {
+            val ctx = requireContext()
+            val density = resources.displayMetrics.density
+            fun dp(v: Int) = (v * density).toInt()
+            val portPref = findPreference<EditTextPreference>(Settings.KEY_TCP_PORT)
+
+            val column = LinearLayout(ctx).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(24), dp(8), dp(24), dp(8))
+            }
+            val edit = EditText(ctx).apply {
+                inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+                setSingleLine()
+                hint = getString(R.string.setting_tcp_host_hint)
+                setText(hostPref.text.orEmpty())
+                setSelection(text.length)
+            }
+            column.addView(edit)
+
+            val header = TextView(ctx).apply {
+                text = getString(R.string.recent_servers)
+                setTextAppearance(android.R.style.TextAppearance_Material_Body2)
+                setPadding(0, dp(16), 0, 0)
+                ViewCompat.setAccessibilityHeading(this, true)
+            }
+            val help = TextView(ctx).apply {
+                text = getString(R.string.recent_servers_help)
+                setTextAppearance(android.R.style.TextAppearance_Material_Caption)
+                setPadding(0, dp(2), 0, dp(4))
+                ViewCompat.setAccessibilityLiveRegion(this, ViewCompat.ACCESSIBILITY_LIVE_REGION_POLITE)
+            }
+            column.addView(header)
+            column.addView(help)
+
+            val dialog = MaterialAlertDialogBuilder(ctx)
+                .setTitle(hostPref.title)
+                .setView(ScrollView(ctx).apply { addView(column) })
+                .setPositiveButton(android.R.string.ok) { _, _ -> useServer(hostPref, portPref, edit.text.toString()) }
+                .setNegativeButton(android.R.string.cancel, null)
+                .create()
+
+            val ripple = TypedValue().also {
+                ctx.theme.resolveAttribute(android.R.attr.selectableItemBackground, it, true)
+            }.resourceId
+            val recent = Settings.recentServers(ctx)
+            fun showList() {
+                val any = Settings.recentServers(ctx).isNotEmpty()
+                header.visibility = if (any) View.VISIBLE else View.GONE
+                help.visibility = header.visibility
+            }
+            for (entry in recent) {
+                val row = TextView(ctx).apply {
+                    text = entry
+                    setTextAppearance(android.R.style.TextAppearance_Material_Subhead)
+                    minHeight = dp(48)
+                    gravity = Gravity.CENTER_VERTICAL
+                    setBackgroundResource(ripple)
+                    contentDescription = getString(R.string.recent_server_row, entry)
+                }
+                row.setOnClickListener {
+                    useServer(hostPref, portPref, entry)
+                    dialog.dismiss()
+                }
+                row.setOnLongClickListener {
+                    Settings.removeRecentServer(ctx, entry)
+                    column.removeView(row)
+                    showList()
+                    // said by TalkBack (a live region) and shown, even when the list is now empty
+                    help.text = getString(R.string.recent_server_removed, entry)
+                    help.visibility = View.VISIBLE
+                    true
+                }
+                ViewCompat.replaceAccessibilityAction(row, AccessibilityNodeInfoCompat.AccessibilityActionCompat.ACTION_CLICK,
+                    getString(R.string.recent_server_use), null)
+                ViewCompat.replaceAccessibilityAction(row, AccessibilityNodeInfoCompat.AccessibilityActionCompat.ACTION_LONG_CLICK,
+                    getString(R.string.recent_server_remove), null)
+                column.addView(row)
+            }
+            showList()
+            dialog.show()
+        }
+
+        /** Saves "host", "host:port" or "[v6]:port" as the server (and its port, if one is given). */
+        private fun useServer(hostPref: EditTextPreference, portPref: EditTextPreference?, text: String) {
+            val (host, port) = Settings.splitServer(text)
+            if (hostPref.callChangeListener(host)) hostPref.text = host
+            if (port != null && portPref != null && portPref.callChangeListener(port.toString())) portPref.text = port.toString()
+        }
+
         private fun updateFolderSummary() {
             val name = Recordings.folderName(requireContext())
             findPreference<Preference>(Settings.KEY_REC_FOLDER)?.summary =

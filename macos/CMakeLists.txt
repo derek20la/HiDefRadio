@@ -164,6 +164,7 @@ add_executable(HiDefRadio MACOSX_BUNDLE
         app/AboutView.swift
         app/FmBand.swift
         app/LocalNetwork.swift
+        app/RecentServers.swift
         ${HIDEF_STATION_FILES}
         ${HIDEF_FONT_FILES}
         ${HIDEF_LICENSE_FILES}

@@ -335,6 +335,7 @@ class RadioService : Service() {
                 } else {
                     tcpOpen = true
                     dongleInfo = report
+                    Settings.addRecentServer(this, host, port)   // 1.5.2: the popup's "Recent servers"
                     startPlaying()
                 }
             }

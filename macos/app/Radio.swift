@@ -254,6 +254,7 @@ final class Radio {
                 Task { @MainActor in self.failed("Core Audio output failed (\(err)).") }
                 return
             }
+            if source.tcp { RecentServers.add(host: source.host, port: source.port) }   // 1.5.2
             let steps = Radio.tunerGainSteps()                  // build 48: for the Settings' gain menu
             // Not stopped or retuned meanwhile? (A newer tune queued after this job tunes itself.)
             let tuned = seq.withLock({ $0 }) == my ? Radio.startStream(hz, settings, hint) : ""

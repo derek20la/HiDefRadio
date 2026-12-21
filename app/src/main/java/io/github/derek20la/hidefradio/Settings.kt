@@ -176,6 +176,61 @@ object Settings {
     fun tcpPort(context: Context): Int =
         prefs(context).getString(KEY_TCP_PORT, "")?.trim()?.toIntOrNull()?.takeIf { it in 1..65535 } ?: DEFAULT_TCP_PORT
 
+    /**
+     * 1.5.2: the last rtl_tcp servers that connected ("host:port", newest first, no repeats, at
+     * most [RECENT_SERVERS_MAX]) - the "Recent servers" list in the server popup. Kept in their
+     * own file (recent_servers.xml), which the backup rules leave out: the addresses stay on the
+     * phone. Never logged.
+     */
+    const val RECENT_SERVERS_MAX = 5
+    private const val RECENT_FILE = "recent_servers"
+    private const val RECENT_KEY = "list"
+
+    private fun recentPrefs(context: Context): SharedPreferences =
+        context.getSharedPreferences(RECENT_FILE, Context.MODE_PRIVATE)
+
+    fun recentServers(context: Context): List<String> =
+        recentPrefs(context).getString(RECENT_KEY, "").orEmpty().split('\n').filter { it.isNotBlank() }
+
+    /** "host:port" for the list; an IPv6 address in brackets ("[fe80::1]:1234"). */
+    fun serverText(host: String, port: Int): String =
+        if (host.contains(':')) "[$host]:$port" else "$host:$port"
+
+    /**
+     * Splits "host", "host:port" or "[v6]:port" into the host and the port (null = no port given).
+     * A bare IPv6 address (more than one ':') is all host.
+     */
+    fun splitServer(text: String): Pair<String, Int?> {
+        val t = text.trim()
+        if (t.startsWith("[")) {
+            val close = t.indexOf(']')
+            if (close > 0) {
+                val host = t.substring(1, close)
+                val port = t.substring(close + 1).removePrefix(":").toIntOrNull()?.takeIf { it in 1..65535 }
+                return host to port
+            }
+        }
+        val colon = t.lastIndexOf(':')
+        if (colon > 0 && t.indexOf(':') == colon) {
+            val port = t.substring(colon + 1).toIntOrNull()?.takeIf { it in 1..65535 }
+            if (port != null) return t.substring(0, colon) to port
+        }
+        return t to null
+    }
+
+    /** A connection worked: [host]:[port] goes to the top of the list. */
+    fun addRecentServer(context: Context, host: String, port: Int) {
+        if (host.isBlank()) return
+        val entry = serverText(host.trim(), port)
+        val list = (listOf(entry) + recentServers(context).filter { it != entry }).take(RECENT_SERVERS_MAX)
+        recentPrefs(context).edit().putString(RECENT_KEY, list.joinToString("\n")).apply()
+    }
+
+    fun removeRecentServer(context: Context, entry: String) {
+        val list = recentServers(context).filter { it != entry }
+        recentPrefs(context).edit().putString(RECENT_KEY, list.joinToString("\n")).apply()
+    }
+
     fun amDeemphasis(context: Context): Boolean = prefs(context).getBoolean(KEY_AM_DEEMPH, true)
 
     /** 1.3: what the ⏺ button records - REC_AUDIO (default), REC_IQ or REC_BOTH. */

@@ -21,6 +21,7 @@ enum Prefs {
     static let source = "source"            // "usb" or "tcp"
     static let dongle = "dongle"            // the dongle's number (as hidef_list_dongles numbers them)
     static let tcpServer = "tcpServer"      // "host:port" of an rtl_tcp server
+    static let tcpRecent = "tcpRecent"      // 1.5.2: the last servers that connected (RecentServers.swift)
     static let gainAuto = "gainAuto"        // true = automatic: the gain search at each tune + the watchdog
     static let gainTenths = "gainTenths"    // the manual gain, tenths of a dB (one of the tuner's steps)
     static let gainSteps = "gainSteps"      // the last dongle's gain steps (Radio.gainSteps)
@@ -73,6 +74,9 @@ struct SettingsView: View {
     @AppStorage(Prefs.source) private var source = Prefs.defaultSource
     @AppStorage(Prefs.dongle) private var dongle = 0
     @AppStorage(Prefs.tcpServer) private var tcpServer = ""
+    @AppStorage(Prefs.tcpRecent) private var tcpRecent = ""             // 1.5.2 (RecentServers.swift)
+    @State private var recentPick: String?
+    private var recentServers: [String] { RecentServers.list(tcpRecent) }
     @AppStorage(Prefs.gainAuto) private var gainAuto = true
     @AppStorage(Prefs.gainTenths) private var gainTenths = Prefs.defaultGainTenths
     @AppStorage(Prefs.hdRadio) private var hdRadio = Prefs.defaultHdRadio
@@ -106,6 +110,45 @@ struct SettingsView: View {
     @State private var importAsk: [Favorite]?
     @State private var favoritesResult: String?
 
+    /// 1.5.2: "Recent servers" under the Server field - the last ones that connected (Android's
+    /// server popup, the Mac's way). Click one = it goes into the field (used at the next Start).
+    /// Remove one: swipe left on it (two fingers), right-click > Remove, or select it and press
+    /// Delete - no question (it comes back the next time it connects). VoiceOver: "Recent server,
+    /// host:port", and a "Remove" action.
+    private var recentServerList: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("Recent servers")
+                .font(.subheadline).foregroundStyle(.secondary)
+                .accessibilityAddTraits(.isHeader)
+            List(selection: $recentPick) {
+                ForEach(recentServers, id: \.self) { entry in
+                    Text(entry)
+                        .tag(entry)
+                        .contextMenu { Button("Remove") { removeRecent(entry) } }
+                        .swipeActions(edge: .trailing) {
+                            Button("Remove", role: .destructive) { removeRecent(entry) }
+                        }
+                        .accessibilityLabel("Recent server, \(entry)")
+                        .accessibilityHint("Puts it in the Server field. To remove it, use the Remove action or press Delete.")
+                        .accessibilityAction(named: "Remove") { removeRecent(entry) }
+                }
+            }
+            .listStyle(.bordered(alternatesRowBackgrounds: false))
+            .frame(height: CGFloat(recentServers.count) * 24 + 6)
+            .scrollDisabled(true)
+            .onDeleteCommand { if let pick = recentPick { removeRecent(pick) } }
+            .onChange(of: recentPick) { _, pick in if let pick { tcpServer = pick } }
+            .onAppear { recentPick = recentServers.contains(tcpServer) ? tcpServer : nil }
+            .accessibilityLabel("Recent servers")
+        }
+    }
+
+    private func removeRecent(_ entry: String) {
+        if recentPick == entry { recentPick = nil }
+        RecentServers.remove(entry)
+        AccessibilityNotification.Announcement("Removed \(entry)").post()
+    }
+
     var body: some View {
         Form {
             Section {
@@ -126,6 +169,7 @@ struct SettingsView: View {
                     Button("Look again") { Task { await look() } }
                 } else {
                     TextField("Server", text: $tcpServer, prompt: Text("192.168.1.20:1234"))
+                    if !recentServers.isEmpty { recentServerList }
                 }
             } header: {
                 Text("Source")
