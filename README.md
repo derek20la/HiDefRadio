@@ -147,7 +147,7 @@ RTL-SDR dongle --USB--> libusb + librtlsdr     (or rtl_tcp over the network)
    AudioPlayer --> AudioTrack     macaudio.cpp --> AudioQueue
 ```
 
-One stream of samples feeds both decoders. The HD audio follows the station's clock while the analog follows the dongle's crystal, so `drift.hpp` puts them back on one clock before the two are compared. [docs/how-the-blend-works.md](docs/how-the-blend-works.md) walks through the blend step by step, with pictures of the time line and pointers into the code.
+One stream of samples feeds both decoders. The HD audio follows the station's clock while the analog follows the dongle's crystal, so `drift.hpp` puts them back on one clock before the two are compared. [docs/how-the-blend-works.md](docs/how-the-blend-works.md) walks through the blend step by step, with pictures of the time line and pointers into the code. [docs/am-hd-improvements.md](docs/am-hd-improvements.md) describes the AM HD work in our nrsc5 fork: soft decisions, P3 enhanced audio, and the steps after them.
 
 ### Where things are
 
