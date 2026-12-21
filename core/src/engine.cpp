@@ -34,7 +34,7 @@
 #include "hdsearch.hpp"         // build 9: the HD search rests on a station without HD
 #include "stationid.hpp"        // build 10: whose station is this? (RDS codes, call letters, the audio)
 #include "iqrecord.hpp"         // 1.3 (build 34): IQ recording - the samples, as they come, into a file
-#include "gainscore.hpp"        // build 39: how far the HD sidebands stand out of the noise (the FM auto-gain)
+#include "gainscan.hpp"         // 1.5.2 S2: the auto-gain at tune (gainburst.hpp, gaintable.hpp)
 #include "gainkeeper.hpp"       // macOS port 2a-2: the gain watchdog's rules (was the app's GainKeeper.kt)
 #include "sweep.hpp"            // T3-pre (build 64): the gain sweep - its plan, names, sequencer, .csv rows
 
@@ -1440,697 +1440,124 @@ static void onNrsc5Event(const nrsc5_event_t *evt, void * /* opaque */) {
 }
 
 
-// ======================= Milestone 6b: auto-gain =======================
-// A port of nrsc5's do_auto_gain() (external/nrsc5/src/nrsc5.c). nrsc5 only
-// runs it when it controls the dongle itself, which we don't (pipe mode),
-// so we do the same thing here, before streaming starts.
-//
-// Idea: try gains with a "higher or lower?" (binary) search. At each gain,
-// grab a short burst of samples and measure how much of the 0..255 range the
-// signal uses. Keep the HIGHEST gain whose signal still uses less than half
-// the range (below -6 dBFS) - loud enough to rise above the dongle's own
-// rounding noise, with room to spare so it never clips.
-//
-// M10c changes:
-//  - The target is now -4 dBFS instead of nrsc5's -6. An 8-bit dongle
-//    rounds every sample; the more of the 0..255 range the signal uses, the
-//    smaller that rounding noise is compared to the signal -> better MER.
-//    (KKGO: nrsc5's rule chose 3.7 dB -> MER 11.7 / 8.2; 8.7 dB with peak
-//    -4.5 dBFS gave 14.2 / 11.5.) Kotlin's gain watchdog steps down at once
-//    if it ever gets too close to 0 dBFS.
-//  - [hintTenths] = the gain that ended up working for this frequency last
-//    time (GainMemory.kt), or -1. One quick check at that gain: if the peak
-//    is still in a sensible range, use it and skip the search (faster).
-//    *usedHint says whether that happened.
-//
-// Build 39: this was the whole auto-gain on AM only. On FM it is the first step, and the gain
-// it finds is then judged by how well the HD sidebands stand out of the noise - see
-// doAutoGainFm() below, which has its own copy of the search, burst for burst.
-//
-// Build 42: and on AM it is gone too. On the V4's HF input "the highest gain that stays under
-// -4 dBFS" was the wrong question (XEKAM 950 ended on the top step, 49.6 dB, where its HD doesn't
-// decode; KBRT 740 on 25.4, 3 dB short of its best) - see gainscore.hpp's AM part. AM has its own
-// search now, doAutoGainAm() below, and the function that was here (doAutoGain(), with its
-// measurePeak()) has no caller left, so it went. The rule itself lives on in step 1 of the FM
-// search, and so do these numbers:
-static const float AUTO_TARGET_DBFS = -4.0f;    // search: highest gain whose peak stays below this
-static const float HINT_MAX_DBFS = -1.5f;       // FM: the top of the "competes with the search" range for a remembered
-                                                //   gain (see doAutoGainFm(); until build 41 also AM's limit for one)
-// Build 32 (rtl_tcp on AM only, see g_gainNoEffect): "the gain has no effect" = the tried gains
-// span at least this much ...
-static const int   GAIN_NO_EFFECT_SPAN_TENTHS = 200;  // 20 dB (build 42: the AM search looks at the tuner's LOWEST
-                                                      // step and its first gain, 25.4 dB on a V4 - see doAutoGainAm())
-// ... and the peaks measured at them differ by less than this. A working gain moves the peak
-// dB for dB (until the signal clips at 0 dBFS), so 20 dB of gain = some 20 dB of peak. At ONE
-// gain the AM band's peak still wobbles from burst to burst: over 5 bursts (one search) KBRT 740
-// spreads 0.8 dB (median; 95 % 1.4, worst 1.8), KMZT 1260 3.0 dB (95 % 4.4, worst 5.2) - measured
-// on the recordings. 6 dB is above that wobble and far below what a working gain does.
-// Build 42: ... below ~25 dB, that is. On the V4's HF input the peak stops following the gain
-// somewhere past 28-30 dB (the tuner chain is compressing - gainscore.hpp), so two gains up
-// THERE could look like "no effect" on a dongle whose gain works perfectly well. Hence the
-// lowest step: from 0 dB to 25 dB even a compressing V4 moves the peak by a lot more than 6 dB.
-// A peak this close to full scale is clipping, not "no effect" (the gain may well work, the signal
-// is just too strong at every step tried) - not counted either.
-static const float GAIN_NO_EFFECT_DB = 6.0f;
-static const float GAIN_NO_EFFECT_CLIP_DBFS = -0.5f;
-static const int   AUTO_GAIN_NO_EFFECT = -2;          // the AM search's answer for that case
+// ======================= 1.5.2 S2: the auto-gain at tune (stage 1) =======================
+// The scan itself is gainscan.hpp (pure logic, design GAIN-DESIGN-1.5.2 2.2 + its C-items): the
+// coarse scan low -> high with its early stops, the bisect, the FM sideband mode, the HD / analog
+// picks on FM and AM, the dip retry, the rtl_tcp lag retry and the stuck-server fallback. It
+// replaces the build 39 FM search and the build 42 AM search (doAutoGainFm / doAutoGainAm).
+// This side only reads: every gain write goes through applyTunerGainLogged() - "tune search" for
+// each burst (its figures are added to the line after the read), "tune search pick" for the pick,
+// logged even when the gain stays the same. No remembered gain until S5: every tune scans.
+static const int AUTO_GAIN_NO_EFFECT = -2;            // the rtl_tcp server's gain is stuck (gainscan STUCK_FALLBACK)
 
-// ======================= Build 39: the FM auto-gain looks at the HD itself =======================
-// The peak rule above asks one question: "how loud is it?" (the peak). On FM that is not enough -
-// gainscore.hpp tells the story of 103.5 KOST, where the loudest gain that "fits" kills the HD.
-// So on FM (only) the search now goes on where the peak rule stops:
-//
-//  1. WHERE TO START. The gain remembered for this frequency, if there is one and it still
-//     shows HD at a sensible level. Otherwise the peak rule's answer (the search above, as it
-//     was in doAutoGain() until build 42: the loudest gain the dongle's converter can take).
-//  2. IS THERE HD? The burst at the starting gain, through gainscore::measure().
-//     If neither sideband looks like HD there, look LOWER (an overloaded tuner can bury the
-//     sidebands completely). Build 41: first at the gains the peak search has measured
-//     already (free); then on down in 6 dB strides until HD shows, the peak gets quiet
-//     (SWEEP_MIN_PEAK_DBFS) or the lowest step is reached. (Builds 39-40 took ONE look, 6 dB
-//     down - see "Build 41" below for the night that wasn't enough.) Still nothing: this is
-//     a station without HD - keep the peak rule's gain, exactly as before build 39.
-//  3. THE WALK. From the starting gain:
-//       - UP, one look: at the highest gain that should still fit under the peak target (this
-//         gain's peak + the difference in gain). Taken if it does fit, shows HD and is BETTER.
-//         (After the peak rule's search there is no such gain - it already found the top.)
-//       - DOWN in strides of at least SWEEP_STRIDE_TENTHS (3 dB), until the HD sideband
-//         stands less far out of the noise than the best seen so far: FAR less on one
-//         stride (SWEEP_SURE_DB), or clearly less (SWEEP_STOP_DB) on two strides running
-//         (build 39a: on one, if the peak there is low - see SWEEP_CALM_PEAK_DBFS).
-//         On most stations the first stride down is far worse (less gain = more of the
-//         dongle's rounding noise) and the walk ends there: two measurements in all, three
-//         on a weak station. On a KOST it goes on down to where the HD is best.
-//         (Why strides: one tuner step is often just 1 dB, which changes the figure by less
-//         than one burst's scatter. 3 dB and more shows. Why two strides: with the tuner
-//         overloaded the figure jumps about - two bursts 30 ms apart at ONE gain were seen
-//         2.4 dB apart on KOST's 20.7 dB recording - and one unlucky burst must not end the
-//         walk on the very station that needs it.)
-//     Then take the best - and of the gains within SWEEP_TIE_DB of the best, the LOWEST: it
-//     leaves the most room for a signal that gets stronger (a passing car, tropo).
-//
-// Every measurement is one line in the log. The watchdog's MER tries (GainKeeper.kt) do the
-// fine work afterwards, one tuner step at a time.
-//
-// Build 39a - the same search with fewer measurements. Over rtl_tcp every measurement waits
-// 0.12 s for the new gain to reach the server (iqsource_tcp.hpp), so their NUMBER is what a
-// tune costs. The first version of build 39 ran the peak search (5) and then measured the HD
-// separately (2-4 more; 2-4 for a remembered gain where build 38 needed 1). Now:
-//   - ONE kind of burst: the peak search's own (11 ms, first quarter skipped). Each gives the
-//     peak AND the HD figure (gainscore::measure on the same samples), so after the peak
-//     search most of what the walk wants to know is already there: 0-2 more bursts.
-//   - A REMEMBERED gain that was tested (hintQuality >= 0: GainMemory.kt keeps, next to the
-//     gain, how far the HD sideband stood out when it was chosen) gets one look, as in build
-//     38. If it still shows HD, the peak is sensible and the figure has not dropped by more
-//     than HINT_QUALITY_DROP_DB: use it, no search. A gain remembered by build 38 or earlier
-//     (hintQuality -1: chosen by its peak alone) is only where the walk starts, as above.
-//
-// Build 41 - two holes found at a test site (11-20 and 11-23):
-//   - "No HD" when there WAS HD, lower down. On 11-20 the tuner was overloaded by strong
-//     stations OUTSIDE the 1.5 MHz we look at. The peak we measure only sees what is inside,
-//     so it barely moved with the gain: the peak rule picked 40.2 dB (or more), the sidebands
-//     were buried there and 6 dB lower, and the search gave up - "no HD sidebands" - while the
-//     peak search itself had ALREADY measured 20.7 dB with the HD standing 7.3 dB out of the
-//     noise (seen again on KDAY recordings scaled to the same "quiet but overloaded" peaks).
-//     Now step 2 uses such a gain if the search has one, and otherwise keeps looking down.
-//     What it costs on a station without HD: usually ONE burst more than before (the peak
-//     falls 6 dB per stride, so it is under -16 dBFS after a stride or two), about 11 ms on a
-//     USB dongle, 0.12 s over rtl_tcp. Only where the peak does not follow the gain at all
-//     (that same overload, on a station without HD) does it walk to the lowest step.
-//   - A remembered gain accepted while clipping. A remembered gain used to pass with a peak
-//     up to -1.5 dBFS (HINT_MAX_DBFS, the AM rule). On 103.5 KOST, 33.8 dB loses the HD
-//     altogether, yet one burst there now and then read -2.1 dBFS with the sidebands looking
-//     fine (the overloaded figure jumps about), and 33.8 was kept - in 2 of 16 tunes. FM now
-//     asks of a remembered gain what the search asks of any gain: a peak under -4 dBFS
-//     (HINT_MAX_FM_DBFS). 0 of 16. AM keeps -1.5.
-//   - ... but not thrown away either (the LA / KGGI tests later that day). A weak station next to
-//     loud ones can be at its best between -4 and -1.5 dBFS: 99.1 KGGI at a test site, best at
-//     19.7-20.7 dB with a peak of -2.6 / -1.6 (its neighbours'). Remembered there, the -4 rule
-//     made it search every tune - and the peak rule's 14.4 dB (BER 22 %) won, 16 tunes of 16. So
-//     such a gain, if its HD still looks as good as when it was remembered, now COMPETES with the
-//     search: the search runs as usual, and the remembered gain wins if the search finds no HD
-//     at all, or if its HD stands clearly (HINT_RIVAL_MARGIN_DB) farther out of the noise than at
-//     the search's choice, on the same sideband. KGGI: kept in 14 of 16 tunes again. 103.5 KOST
-//     in LA at gains with no sync at all: still searched, 0 of 16.
-static const float HINT_MAX_FM_DBFS = AUTO_TARGET_DBFS;   // build 41: a remembered FM gain must read under this (-4 dBFS) ...
-static const float HINT_RIVAL_MARGIN_DB = 1.5f;           // ... or compete with the search (-4 ... -1.5): win by this much
-static const float SWEEP_TIE_DB = 0.5f;               // "as good as the best": within this (one burst's scatter is 0.2-1.0 dB)
-static const float SWEEP_STOP_DB = 1.5f;              // "clearly worse": two such strides running end the walk down (3 dB less
-                                                      //   gain costs 1.5-2.5 dB where the gain is not too high: KGGI 1.5, KDAY 2.2, KKLQ 2.5)
-static const float SWEEP_SURE_DB = 3.0f;              // "far worse": one such stride ends it
-static const float SWEEP_MIN_PEAK_DBFS = -16.0f;      // don't walk below a peak like this (KOST's best gains had -9 ... -11);
-                                                      //   a remembered gain that is this quiet now is not used either
-static const int   SWEEP_SECOND_LOOK_TENTHS = 60;     // step 2: each look for HD lower down is this far below the last (6 dB)
-static const int   SWEEP_STRIDE_TENTHS = 30;          // step 3: the walk down goes at least this far at a time (3 dB)
-static const float SWEEP_CALM_PEAK_DBFS = -8.0f;      // "the tuner is calm": the peak is below this (KOST's jumpy recordings: -3.5 and -1.6)
-static const int   SWEEP_REUSE_TENTHS = 25;           // ... and up to this much farther, if that gain was measured already
-static const int   SWEEP_MAX_TRIES = 3;               // never more extra bursts than this for the walk (a long flat stretch ends here)
-static const float HINT_QUALITY_DROP_DB = 2.0f;       // a remembered gain whose HD figure is this much lower than when it was
-                                                      //   chosen is searched again (one burst's scatter is 0.3-0.5 dB; KOST on
-                                                      //   the wrong side of its cliff: -5 dB, but jumping about +-1.5)
+// Adds [metrics] to the last gain-log line if it is still the scan's own line without figures.
+static void gainLogAddMetrics(int cause, const char *metrics) {
+    std::lock_guard<std::mutex> lock(g_gainLogMutex);
+    auto fill = [&](auto &q) {
+        if (!q.empty() && q.back().cause == cause && q.back().metrics[0] == 0)
+            snprintf(q.back().metrics, sizeof(q.back().metrics), "%s", metrics);
+    };
+    fill(g_gainLog);
+    if (g_gainLogInTune) fill(g_gainLogTune);
+}
 
-// Sets [gain] and reads one burst - the same burst nrsc5's search (and our measurePeak(), until
-// build 42) reads (1.5.2 S1: whole - readBurst() settles 0.20 s first) - and works out the peak and the HD figure from it. False if the dongle didn't answer.
-static bool measureFm(std::vector<uint8_t> &buf, int gain, gainscore::Quality *q) {
-    if (applyTunerGainLogged(gain, HIDEF_GAIN_SEARCH) != 0) {
-        LOGE("auto-gain: set_tuner_gain(%d) failed", gain);
-        return false;
+// A line of the scan's own ("dip retry", "rtl_tcp lag retry (moved)", a re-read's figures), gain unchanged.
+static void gainLogNote(const char *text) {
+    LOGI("auto-gain: %s", text);
+    const int g = g_tunerTenths.load();
+    const bool a = g_gainAuto.load();
+    queueGainChange(g, g, HIDEF_GAIN_SEARCH, a, a, text);
+}
+
+// Throws away [seconds] of samples. False if the dongle didn't answer.
+static bool dropSamples(std::vector<uint8_t> &buf, double seconds) {
+    long long left = (long long)(seconds * SAMPLE_RATE) * 2;
+    left = (left + 511) / 512 * 512;                  // whole USB blocks
+    while (left > 0) {
+        int n = 0;
+        const int want = (int)std::min<long long>(left, (long long)buf.size());
+        if (!g_src->readBurst(buf.data(), want, &n) || n <= 0) return false;
+        left -= n;
     }
-    int n = 0;
-    if (!g_src->readBurst(buf.data(), (int)buf.size(), &n) || n < 8 * gainscore::FFT) {
-        LOGE("auto-gain: read_sync failed");
-        return false;
-    }
-    // 1.5.2 S1: no "first quarter skipped" any more - readBurst() drops 0.20 s after the gain call (C7)
-    *q = gainscore::measure(buf.data(), n / 2, (double)SAMPLE_RATE);
-    LOGI("auto-gain: try %.1f dB -> peak %.1f dBFS, HD sidebands %.1f%s / %.1f%s dB over the floor",
-         gain / 10.0f, q->peakDbfs, q->lower.overFloorDb, q->lower.hd ? "" : " (not HD)",
-         q->upper.overFloorDb, q->upper.hd ? "" : " (not HD)");
     return true;
 }
 
-// The FM auto-gain (see above). Returns the chosen gain (tenths of a dB) or -1 on error (like
-// doAutoGainAm() below). [hintQuality] = what GainMemory knows about the remembered gain: -1 nothing
-// (remembered by an older build), 0 = it was tested, >0 = tested, and the HD figure it had
-// then (tenths of a dB). *usedHint = the remembered gain was the one chosen; *swept = HD was
-// found and the gain was chosen by its quality (false = no HD: the peak rule's gain);
-// *quality = the chosen gain's HD figure (tenths of a dB; 0 if !swept), for GainMemory.
-static int doAutoGainFm(float *chosenPeakDbfs, int hintTenths, int hintQuality, bool *usedHint, bool *swept, int *quality) {
-    *usedHint = false;
-    *swept = false;
-    *quality = 0;
-    const std::vector<int> gains = g_src->gainSteps();   // the tuner's steps, low to high
-    if (gains.empty()) return -1;
-    const int count = (int)gains.size();
-    g_src->setGainMode(true);                             // manual gain
-
-    // What we know about each step so far.
-    std::vector<gainscore::Quality> seen((size_t)count);
-    std::vector<bool> measured((size_t)count, false);
-    std::vector<uint8_t> buf(128 * 256);                  // as nrsc5's search: ~11 ms
-    int tries = 0;
-    auto look = [&](int i) {                              // measures step i (once)
-        if (measured[(size_t)i]) return true;
-        if (!measureFm(buf, gains[(size_t)i], &seen[(size_t)i])) return false;
-        measured[(size_t)i] = true;
-        tries++;
-        return true;
-    };
-    // Which sideband to judge by: the one that looks like HD; if both do, the stronger one.
-    // (The same idea as the watchdog's "which MER": the other side often has a neighbour in it.)
-    // -1 = lower, +1 = upper, 0 = no HD here.
-    auto hdSide = [&](int i) {
-        const gainscore::Quality &q = seen[(size_t)i];
-        if (q.lower.hd && (!q.upper.hd || q.lower.overFloorDb >= q.upper.overFloorDb)) return -1;
-        return q.upper.hd ? +1 : 0;
-    };
-    // The step to try below step [at]: at least [drop] lower. If one a little farther down has
-    // been measured already, that one (it costs nothing).
-    auto below = [&](int at, int drop) {
-        int next = at;
-        while (next > 0 && gains[(size_t)at] - gains[(size_t)next] < drop) next--;
-        for (int i = next; i >= 0 && gains[(size_t)at] - gains[(size_t)i] <= drop + SWEEP_REUSE_TENTHS; i--)
-            if (measured[(size_t)i]) return i;
-        return next;
-    };
-    // Build 41 (later): HD "found" at a gain whose peak is under SWEEP_MIN_PEAK_DBFS doesn't count.
-    // That quiet, the dongle's own rounding noise is a large part of the floor, and the HD test can
-    // be fooled: analog-only 90.3 (recorded Sep 28, levelled to every V4 step) showed "HD" at 16.6 dB
-    // with a peak of -22 dBFS - 17 dB below the peak rule's gain - in 2 of 16 tunes of build 41 as
-    // first written. The rule was already meant ("the HD would be too weak there to be worth
-    // having", step 2 below; the walk in step 3 stops there too) - now the choice keeps to it.
-    auto loudEnough = [&](int i) { return seen[(size_t)i].peakDbfs > SWEEP_MIN_PEAK_DBFS; };
-
-    // 1. Where to start: the remembered gain ...
-    int start = -1;
-    int rival = -1;                                       // build 41: a remembered gain that competes with the search
-    float rivalFig = 0.0f;                                //   ... and its HD figure (its own better sideband)
-    // Build 41: the remembered gain wins - chosen as if it had passed the test below.
-    auto takeRival = [&](const char *why) {
-        applyTunerGainLogged(gains[(size_t)rival], HIDEF_GAIN_PICK);
-        *chosenPeakDbfs = seen[(size_t)rival].peakDbfs;
-        *usedHint = true;
-        *swept = true;
-        *quality = hintQuality > 0 ? hintQuality : std::max(1, (int)lroundf(rivalFig * 10.0f));
-        LOGI("auto-gain: remembered %.1f dB is fine (%s; HD %.1f dB over the floor, peak %.1f dBFS)",
-             gains[(size_t)rival] / 10.0f, why, rivalFig, *chosenPeakDbfs);
-        return gains[(size_t)rival];
-    };
-    const auto hintAt = std::find(gains.begin(), gains.end(), hintTenths);
-    if (hintTenths >= 0 && hintAt != gains.end()) {
-        const int h = (int)(hintAt - gains.begin());
-        if (!look(h)) return -1;
-        const float peak = seen[(size_t)h].peakDbfs;
-        const int s = hdSide(h);
-        const float fig = s < 0 ? seen[(size_t)h].lower.overFloorDb : seen[(size_t)h].upper.overFloorDb;
-        // Build 41 (later): ... unless there is clearly more to be had higher up. A remembered gain is
-        // what was best THEN; 99.1 KGGI remembered 19.7 dB from a a test site evening when its
-        // neighbours were loud, and a few hours later 28.0 had room under the peak target and was
-        // clearly better (BER 6.6 % against 9.9 % at 22.9, HD audio after 2.6 s against 32 s) - but the
-        // remembered gain "still looked fine", so nothing looked higher. Now: if the peak leaves room
-        // for at least SWEEP_STRIDE_TENTHS more gain, ONE more burst at the highest gain that should
-        // still fit under the target; if the HD there stands clearly (SWEEP_TIE_DB) farther out of
-        // the noise, the remembered gain becomes the start of the usual walk (step 3: up, then down
-        // in strides) instead of the answer. Costs one burst where there is room (11 ms on a USB
-        // dongle, 0.12 s over rtl_tcp), nothing where there isn't.
-        bool betterUp = false, lookedUp = false;
-        if (hintQuality >= 0 && s != 0 && peak < HINT_MAX_FM_DBFS && peak > SWEEP_MIN_PEAK_DBFS &&
-            fig >= hintQuality / 10.0f - HINT_QUALITY_DROP_DB) {
-            int up = h;
-            while (up + 1 < count && peak + (gains[(size_t)up + 1] - gains[(size_t)h]) / 10.0f < AUTO_TARGET_DBFS) up++;
-            if (gains[(size_t)up] - gains[(size_t)h] >= SWEEP_STRIDE_TENTHS) {
-                if (!look(up)) return -1;
-                lookedUp = true;
-                const gainscore::Side &u = s < 0 ? seen[(size_t)up].lower : seen[(size_t)up].upper;
-                betterUp = seen[(size_t)up].peakDbfs < AUTO_TARGET_DBFS && u.hd && u.overFloorDb > fig + SWEEP_TIE_DB;
-                if (betterUp)
-                    LOGI("auto-gain: remembered %.1f dB still fits, but %.1f dB shows better HD (%.1f against %.1f dB over the floor) - walking from the remembered gain",
-                         hintTenths / 10.0f, gains[(size_t)up] / 10.0f, u.overFloorDb, fig);
-            }
-        }
-        if (!betterUp && hintQuality >= 0 && s != 0 && peak < HINT_MAX_FM_DBFS && peak > SWEEP_MIN_PEAK_DBFS &&   // build 41: was HINT_MAX_DBFS
-            fig >= hintQuality / 10.0f - HINT_QUALITY_DROP_DB) {
-            // Build 39a: a tested gain that still looks as it did - no search (the gain is set).
-            if (lookedUp) applyTunerGainLogged(hintTenths, HIDEF_GAIN_REM_OK);     // (build 41: the look higher up moved it)
-            *chosenPeakDbfs = peak;
-            *usedHint = true;
-            *swept = true;
-            *quality = hintQuality > 0 ? hintQuality : std::max(1, (int)lroundf(fig * 10.0f));   // the mark stays the search's own
-            LOGI("auto-gain: remembered %.1f dB is fine (%s sideband %.1f dB over the floor, %.1f when chosen; peak %.1f dBFS)",
-                 hintTenths / 10.0f, s < 0 ? "lower" : "upper", fig, hintQuality / 10.0f, peak);
-            return hintTenths;
-        }
-        // Build 41: louder than -4 dBFS but under -1.5, the HD as good as when it was remembered:
-        // the search runs as usual, and this gain competes with its result (see above).
-        else if (hintQuality >= 0 && s != 0 && peak >= HINT_MAX_FM_DBFS && peak < HINT_MAX_DBFS &&
-                 fig >= hintQuality / 10.0f - HINT_QUALITY_DROP_DB) {
-            rival = h;
-            rivalFig = fig;
-            LOGI("auto-gain: remembered %.1f dB reads %.1f dBFS (louder than %.1f) - searching; it competes with the result",
-                 hintTenths / 10.0f, peak, HINT_MAX_FM_DBFS);
-        }
-        if (peak < AUTO_TARGET_DBFS && peak > SWEEP_MIN_PEAK_DBFS && s != 0) start = h;
-        else if (rival < 0) LOGI("auto-gain: remembered %.1f dB doesn't fit now - searching", hintTenths / 10.0f);
-    }
-    const bool fromHint = start >= 0;
-    // ... or the peak rule's gain: the "higher or lower?" search (doAutoGain()'s until build 42), step for step,
-    // with every burst kept for the walk.
-    if (start < 0) {
-        int low = 0, high = count - 1, a = 0;
-        while (low <= high) {
-            const int mid = (low + high) / 2;
-            if (!look(mid)) return -1;
-            if (seen[(size_t)mid].peakDbfs < AUTO_TARGET_DBFS) { a = mid; low = mid + 1; }   // below the target: try higher
-            else high = mid - 1;                                                             // too loud: try lower
-            if (high == -1) a = mid;                      // even the lowest gain is loud: use it
-        }
-        if (!look(a)) return -1;
-        const int byPeak = gains[(size_t)a];
-        // 2. Is there HD? At that gain - or lower down (build 41, see above).
-        if (hdSide(a) != 0) start = a;
-        else {
-            // (a) A gain below it that the peak search has measured already and that shows HD:
-            //     the highest such gain (the walk in step 3 then looks at everything below it).
-            for (int i = a - 1; i >= 0 && start < 0; i--)
-                if (measured[(size_t)i] && hdSide(i) != 0 && loudEnough(i)) start = i;
-            // (b) None: on down, 6 dB at a time, until HD shows. Stop when the peak at the gain
-            //     just measured is under SWEEP_MIN_PEAK_DBFS (the HD would be too weak there to
-            //     be worth having - and on a station without HD this ends the walk after a stride
-            //     or two), or at the lowest step. below() takes a gain measured already if one
-            //     is close to the 6 dB mark (it costs nothing; we know it shows no HD).
-            for (int at = a; start < 0 && at > 0 && seen[(size_t)at].peakDbfs > SWEEP_MIN_PEAK_DBFS; ) {
-                const int lower = below(at, SWEEP_SECOND_LOOK_TENTHS);
-                if (!look(lower)) return -1;
-                if (hdSide(lower) != 0 && loudEnough(lower)) start = lower;
-                at = lower;
-            }
-            if (start >= 0)
-                LOGI("auto-gain: no HD sidebands at %.1f dB (the peak rule's gain) - HD at %.1f dB, walking from there",
-                     gains[(size_t)a] / 10.0f, gains[(size_t)start] / 10.0f);
-        }
-        if (start < 0 && rival >= 0) return takeRival("the search found no HD below it");   // build 41
-        if (start < 0) {
-            applyTunerGainLogged(byPeak, HIDEF_GAIN_PICK);   // no HD: the peak rule's gain, as before build 39
-            *chosenPeakDbfs = seen[(size_t)a].peakDbfs;
-            LOGI("auto-gain: no HD sidebands - staying with %.1f dB (peak %.1f dBFS)", byPeak / 10.0f, *chosenPeakDbfs);
-            return byPeak;
-        }
-    }
-
-    // 3. The walk. Judged by one sideband throughout, the one chosen at the start.
-    const int sideSign = hdSide(start);
-    auto side = [&](int i) -> const gainscore::Side & { return sideSign < 0 ? seen[(size_t)i].lower : seen[(size_t)i].upper; };
-    int top = start;                                      // the highest step that may be chosen
-    const int triesBefore = tries;
-    // Up, one look (from a remembered gain only - the peak search has found the top already):
-    // the highest step whose peak should still stay under the target.
-    if (fromHint) {
-        int up = start;
-        while (up + 1 < count &&
-               seen[(size_t)start].peakDbfs + (gains[(size_t)up + 1] - gains[(size_t)start]) / 10.0f < AUTO_TARGET_DBFS) up++;
-        if (up > start) {
-            if (!look(up)) return -1;
-            if (seen[(size_t)up].peakDbfs < AUTO_TARGET_DBFS && side(up).hd && side(up).overFloorDb > side(start).overFloorDb) top = up;
-        }
-    }
-    // Build 39a: everything measured so far counts (the peak search has usually been at two or
-    // three gains below its answer). [best] = the best figure at or below the top, [choice] =
-    // the lowest gain within SWEEP_TIE_DB of it.
-    float best = 0.0f;
-    int choice = top;
-    auto choose = [&]() {
-        best = side(top).overFloorDb;
-        for (int i = top; i >= 0; i--) if (measured[(size_t)i] && side(i).hd && loudEnough(i)) best = std::max(best, side(i).overFloorDb);
-        choice = top;
-        for (int i = top; i >= 0; i--) if (measured[(size_t)i] && side(i).hd && loudEnough(i) && side(i).overFloorDb >= best - SWEEP_TIE_DB) choice = i;
-    };
-    choose();
-    // Down in strides from the choice, until a stride is far worse than the best, or clearly
-    // worse: once is enough where the tuner is calm (a peak under SWEEP_CALM_PEAK_DBFS - the
-    // figure is steady there, +-0.4 dB), twice running where it may be overloaded.
-    bool worseBefore = false;
-    for (int at = choice; at > 0 && tries - triesBefore < SWEEP_MAX_TRIES && seen[(size_t)at].peakDbfs > SWEEP_MIN_PEAK_DBFS; ) {
-        const int next = below(at, SWEEP_STRIDE_TENTHS);
-        if (!look(next)) return -1;
-        choose();
-        const float here = side(next).overFloorDb;
-        if (!side(next).hd || here < best - SWEEP_SURE_DB) break;      // no HD left, or far worse: the walk ends
-        if (here < best - SWEEP_STOP_DB) {                              // clearly worse:
-            if (worseBefore || seen[(size_t)next].peakDbfs < SWEEP_CALM_PEAK_DBFS) break;   // for sure - the walk ends
-            worseBefore = true;                                         //   maybe one unlucky burst - one more stride
-            at = next;
-            continue;
-        }
-        worseBefore = false;
-        at = std::min(next, choice);                                    // (the choice may be a gain measured earlier, lower still)
-    }
-    const int chosen = choice;
-    // Build 41: the remembered (louder) gain wins only if its HD is CLEARLY better - judged on the
-    // sideband the walk judged by, like every other comparison here.
-    if (rival >= 0 && rival != chosen && side(rival).hd &&
-        side(rival).overFloorDb > side(chosen).overFloorDb + HINT_RIVAL_MARGIN_DB) {
-        rivalFig = side(rival).overFloorDb;
-        return takeRival("clearly better HD than the search's");
-    }
-
-    applyTunerGainLogged(gains[(size_t)chosen], HIDEF_GAIN_PICK);
-    *chosenPeakDbfs = seen[(size_t)chosen].peakDbfs;
-    *usedHint = gains[(size_t)chosen] == hintTenths;
-    *swept = true;
-    *quality = std::max(1, (int)lroundf(side(chosen).overFloorDb * 10.0f));
-    LOGI("auto-gain: chose %.1f dB by HD quality (%s sideband %.1f dB over the floor, peak %.1f dBFS; %d bursts)",
-         gains[(size_t)chosen] / 10.0f, sideSign < 0 ? "lower" : "upper", side(chosen).overFloorDb, *chosenPeakDbfs, tries);
-    return gains[(size_t)chosen];
-}
-
-// ======================= Build 42: the AM auto-gain looks at the HD itself too =======================
-// Why, and what "the HD figure" is: gainscore.hpp, its AM part. In short, on the V4 (the dongle
-// nearly everyone uses for AM - its R828D has a built-in upconverter for it) the AM band does not
-// behave as FM does:
-//   - past ~30 dB more gain makes nothing louder (the chain compresses), so the peak never says
-//     "enough": tuned to 950 kHz, the peak rule climbed to the top step, 49.6 dB, where XEKAM's HD
-//     is 5 dB worse than at 30-38 dB and doesn't decode;
-//   - and the loudest thing in our 1.5 MHz can be the V4's own oscillator leaking through (tuned
-//     to 740 kHz it sits at -740 kHz, -1 ... -3 dBFS at 28-38 dB). That says "enough" far too early
-//     (25.4 dB on 740, 3 dB worse for KBRT's HD than 33.8) and does no harm at those levels.
-// So the AM search doesn't ask the peak anything, except whether a gain really clips. It measures
-// the HD figure at a handful of gains and takes the best:
-//
-//  1. THE SWEEP. From AM_SWEEP_LOW_TENTHS (25.4 dB) up to the top step, in strides of at least
-//     AM_SWEEP_STRIDE_TENTHS (4 dB) - on a V4: 25.4, 29.7, 33.8, 38.6, 43.4, 49.6. Low to high, one
-//     burst each (AM_BURST_BYTES: 55 ms, five times FM's - the AM sidebands are narrow, and a narrow
-//     band takes longer to measure as well). It stops early
-//       - at a gain that CLIPS (a burst at AM_CLIP_DBFS or louder): higher would only clip more;
-//       - once the figure is AM_SURE_DB (3 dB) below the best so far: the top of the hill is behind
-//         us (950 on 11-25: 18.5-18.9 dB from 32.8 to 38.6, 13.7 at 49.6);
-//       - at AM_NOHD_TENTHS (33.8 dB) if no gain so far looks like HD (see 3).
-//  2. FURTHER DOWN, only if
-//       (a) even the first gain clips (a strong station close by): on down 6 dB at a time
-//           (AM_CLIP_DROP_TENTHS) until a gain doesn't clip, or the lowest step;
-//       (b) the figure at the bottom is CLEARLY better (by AM_CLEAR_DB) than at the gain above
-//           it - less gain helps, so the tuner is overloaded, as with 103.5 KOST on FM: on down
-//           4 dB at a time while that stays true (at most AM_DOWN_MAX more bursts). (Two bursts of
-//           the SAME signal differ by up to ~1 dB - XEKAM 950 at 32.8 dB: 18.9 and 18.1 a moment
-//           apart - so "a little better" means nothing here.)
-//     (A figure that is merely as good lower down is no reason: the plateau is wide - 29.7 to
-//     38.6 dB on 950 - and its lower end is close enough to where the dongle's own rounding noise
-//     starts to cost.)
-//  3. THE CHOICE.
-//       HD (at least AM_HD_MIN_GAINS gains look like it, or the only gain that doesn't clip does):
-//       the best figure - and of the gains within AM_TIE_DB of it, the LOWEST, which leaves the
-//       most room for a band that gets louder (the AM band at night). On the 11-25 ... 11-27
-//       recordings: 950 -> 29.7 ... 38.6 (never 49.6), 740 -> 33.8 (not 25.4).
-//       No HD (analog only, e.g. 640 KFI): nothing to judge by. The gain closest to
-//       AM_NOHD_TENTHS (33.8 dB), the middle of the V4's useful range - best or tied-best for the
-//       HD on every one of those recordings, so a sound choice for the analog as well - but never
-//       one that clips. (The peak rule took the top step for any station the leak didn't push down.)
-//
-// No remembered gain on AM: the sweep is quick (~0.5 s on a USB dongle; ~1 s over rtl_tcp, where
-// each gain change waits 0.12 s - longer when the samples come late, see the rtl_tcp check
-// below), and the right gain changes with the time of day - the AM band is a different place at night. [hintTenths] only goes into the log. Every burst is one line
-// in the log too.
-//
-// The watchdog (GainKeeper.kt) has AM rules to match (build 42): it never climbs above the gain
-// chosen here on the peak alone, and it steps down only for a real clip.
-static const int   AM_BURST_BYTES = 160 * 1024;       // one burst: 55 ms (1.5.2 S1: all of it - readBurst() settles first)
-static const int   AM_SWEEP_LOW_TENTHS = 254;         // the sweep starts at the step nearest this (25.4 dB: KBRT 740 was 3 dB worse
-                                                      //   there than at 33.8; no recording was better lower down)
-static const int   AM_SWEEP_STRIDE_TENTHS = 40;       // ... and goes up at least this far at a time (4 dB: one burst's figure
-                                                      //   scatters +-0.5 dB, the plateau is some 10 dB wide)
-static const int   AM_NOHD_TENTHS = 338;              // no HD: the gain closest to this
-static const float AM_CLIP_DBFS = -0.5f;              // a burst this loud clips: that gain is out (= GAIN_NO_EFFECT_CLIP_DBFS, and
-                                                      //   GainKeeper's AM rule 1). KBRT 740 at 33.8: -1.2 (-0.7 at most) - the leak
-static const float AM_TIE_DB = 0.5f;                  // "as good as the best" (= SWEEP_TIE_DB on FM)
-static const float AM_SURE_DB = 3.0f;                 // "far worse" - the sweep up ends (= SWEEP_SURE_DB on FM)
-static const float AM_CLEAR_DB = 1.5f;                // "clearly better" - step 2b (= SWEEP_STOP_DB, FM's "clearly worse")
-static const int   AM_CLIP_DROP_TENTHS = 60;          // step 2a: each look lower is this far down (6 dB, as GainKeeper's CLIP_DROP_TENTHS)
-static const int   AM_DOWN_MAX = 3;                   // step 2b: at most this many more bursts
-static const int   AM_HD_MIN_GAINS = 2;               // HD = at least this many gains look like it (one lucky burst on a
-                                                      //   station without HD is not enough)
-static const int   AM_EFFECT_READS = 6;               // build 42b, rtl_tcp: bursts per gain when "no effect" is checked again
-                                                      //   (~0.175 s each - the 0.12 s wait + 55 ms: ~1 s per gain)
-
-// Sets [gain], reads one AM burst and works out the peak and the HD figure from it (whole: readBurst()
-// settles 0.20 s first, 1.5.2 S1). [lateReads] (build 42b, rtl_tcp): that many bursts are read and thrown away
-// first - the samples come late (see doAutoGainAm). False if the dongle didn't answer.
-static bool measureAmBurst(std::vector<uint8_t> &buf, int gain, gainscore::AmQuality *q, int lateReads) {
-    if (applyTunerGainLogged(gain, HIDEF_GAIN_SEARCH) != 0) {
-        LOGE("auto-gain: set_tuner_gain(%d) failed", gain);
-        return false;
-    }
+// One burst at the gain set now and its figures (gainburst.hpp). r.ok = false if the dongle didn't answer.
+static gainscan::Reading readScanBurst(std::vector<uint8_t> &buf, bool am, int gain) {
+    gainscan::Reading r;
+    r.gain = gain;
+    const int want = am ? gainburst::AM_BURST_SAMPLES : gainburst::FM_BURST_SAMPLES;
     int n = 0;
-    for (int r = 0; r < lateReads; r++)
-        if (!g_src->readBurst(buf.data(), (int)buf.size(), &n)) {
-            LOGE("auto-gain: read_sync failed");
-            return false;
-        }
-    if (!g_src->readBurst(buf.data(), (int)buf.size(), &n) || n < (int)buf.size() / 2) {
-        LOGE("auto-gain: read_sync failed");
-        return false;
+    if (!g_src->readBurst(buf.data(), (int)buf.size(), &n) || n / 2 < want) {
+        LOGE("auto-gain: burst at %.1f dB failed (%d bytes)", gain / 10.0f, n);
+        return r;
     }
-    // 1.5.2 S1: no "first quarter skipped" any more - readBurst() drops 0.20 s after the gain call (C7)
-    *q = gainscore::measureAm(buf.data(), n / 2, (double)SAMPLE_RATE);
-    LOGI("auto-gain (AM): try %.1f dB -> peak %.1f dBFS%s, HD %.1f dB over the floor%s (pieces %.1f / %.1f / %.1f; lower %.1f, upper %.1f)",
-         gain / 10.0f, q->peakDbfs, q->peakDbfs >= AM_CLIP_DBFS ? " - clips" : "", q->overFloorDb, q->hd ? "" : " (not HD)",
-         q->partDb[0], q->partDb[1], q->partDb[2], q->lowerDb, q->upperDb);
-    return true;
+    if (am) r.am = gainburst::measureAm(buf.data(), want, (double)SAMPLE_RATE);
+    else    r.fm = gainburst::measureFm(buf.data(), want, (double)SAMPLE_RATE);
+    r.ok = true;
+    return r;
 }
 
-// The AM auto-gain (see above). Returns the chosen gain (tenths of a dB), -1 on error, or
-// AUTO_GAIN_NO_EFFECT ([checkEffect]: rtl_tcp - the gain changes nothing, see g_gainNoEffect).
-// *byHd = HD was found and the gain chosen by its figure (false: no HD, the middle gain);
-// *quality = that figure (tenths of a dB; 0 without HD).
-static int doAutoGainAm(float *chosenPeakDbfs, int hintTenths, bool checkEffect, bool *byHd, int *quality) {
-    *byHd = false;
-    *quality = 0;
-    const std::vector<int> gains = g_src->gainSteps();   // the tuner's steps, low to high
-    if (gains.empty()) return -1;
-    const int count = (int)gains.size();
-    g_src->setGainMode(true);                             // manual gain
-    if (hintTenths >= 0)
-        LOGI("auto-gain (AM): remembered %.1f dB not used - AM measures on every tune", hintTenths / 10.0f);
+// The auto-gain at tune (FM and AM). Returns the gain set (tenths of a dB), -1 on error (the
+// caller falls back to the tuner's AGC) or AUTO_GAIN_NO_EFFECT (rtl_tcp: the gain changes nothing;
+// the fallback gain is set). *byHd = picked by the HD figures; *quality = the pick's HD figure
+// (tenths of a dB, 0 without HD); *peakDbfs = the peak at the pick.
+static int doAutoGainScan(bool am, float *peakDbfs, bool *byHd, int *quality) {
+    *peakDbfs = 0.0f; *byHd = false; *quality = 0;
+    const gaintable::Table t = gaintable::build(g_src->gainSteps());
+    if (t.steps.empty()) { LOGE("auto-gain: the tuner has no gain steps"); return -1; }
+    const int want = am ? gainburst::AM_BURST_SAMPLES : gainburst::FM_BURST_SAMPLES;
+    std::vector<uint8_t> buf((size_t)((want * 2 + 511) / 512 * 512));   // whole USB blocks
 
-    std::vector<gainscore::AmQuality> seen((size_t)count);
-    std::vector<bool> measured((size_t)count, false);
-    std::vector<uint8_t> buf(AM_BURST_BYTES);
-    int tries = 0;
-    int lateReads = 0;                                    // build 42b: rtl_tcp samples come late (see below)
-    auto look = [&](int i) {                              // measures step i (once)
-        if (measured[(size_t)i]) return true;
-        if (!measureAmBurst(buf, gains[(size_t)i], &seen[(size_t)i], lateReads)) return false;
-        measured[(size_t)i] = true;
-        tries++;
-        return true;
-    };
-    auto clips = [&](int i) { return seen[(size_t)i].peakDbfs >= AM_CLIP_DBFS; };
-    auto fig = [&](int i) { return seen[(size_t)i].overFloorDb; };
-    auto usable = [&](int i) { return measured[(size_t)i] && !clips(i); };
-    auto nearest = [&](int tenths) {
-        int b = 0;
-        for (int i = 1; i < count; i++) if (std::abs(gains[(size_t)i] - tenths) < std::abs(gains[(size_t)b] - tenths)) b = i;
-        return b;
-    };
-    auto below = [&](int at, int drop) {                  // the highest step at least [drop] below step [at] (or step 0)
-        int k = at - 1;
-        while (k > 0 && gains[(size_t)at] - gains[(size_t)k] < drop) k--;
-        return std::max(k, 0);
-    };
-
-    // 1. The gains of the sweep: from the one nearest AM_SWEEP_LOW_TENTHS up in strides, and the
-    //    top step always (it takes the place of the last stride if that one is closer than a stride).
-    std::vector<int> sweep(1, nearest(AM_SWEEP_LOW_TENTHS));
-    for (int i = sweep[0] + 1; i < count; i++)
-        if (gains[(size_t)i] - gains[(size_t)sweep.back()] >= AM_SWEEP_STRIDE_TENTHS) sweep.push_back(i);
-    if (sweep.back() != count - 1) {
-        if (sweep.size() > 1 && gains[(size_t)count - 1] - gains[(size_t)sweep.back()] < AM_SWEEP_STRIDE_TENTHS) sweep.back() = count - 1;
-        else sweep.push_back(count - 1);
-    }
-
-    // Build 32, over rtl_tcp: does the gain do anything at all? Asked of the tuner's lowest step and
-    // the sweep's first gain (see GAIN_NO_EFFECT_*). If it doesn't (the server's dongle is in direct
-    // sampling), there is nothing to search. The lowest step is not one to choose from - it is
-    // forgotten again (and measured anew should step 2 get down there).
-    //
-    // Build 42b: ... and do the samples come on time? Over Wi-Fi they can arrive well after the
-    // server took them - a backlog in the server's and the network's buffers, from a few hundred
-    // ms to a second or more, and it comes and goes. Each burst waits only 0.12 s after a gain
-    // change (BURST_SETTLE_S, iqsource_tcp.hpp). Build 42 asked with two gains back to back, and
-    // with a backlog BOTH bursts still showed the gain from before: a V4 whose gain works fine
-    // looked like "no effect" on most tunes of 740 over rtl_tcp (2026-11-28; the replay server
-    // reproduces it with --gain-effect 254 --lag 0.5). So now ONE gain change at a time, and we
-    // wait for it to show:
-    //   - one burst as it comes, before any change (whatever gain was set before: the reference);
-    //   - the lowest step, then up to AM_EFFECT_READS bursts (~1 s) until the peak moves 6 dB
-    //     (GAIN_NO_EFFECT_DB) away from the reference;
-    //   - not moved (the gain before may have been just as quiet - or the samples are more than
-    //     ~1 s late): the sweep's first gain, and up to AM_EFFECT_READS bursts until it moves UP
-    //     from where the lowest step left it. A move DOWN there is the lowest step's change coming
-    //     in late (so the gain works), and then it waits up to AM_EFFECT_READS more for the step up.
-    // Not moved in all of that (~2.3 s, once per AM tune): "no effect". Moved: the burst it moved
-    // in says how late the samples are, and every burst of the sweep reads that many first
-    // (lateReads), so each gain is judged by its own samples, not by the gain before it. With
-    // only one change in flight, the first burst that differs can only be that change's.
-    if (checkEffect && sweep[0] > 0) {
-        auto peakOfBurst = [&](float *p) {
-            int n = 0;
-            if (!g_src->readBurst(buf.data(), (int)buf.size(), &n) || n < (int)buf.size() / 2) return false;
-            tries++;
-            const int skip = (n / 4) & ~1;
-            *p = gainscore::measureAm(buf.data() + skip, (n - skip) / 2, (double)SAMPLE_RATE).peakDbfs;
-            return true;
-        };
-        float ref = 0.0f, lo, hi;
-        if (!peakOfBurst(&ref)) return -1;
-        lo = hi = ref;
-        int moved = -1, movedPass = -1, read = 1;
-        bool lateDown = false;                            // the lowest step's change came only in the second pass
-        const int order[2] = {0, sweep[0]};
-        for (int pass = 0; pass < 2 && moved < 0; pass++) {
-            if (applyTunerGainLogged(gains[(size_t)order[pass]], HIDEF_GAIN_SEARCH) != 0) return -1;
-            for (int r = 0, limit = AM_EFFECT_READS; r < limit; r++) {
-                float p = 0.0f;
-                if (!peakOfBurst(&p)) return -1;
-                read++;
-                lo = std::min(lo, p);
-                hi = std::max(hi, p);
-                if (pass == 0) {                          // the only change in flight: either way counts
-                    if (std::fabs(p - ref) >= GAIN_NO_EFFECT_DB) { moved = r; movedPass = 0; break; }
-                    if (r == limit - 1) ref = p;          // the second pass: away from where this one left it
-                } else if (p >= ref + GAIN_NO_EFFECT_DB || p >= GAIN_NO_EFFECT_CLIP_DBFS) {
-                    moved = r; movedPass = 1; break;      // UP: the sweep's first gain showing
-                } else if (p <= ref - GAIN_NO_EFFECT_DB && !lateDown) {
-                    // DOWN: the lowest step's change, still on its way when the first pass gave up -
-                    // more than ~1 s late. The gain works; wait as long again for the step up.
-                    lateDown = true;
-                    ref = p;
-                    limit += AM_EFFECT_READS;
-                    LOGI("auto-gain (AM): %.1f dB showed only now - the samples come more than a second late", gains[0] / 10.0f);
-                }
-            }
+    gainscan::Io io;
+    io.network = std::strcmp(g_src->kind(), "rtl_tcp") == 0;
+    io.measure = [&](int gain, double settleS) {
+        gainscan::Reading r;
+        r.gain = gain;
+        if (applyTunerGainLogged(gain, HIDEF_GAIN_SEARCH) != 0) {
+            gainLogAddMetrics(HIDEF_GAIN_SEARCH, "set failed");
+            return r;
         }
-        if (moved < 0 && lateDown) { moved = 2 * AM_EFFECT_READS - 1; movedPass = 1; }   // works, the step up never showed: wait the most
-        // (Two gains less than GAIN_NO_EFFECT_SPAN_TENTHS apart prove nothing either way - a tuner
-        // with a narrow range: then the gain is taken to work, as since build 32.)
-        const bool span = gains[(size_t)sweep[0]] - gains[0] >= GAIN_NO_EFFECT_SPAN_TENTHS;
-        if (moved < 0 && span && hi < GAIN_NO_EFFECT_CLIP_DBFS) {
-            LOGI("auto-gain: the gain has no effect (%.1f ... %.1f dB tried, %d bursts, peak %.1f ... %.1f dBFS) - "
-                 "the rtl_tcp server's dongle is probably in direct sampling",
-                 gains[0] / 10.0f, gains[(size_t)sweep[0]] / 10.0f, read, lo, hi);
-            *chosenPeakDbfs = hi;
-            return AUTO_GAIN_NO_EFFECT;
+        const int actual = g_src->gain();
+        // readBurst() drops 0.20 s after the gain write; a longer settle drops the rest first
+        if (settleS > gainscan::BASE_SETTLE_S + 0.001 && !dropSamples(buf, settleS - gainscan::BASE_SETTLE_S)) {
+            r.gain = actual;
+            gainLogAddMetrics(HIDEF_GAIN_SEARCH, "read failed");
+            return r;
         }
-        // Moved in the first burst after a DOWN step: nothing late (a burst's peak is its loudest
-        // sample, so a burst half old, half new would still have looked loud). Otherwise one more
-        // than it took, to be safe - the backlog comes and goes.
-        lateReads = moved < 0 ? 0 : (moved == 0 && movedPass == 0) ? 0 : moved + 1;
-        if (lateReads > 0)
-            LOGI("auto-gain (AM): the samples come late (the gain showed in burst %d after setting %.1f dB) - "
-                 "each gain of the sweep waits %d more burst(s)", moved + 1, gains[(size_t)order[movedPass]] / 10.0f, lateReads);
-    }
+        r = readScanBurst(buf, am, actual);
+        const std::string m = r.ok ? gainscan::burstMetrics(r, am) : std::string("read failed");
+        LOGI("auto-gain: burst %.1f dB (settle %.2f s): %s", actual / 10.0f, settleS, m.c_str());
+        gainLogAddMetrics(HIDEF_GAIN_SEARCH, m.c_str());
+        return r;
+    };
+    io.reread = [&](double dropS) {
+        gainscan::Reading r;
+        r.gain = g_src->gain();
+        if (dropS > 0.0 && !dropSamples(buf, dropS)) { gainLogNote("re-read failed"); return r; }
+        r = readScanBurst(buf, am, r.gain);
+        const std::string m = r.ok ? "re-read (drop " + std::to_string((int)(dropS * 100 + 0.5)) + "0 ms) " + gainscan::burstMetrics(r, am)
+                                   : std::string("re-read failed");
+        gainLogNote(m.c_str());
+        return r;
+    };
+    io.note = [](const char *text) { gainLogNote(text); };
 
-    // 1. (cont.) Low to high, with the early stops.
-    const int middle = nearest(AM_NOHD_TENTHS);
-    float best = -99.0f;
-    bool anyHd = false;
-    for (const int i : sweep) {
-        if (!look(i)) return -1;
-        if (clips(i)) break;                                              // higher only clips more
-        anyHd = anyHd || seen[(size_t)i].hd;
-        best = std::max(best, fig(i));
-        if (anyHd && fig(i) < best - AM_SURE_DB) break;                   // the top of the hill is behind us
-        if (!anyHd && gains[(size_t)i] >= gains[(size_t)middle]) break;   // no HD up to the middle: no HD (step 3)
+    const gainscan::Result res = am ? gainscan::scanAm(t, io) : gainscan::scanFm(t, io);
+    if (res.kind == gainscan::FAILED || res.gain < 0) {
+        LOGE("auto-gain: scan failed after %d reads (%s)", res.reads, res.metrics);
+        return -1;
     }
-
-    // 2. Further down? (a) The first gain clips: 6 dB at a time until one doesn't.
-    int bottom = sweep[0];
-    while (clips(bottom) && bottom > 0) {
-        bottom = below(bottom, AM_CLIP_DROP_TENTHS);
-        if (!look(bottom)) return -1;
-    }
-    //    (b) The figure at the bottom is clearly better than at the gain above it: on down while
-    //    that stays true. ("Above" = the next gain of the sweep that was measured and doesn't clip.)
-    int above = -1;
-    for (const int i : sweep) if (i > bottom && usable(i)) { above = i; break; }
-    for (int more = 0; more < AM_DOWN_MAX && above >= 0 && bottom > 0 && !clips(bottom) &&
-                       seen[(size_t)bottom].hd && fig(bottom) > fig(above) + AM_CLEAR_DB; more++) {
-        LOGI("auto-gain (AM): %.1f dB is clearly better than %.1f dB (%.1f against %.1f) - looking lower",
-             gains[(size_t)bottom] / 10.0f, gains[(size_t)above] / 10.0f, fig(bottom), fig(above));
-        const int next = below(bottom, AM_SWEEP_STRIDE_TENTHS);
-        if (!look(next)) return -1;
-        above = bottom;
-        bottom = next;
-    }
-
-    // 3. The choice.
-    int usableCount = 0, hdCount = 0;
-    best = -99.0f;
-    for (int i = 0; i < count; i++) {
-        if (!usable(i)) continue;
-        usableCount++;
-        if (seen[(size_t)i].hd) { hdCount++; best = std::max(best, fig(i)); }
-    }
-    int choice = -1;
-    if (hdCount > 0 && hdCount >= std::min(AM_HD_MIN_GAINS, usableCount)) {
-        for (int i = count - 1; i >= 0; i--)                              // the LOWEST gain within AM_TIE_DB of the best
-            if (usable(i) && seen[(size_t)i].hd && fig(i) >= best - AM_TIE_DB) choice = i;
-        *byHd = true;
-        *quality = std::max(1, (int)lroundf(fig(choice) * 10.0f));
-        LOGI("auto-gain (AM): chose %.1f dB by HD quality (HD %.1f dB over the floor, the best %.1f; peak %.1f dBFS; %d bursts)",
-             gains[(size_t)choice] / 10.0f, fig(choice), best, seen[(size_t)choice].peakDbfs, tries);
-    } else if (usableCount > 0) {
-        for (int i = 0; i < count; i++)                                   // the usable gain nearest the middle (the lower of two)
-            if (usable(i) && (choice < 0 || std::abs(gains[(size_t)i] - AM_NOHD_TENTHS) < std::abs(gains[(size_t)choice] - AM_NOHD_TENTHS)))
-                choice = i;
-        LOGI("auto-gain (AM): no HD sidebands - %.1f dB, the middle of the range (peak %.1f dBFS; %d bursts)",
-             gains[(size_t)choice] / 10.0f, seen[(size_t)choice].peakDbfs, tries);
-    } else {
-        for (int i = 0; i < count && choice < 0; i++) if (measured[(size_t)i]) choice = i;   // everything clips: the lowest tried
-        LOGI("auto-gain (AM): every gain tried clips - %.1f dB, the lowest (peak %.1f dBFS; %d bursts)",
-             gains[(size_t)choice] / 10.0f, seen[(size_t)choice].peakDbfs, tries);
-    }
-    applyTunerGainLogged(gains[(size_t)choice], HIDEF_GAIN_PICK);
-    *chosenPeakDbfs = seen[(size_t)choice].peakDbfs;
-    return gains[(size_t)choice];
+    applyTunerGainLogged(res.gain, HIDEF_GAIN_PICK, res.metrics);   // logged even when unchanged
+    LOGI("auto-gain: chose %.1f dB (%s: %s), %d bursts, %d reads", res.gain / 10.0f,
+         res.kind == gainscan::HD ? "HD" : res.kind == gainscan::ANALOG ? "analog" :
+         res.kind == gainscan::FIXED ? "fixed" : "stuck server fallback",
+         res.metrics, res.bursts, res.reads);
+    if (res.kind == gainscan::STUCK_FALLBACK) return AUTO_GAIN_NO_EFFECT;
+    *peakDbfs = res.peakDbfs;
+    *byHd = res.kind == gainscan::HD;
+    *quality = res.quality;
+    return res.gain;
 }
 
 // ======================= Milestone 4: streaming =======================
@@ -2830,20 +2257,16 @@ char *hidef_start_stream(int freqHz, int gainTenthsDb, int hintTenthsDb, int hin
         float peak = 0.0f;
         bool usedHint = false;
         Clock::time_point searchStart = Clock::now();     // M10c: time just the gain part
-        // Build 32: on rtl_tcp + AM, also check that the gain does anything (see g_gainNoEffect).
-        const bool checkEffect = std::strcmp(g_src->kind(), "rtl_tcp") == 0 && freqHz < AM_BELOW_HZ;
-        // Build 39: FM gets the search that looks at the HD sidebands (doAutoGainFm). Build 42: AM
-        // too, its own (doAutoGainAm) - with or without HD, the gain it chooses counts as "swept":
-        // the watchdog doesn't climb above it on the peak alone (see g_gainSwept).
+        // 1.5.2 S2: the stage-1 scan (doAutoGainScan, gainscan.hpp), FM and AM. As before, a gain
+        // picked by HD (FM) or any AM pick counts as "swept": the watchdog doesn't climb above it on
+        // the peak alone (see g_gainSwept). The remembered gain is not used until S5.
         const bool am = freqHz < AM_BELOW_HZ;
-        bool swept = false;
         bool amByHd = false;
         int quality = 0;
-        int chosen = am ? doAutoGainAm(&peak, hintTenthsDb, checkEffect, &amByHd, &quality)   // ~0.5 s (USB), ~1 s (rtl_tcp)
-                        : doAutoGainFm(&peak, hintTenthsDb, hintQualityTenths, &usedHint, &swept, &quality);
-        if (am && chosen >= 0) swept = true;
+        int chosen = doAutoGainScan(am, &peak, &amByHd, &quality);
+        const bool swept = chosen >= 0 && (am || amByHd);
         if (chosen == AUTO_GAIN_NO_EFFECT) {
-            gainText = "gain has no effect (the server's dongle is probably in direct sampling)";
+            gainText = "gain has no effect (the server's dongle is probably in direct sampling; fallback gain set)";
             g_gainNoEffect = true;
             chosen = -1;                                  // like direct sampling: nothing to show, nothing to watch
         } else if (chosen < 0) {
@@ -2852,7 +2275,7 @@ char *hidef_start_stream(int freqHz, int gainTenthsDb, int hintTenthsDb, int hin
         } else {
             snprintf(gbuf, sizeof(gbuf), "gain %.1f dB (auto%s%s, peak %.1f dBFS)",
                      chosen / 10.0f, usedHint ? ", remembered" : "",
-                     am ? (amByHd ? ", AM, by HD quality" : ", AM, no HD: the middle gain") : swept ? ", by HD quality" : "", peak);
+                     am ? (amByHd ? ", AM, by HD quality" : ", AM, no HD: by C/N") : amByHd ? ", by HD quality" : ", no HD: by carrier-floor", peak);
             gainText = gbuf;
             g_gainSwept = swept;                          // build 39 (build 42: AM too)
             if (swept) { g_gainQuality = am && !amByHd ? -1 : quality; g_gainSweptTenths = chosen; }   // build 39a

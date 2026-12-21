@@ -1,6 +1,6 @@
 # run: regress.sh, 2026-12-21
-# run: commit 4c11a3e (+ uncommitted changes)
-# run: engine sources 10535aa9ad93faf9 (engine.cpp + *.hpp + engine.h + jni.cpp)
+# run: commit b3277f1 (+ uncommitted changes)
+# run: engine sources eed04416eb99ceb8 (engine.cpp + *.hpp + engine.h + jni.cpp)
 # run: recordings (local folder)
 # build: Apple clang version 21.0.0 (clang-2100.4.1.1)
 # build: nrsc5: gcc -O2 -w -std=gnu11 -D_GNU_SOURCE -DHAVE_FAAD2 -DUSE_FAAD2; apptest: clang++ -std=c++17 -O2 -w -DHIDEF_HARNESS -I stub -I nrsc5/include -I rtl-sdr-blog/include; tests: clang++ -std=c++17 -O2 (mkhdgap, mkcochannel -O3) -w
@@ -16,7 +16,7 @@ c0106bc582cd3ce492ca4c468f719e9620121dd53b63881efeff4716852032de  kklq-auto.out
 2a4ec41bb78bf000b762f542b43b227fdd1beade3e80656733291627bdd0b5ac  kklq-nodrift.out
 be998dc808e343b63505f273ebaa25a0afe3176cc0bf246479b43a6b1e2bf75d  kmzt-auto.out
 12c5032f06de10c5134d9c260b538b2c09c66217ec70cd39bf131b8ec048b391  kmzt-hd.out
-5bcc87598912f65b21709377206e9169420c94a386b971f2f49a6ad9dd553da9  kost-again.out
+b3ddee127d2d524f22bbdab17ec03d6dd941369b5a74eaf3dce72e554d2f2036  kost-again.out
 7b464b7f378d6455e8b64aeb0e2e3e5d8f40ad3c7036f308247392792eb20797  kost-analog.out
 c6f10f36da03ee7f691e4a7bb0673e2dc411dc7f7edfe7f773df1922a0818191  kost-auto.out
 d07c73577183b177af18ce962921256eb240f7ac4e111366e51c1c86f22300ed  kost-hd.out
@@ -43,7 +43,7 @@ d7536f4b3017b83c6dfda982ecb980246ca7041ed6ceeb6382e79055e0755453  kbrt-auto.err
 f20f4a28b65d158fda2fa9b454a1a5ce7f5ad60e0a9b179015e8e7f693a51c48  kklq-nodrift.err
 5e73872d703dfd7e9dad5ba4f7f294372229bcecd48174bff5ba7d77269894d4  kmzt-auto.err
 08d5d82d18961adfb87b1fc661c156341fadaf98e1aa6025ae4d8fe4a2ceaf4c  kmzt-hd.err
-9d0955c762a1d2d7cd7301d57859b4a4571a2683daf102c0f623b46a727ac89b  kost-again.err
+0879519788a25ac590461665cccf849436b3b8dce1641a5e5ea02664065dd7e9  kost-again.err
 6d3ae2f91cd27fa6503512fb85bf88db92e6dd1fad83027360a9071514c20078  kost-analog.err
 f4d1cc36b854b05321c3deb004d5c8a24c2e8d267c646c88d7e992ace3f6a261  kost-auto.err
 2ee3b5c0d31ea7b1be1ef84d57ebd7f2851d4d7d3cba72b5df6d08cf0a7b46d1  kost-hd.err
@@ -64,7 +64,7 @@ e95019d9117b0eea9573b27494fe28adbe7d9b544efe86492c8536858cfdbfb9  z90-auto.err
 7a0890060fc56bbacd3313526a2902343688e42533134bdd8014747c2bc1ac77  kklq-nodrift.wav
 160ef3f34fcc34f67522751ff0f154c4f39d01136f4c4ef0ce9adc69d45727fb  kmzt-auto.wav
 4d1e2b084e6bc4a4bd9141a199fbdbf6e76ee36e605c7c804866da366a0d0a16  kmzt-hd.wav
-e02c980dbfeb5428c7e295faeca848e1dec621fec92be461c6a3a21ea0201803  kost-again.wav
+b2cb1716a606ea340becb93b6795c5d6b9618e4cf3037ba7d679aeba81b69c76  kost-again.wav
 5337ad8b7debeda20f272e12a78756a8e099e856059681b07b450b5e9441ad07  kost-analog.wav
 71421b6c5d521475b8036e59b2e60d71c501efdd4bd7c58f9e4e58ea92ff9b56  kost-auto.wav
 8f466264228d9a9c3ef6a7affc6a1c741dfba0b74a14fd48b1d1e42142e76ddf  kost-hd.wav
