@@ -25,8 +25,9 @@ enum Prefs {
     static let gainAuto = "gainAuto"        // true = automatic: the gain search at each tune + the watchdog
     static let gainTenths = "gainTenths"    // the manual gain, tenths of a dB (one of the tuner's steps)
     static let gainSteps = "gainSteps"      // the last dongle's gain steps (Radio.gainSteps)
-    static let gainMemory = "gainMemory"    // build 49: frequency -> the auto gain that worked (GainMemory)
-    static let gainQuality = "gainQuality"  // build 49: frequency -> gain * 1000 + its HD quality (GainMemory)
+    static let gainRecords = "gainRecords"  // 1.5.2: frequency -> the auto gain that worked, with its levels (GainMemory)
+    static let gainMemory = "gainMemory"    // builds 49 to 1.5.1: the gain alone - only removed now (GainMemory)
+    static let gainQuality = "gainQuality"  // ... and its HD quality - likewise
     static let hdRadio = "hdRadio"          // 2 = Auto (the blend), 0 = Digital only, 1 = Analog only
     static let recWhat = "recWhat"          // 2f: what ⏺ records - "audio" (default) / "iq" / "both"
     static let recFolder = "recFolder"      // 2f: the recordings folder's path ("" = ~/Music/HiDef Radio)

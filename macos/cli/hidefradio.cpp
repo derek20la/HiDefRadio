@@ -131,8 +131,8 @@ void tune(const Options &o, int freqHz, int program) {
     hidef_set_hd_owner("", -1);              // no saved logos yet (the app: "" / -1)
     std::printf("tuning %s ...\n", frequencyText(freqHz).c_str());
     std::fflush(stdout);
-    // -1 / -1: no remembered gain (GainMemory isn't on the Mac yet) - the full search runs.
-    std::printf("%s\n", text(hidef_start_stream(freqHz, o.gainTenthsDb, -1, -1)).c_str());
+    // nullptr: no remembered gain (this tool keeps none) - the full search runs.
+    std::printf("%s\n", text(hidef_start_stream(freqHz, o.gainTenthsDb, nullptr)).c_str());
     if (program > 0) hidef_set_program(program);             // the engine starts on HD1
     hidef_mac_audio_start();
 }

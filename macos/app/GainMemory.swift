@@ -1,83 +1,151 @@
-// GainMemory.swift - the auto gain that worked for each frequency, remembered (macOS port,
-// build 49): the Android app's GainMemory.kt, line for line.
+// GainMemory.swift - per-frequency remembered auto-gain records (version 2, macOS).
 //
-// The next time you tune there, the engine's auto-gain checks that gain first and skips its
-// search if it still fits (doAutoGain in engine.cpp). Radio.swift saves it when the engine's gain
-// watchdog says so (hidef_watch_gain's "remember": the station has been synced and a TESTED gain
-// has stayed the same for 20 s) - the engine decides, this app only keeps it, as on Android.
+// When a tune stays stable and unclipped in Auto mode for 20 s, the native engine produces a
+// full GainRecord (gain, 20 s mean carrier/RMS/SNR, dynamic clip ceiling, carrier knee, and
+// HD flag) and the app stores it under the frequency in Hz as 8 semicolon-separated integers
+// inside one UserDefaults dictionary (Prefs.gainRecords), matching Android's GainMemory.kt.
 //
-// From GainMemory.kt's own notes:
-//   - Build 39: on FM the remembered gain is where the quality sweep STARTS (doAutoGainFm): it has
-//     to show HD and is compared with its neighbours; only a tested gain gets in here. Since build
-//     42 the AM auto-gain measures on every tune and only logs a remembered AM gain.
-//   - Build 39a: for such a tested FM gain a second note is kept: how far the HD sideband stood
-//     out of the noise when the gain was chosen. With it the next tune needs ONE look to see that
-//     the gain is still good - no search.
+// On the next Auto tune to that frequency, stage 1 runs a 2-burst fast verify against the
+// record and skips the full scan if the RF levels, linearity, and HD presence still match;
+// otherwise it rejects the record and runs a fresh full scan.
 //
-// Stored in the app's settings (UserDefaults) as two dictionaries - Android's two
-// SharedPreferences files: Prefs.gainMemory (frequency in Hz, as text -> the gain in tenths of a
-// dB) and Prefs.gainQuality (frequency -> gain * 1000 + quality, both in tenths of a dB).
+// Legacy version-1 dictionaries (Prefs.gainMemory and Prefs.gainQuality) are never read or
+// counted; entries in them are cleaned up as frequencies are saved, forgotten, or cleared.
 
 import Foundation
 
+/// Remembered auto-gain record (version 2) for a single frequency.
+/// All gain and RF level fields are in tenths of a dB (e.g. 297 = 29.7 dB, -142 = -14.2 dBFS),
+/// matching core/src/gainrecord.hpp. `knee` and `snr` (when `hasHd` is false) use `none` (-10000).
+struct GainRecord: Equatable, Sendable {
+    static let version: Int = 2
+    static let none: Int = -10000
+    static let fieldCount: Int = 8
+
+    let gain: Int
+    let car: Int
+    let rms: Int
+    let snr: Int
+    let clipHi: Int
+    let knee: Int
+    let hasHd: Bool
+
+    init(gain: Int, car: Int, rms: Int, snr: Int, clipHi: Int, knee: Int, hasHd: Bool) {
+        self.gain = gain
+        self.car = car
+        self.rms = rms
+        self.snr = snr
+        self.clipHi = clipHi
+        self.knee = knee
+        self.hasHd = hasHd
+    }
+
+    /// Serializes as 8 Int32 values in gainrecord::Record order, with version 2 first.
+    var ints: [Int32] {
+        [
+            Int32(Self.version),
+            Int32(clamping: gain),
+            Int32(clamping: car),
+            Int32(clamping: rms),
+            Int32(clamping: snr),
+            Int32(clamping: clipHi),
+            Int32(clamping: knee),
+            hasHd ? 1 : 0,
+        ]
+    }
+
+    /// Reconstructs a version-2 GainRecord from 8 Int32 values, or nil if malformed / wrong version.
+    init?(ints: [Int32]) {
+        guard ints.count == Self.fieldCount, ints[0] == Int32(Self.version) else { return nil }
+        let hd = ints[7]
+        guard hd == 0 || hd == 1 else { return nil }
+        self.gain = Int(ints[1])
+        self.car = Int(ints[2])
+        self.rms = Int(ints[3])
+        self.snr = Int(ints[4])
+        self.clipHi = Int(ints[5])
+        self.knee = Int(ints[6])
+        self.hasHd = hd == 1
+    }
+}
+
 enum GainMemory {
-    private static func stored(_ key: String) -> [String: Int] {
-        UserDefaults.standard.dictionary(forKey: key) as? [String: Int] ?? [:]
+    private static func storedRecords() -> [String: String] {
+        UserDefaults.standard.dictionary(forKey: Prefs.gainRecords) as? [String: String] ?? [:]
     }
 
-    /// The remembered gain for freqHz in tenths of a dB, or -1 = none.
-    static func get(_ freqHz: Int) -> Int {
-        stored(Prefs.gainMemory)[String(freqHz)] ?? -1
+    private static func encode(_ record: GainRecord) -> String {
+        record.ints.map(String.init).joined(separator: ";")
     }
 
-    /// Build 39a: what is known about the remembered gainTenths of freqHz: -1 = nothing (AM, or
-    /// not known), 0 = it was tested, more = tested, and its HD sideband stood this many tenths of
-    /// a dB over the noise floor then. A note for another gain doesn't count.
-    static func quality(_ freqHz: Int, _ gainTenths: Int) -> Int {
-        let packed = stored(Prefs.gainQuality)[String(freqHz)] ?? -1
-        return packed >= 0 && packed / 1000 == gainTenths ? packed % 1000 : -1
-    }
-
-    /// Remembers gainTenths for freqHz - only writes what is different. qualityTenths: see
-    /// quality(); -1 = nothing to note (AM). Returns true if the gain itself was new.
-    @discardableResult
-    static func set(_ freqHz: Int, _ gainTenths: Int, _ qualityTenths: Int = -1) -> Bool {
-        let key = String(freqHz)
-        if qualityTenths >= 0 && quality(freqHz, gainTenths) != qualityTenths {
-            var notes = stored(Prefs.gainQuality)
-            notes[key] = gainTenths * 1000 + min(qualityTenths, 999)
-            UserDefaults.standard.set(notes, forKey: Prefs.gainQuality)
+    private static func decode(_ raw: String?) -> GainRecord? {
+        guard let raw, !raw.isEmpty else { return nil }
+        let parts = raw.split(separator: ";", omittingEmptySubsequences: false)
+        guard parts.count == GainRecord.fieldCount else { return nil }
+        var vals: [Int32] = []
+        vals.reserveCapacity(GainRecord.fieldCount)
+        for part in parts {
+            guard let v = Int32(part) else { return nil }
+            vals.append(v)
         }
-        if get(freqHz) == gainTenths { return false }
-        var gains = stored(Prefs.gainMemory)
-        gains[key] = gainTenths
-        UserDefaults.standard.set(gains, forKey: Prefs.gainMemory)
+        return GainRecord(ints: vals)
+    }
+
+    private static func removeLegacy(_ key: String) {
+        for prefKey in [Prefs.gainMemory, Prefs.gainQuality] {
+            guard var dict = UserDefaults.standard.dictionary(forKey: prefKey),
+                  dict.removeValue(forKey: key) != nil else { continue }
+            if dict.isEmpty {
+                UserDefaults.standard.removeObject(forKey: prefKey)
+            } else {
+                UserDefaults.standard.set(dict, forKey: prefKey)
+            }
+        }
+    }
+
+    /// Returns the version-2 remembered record for `freqHz`, or nil if absent or malformed.
+    static func get(_ freqHz: Int) -> GainRecord? {
+        decode(storedRecords()[String(freqHz)])
+    }
+
+    /// Stores `record` for `freqHz` (writing only if different) and removes any legacy v1 entries
+    /// for `freqHz`. Returns true if a write occurred.
+    @discardableResult
+    static func set(_ freqHz: Int, _ record: GainRecord) -> Bool {
+        let key = String(freqHz)
+        removeLegacy(key)
+        let encoded = encode(record)
+        var records = storedRecords()
+        if records[key] == encoded { return false }
+        records[key] = encoded
+        UserDefaults.standard.set(records, forKey: Prefs.gainRecords)
         return true
     }
 
-    /// T3-pre (build 65): forgets freqHz's gain and its quality note, so the next Auto tune there
-    /// searches afresh - the gain sweep's step 0 (Android: GainMemory.forget). Returns true if a
-    /// gain was remembered.
+    /// Forgets `freqHz`'s remembered record (and any legacy v1 entries) so Auto scans afresh.
+    /// Returns true if a valid version-2 record was present.
     @discardableResult
     static func forget(_ freqHz: Int) -> Bool {
         let key = String(freqHz)
-        var notes = stored(Prefs.gainQuality)
-        if notes.removeValue(forKey: key) != nil {
-            UserDefaults.standard.set(notes, forKey: Prefs.gainQuality)
+        removeLegacy(key)
+        var records = storedRecords()
+        let removed = records.removeValue(forKey: key)
+        if removed != nil {
+            UserDefaults.standard.set(records, forKey: Prefs.gainRecords)
         }
-        var gains = stored(Prefs.gainMemory)
-        guard gains.removeValue(forKey: key) != nil else { return false }
-        UserDefaults.standard.set(gains, forKey: Prefs.gainMemory)
-        return true
+        return decode(removed) != nil
     }
 
-    /// For how many frequencies a gain is remembered.
+    /// Number of frequencies with a valid version-2 remembered record (legacy v1 is not counted).
     static func count() -> Int {
-        stored(Prefs.gainMemory).count
+        storedRecords().values.reduce(0) { acc, raw in
+            acc + (decode(raw) != nil ? 1 : 0)
+        }
     }
 
-    /// Forgets them all: auto-gain searches afresh on every station (and remembers again).
+    /// Forgets all remembered records and removes both legacy v1 preference dictionaries.
     static func clear() {
+        UserDefaults.standard.removeObject(forKey: Prefs.gainRecords)
         UserDefaults.standard.removeObject(forKey: Prefs.gainMemory)
         UserDefaults.standard.removeObject(forKey: Prefs.gainQuality)
     }

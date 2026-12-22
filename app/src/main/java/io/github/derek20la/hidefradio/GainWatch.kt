@@ -27,23 +27,23 @@ class GainWatch(v: DoubleArray) {
     val ber = v[7].toFloat()
 
     // ---- what may be remembered (GainMemory stays in the app) ----
-    /** This gain has worked a while: GainMemory.set(freqHz, rememberTenths, rememberQuality). */
+    /** This gain has worked a while: GainMemory.set(freqHz, record) - comes once per record. */
     val remember = v[8] != 0.0
     val freqHz = v[9].toInt()
-    val rememberTenths = v[10].toInt()
-    val rememberQuality = v[11].toInt()
+    /** The record to store (1.5.2), or null without [remember]. */
+    val record = if (remember) GainRecord.fromInts(IntArray(GainRecord.FIELD_COUNT) { v[20 + it].toInt() }) else null
 
     // ---- the watchdog's state on this station: MainActivity's "Watchdog" row ----
-    val downs = v[12].toInt()
-    val ups = v[13].toInt()
-    val lastFromTenths = v[14].toInt()   // the last change that stayed (-1 = none) ...
-    val lastToTenths = v[15].toInt()
-    val lastAtMs = v[16].toLong()        // ... and when (SystemClock.elapsedRealtime())
-    val tries = v[17].toInt()            // MER tries (FM) / BER tries (AM) ...
-    val kept = v[18].toInt()             // ... and how many were kept
-    val tryingToTenths = v[19].toInt()   // a try runs now: the gain being tried (-1 = none)
-    val walking = v[20] != 0.0           // ... and it is rule 4's walk (no HD sync)
-    val berTrying = v[21] != 0.0         // ... or the AM BER try
+    val downs = v[10].toInt()
+    val ups = v[11].toInt()
+    val lastFromTenths = v[12].toInt()   // the last change that stayed (-1 = none) ...
+    val lastToTenths = v[13].toInt()
+    val lastAtMs = v[14].toLong()        // ... and when (SystemClock.elapsedRealtime())
+    val tries = v[15].toInt()            // MER tries (FM) / BER tries (AM) ...
+    val kept = v[16].toInt()             // ... and how many were kept
+    val tryingToTenths = v[17].toInt()   // a try runs now: the gain being tried (-1 = none)
+    val walking = v[18] != 0.0           // ... and it is rule 4's walk (no HD sync)
+    val berTrying = v[19] != 0.0         // ... or the AM BER try
 
     companion object {
         // action (engine.h: HIDEF_WATCH_...)

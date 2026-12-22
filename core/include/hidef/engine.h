@@ -71,13 +71,26 @@ bool hidef_is_dongle_open(void);            // a source is open (USB or rtl_tcp)
 
 // ---- the stream -------------------------------------------------------------------------------
 
+// A remembered auto gain (1.5.2 S5; core/src/gainrecord.hpp): what an app stores per frequency -
+// these 8 ints, in this order. Levels in tenths of a dB; HIDEF_GAIN_RECORD_NONE = no value.
+enum { HIDEF_GAIN_RECORD_VERSION = 2, HIDEF_GAIN_RECORD_NONE = -10000 };
+typedef struct hidef_gain_record {
+    int version;                // HIDEF_GAIN_RECORD_VERSION; anything else = no record
+    int gain;                   // the gain
+    int car, rms;               // the carrier and the whole signal at that gain (dBFS)
+    int snr;                    // with HD: how far its sidebands stood out of the noise
+    int clipHi;                 // the highest gain that didn't clip
+    int knee;                   // where the carrier stopped following the gain
+    int hasHd;                  // 1 = HD was in sync
+} hidef_gain_record;
+
 // Tunes to freqHz, sets the gain and sample rate, starts nrsc5 and the streaming thread.
 // gainTenthsDb: 0 = 0.0 dB, 496 = 49.6 dB; negative = automatic (the auto-gain search).
-// hintTenthsDb: automatic only - the gain that worked on this frequency last time
-// (GainMemory), tried first and used if it still fits; -1 = none. hintQualityTenths (FM): how
-// good that gain was, so one look can decide; -1 = not known.
+// remembered: automatic only - the record hidef_watch_gain() gave for this frequency last time
+// (each app's GainMemory). Two short looks decide whether it still fits; if not, the full search
+// runs. NULL, or a version other than HIDEF_GAIN_RECORD_VERSION = nothing remembered.
 // Returns a one-line report, or why it failed. (Kotlin: startStreamNative.)
-char *hidef_start_stream(int freqHz, int gainTenthsDb, int hintTenthsDb, int hintQualityTenths);
+char *hidef_start_stream(int freqHz, int gainTenthsDb, const hidef_gain_record *remembered);
 
 void hidef_stop_stream(void);               // stops and waits for the streaming thread to end
 bool hidef_is_streaming(void);              // true while samples are flowing
@@ -185,13 +198,11 @@ typedef struct hidef_gain_watch {
     float merLower, merUpper;   // dB (FM; 0 = none yet)
     float ber;                  // 0..1 (-1 = none yet)
     // ---- what the app may remember (its own storage: Android's GainMemory) ----
-    // remember = this gain has worked a while on freqHz (HD in sync, and on FM a TESTED gain):
-    // remember rememberTenths for freqHz, with rememberQuality (FM: the tune's HD figure for that
-    // gain, 0 = "tested"; AM: -1). Comes again every second while it holds: store only changes.
+    // remember = the auto gain has been steady and unclipped on freqHz for 20 s: store record for
+    // freqHz (1.5.2 S5). Comes once, and again only when the gain or the levels have changed.
     bool remember;
     int freqHz;
-    int rememberTenths;
-    int rememberQuality;
+    hidef_gain_record record;   // (version 0 without remember)
     // ---- the watchdog's state, for the details' "Watchdog" row (on this station) ----
     int downs, ups;             // changes that stayed, down / up
     int lastFromTenths, lastToTenths;   // the last change that stayed (-1 = none) ...

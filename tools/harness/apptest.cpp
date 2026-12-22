@@ -2,7 +2,7 @@
 // recording. Usage:  IQFILE=x.cu8 IQPACE=1 ./apptest <freqHz> <source 0 hd/1 analog/2 auto> <seconds> [events...]
 //   WAVOUT=out.wav also saves the audio the app would play.
 //   CALLS="KGGI KJNY" = the calls the FCC list has on this frequency (for the RDS call rules).
-//   GAIN=auto = start with the app's auto-gain (default: a manual 30.0 dB; GAINHINT=297 = a remembered 29.7 dB);  DONGLE=V3 = see rtl_stub.c.
+//   GAIN=auto = start with the app's auto-gain (default: a manual 30.0 dB; GAINREC=... = a remembered gain, see below);  DONGLE=V3 = see rtl_stub.c.
 //   GAINFILES="37:a.cu8,87:b.cu8,..." (build 39) = one recording per tuner gain instead of IQFILE, so the gain the app sets
 //     changes the signal it gets (rtl_stub.c);  GAINSTEPS=files = the fake tuner has only those gains.
 //   IQSTEP=1 = "virtual time": no waiting, the same numbers every run (see below);  PRINT=1 = a status line every second
@@ -88,12 +88,13 @@ int main(int argc, char **argv) {
     }
     const char *gainEnv = getenv("GAIN");
     int gain = (gainEnv && strcmp(gainEnv, "auto") == 0) ? -1 : 300;
-    // GAINHINT=297 (build 32): with GAIN=auto, the gain "remembered" for this frequency (GainMemory.kt), in tenths of a dB
-    const int gainHint = getenv("GAINHINT") ? atoi(getenv("GAINHINT")) : -1;
-    // GAINHINTQ=126 (build 39a, FM): what GainMemory knows about that gain - 126 = tested, its HD sideband stood 12.6 dB
-    // over the floor; 0 = tested, no figure; not given = remembered by build 38 or older (-1)
-    const int gainHintQ = getenv("GAINHINTQ") ? atoi(getenv("GAINHINTQ")) : -1;
-    fprintf(stderr, "%s\n", text(hidef_start_stream(hz, gain, gainHint, gainHintQ)).c_str());
+    // GAINREC="2;297;-200;-180;120;496;-10000;1" (1.5.2 S5): with GAIN=auto, the record "remembered" for this frequency,
+    // as the apps store it (hidef_gain_record's 8 ints); anything that isn't 8 ints = none
+    hidef_gain_record rec{};
+    const char *recEnv = getenv("GAINREC");
+    const bool hasRec = recEnv && sscanf(recEnv, "%d;%d;%d;%d;%d;%d;%d;%d", &rec.version, &rec.gain, &rec.car, &rec.rms,
+                                         &rec.snr, &rec.clipHi, &rec.knee, &rec.hasHd) == 8;
+    fprintf(stderr, "%s\n", text(hidef_start_stream(hz, gain, hasRec ? &rec : nullptr)).c_str());
     // WAVOUT=file.wav: keep what the "AudioPlayer" hears (16-bit stereo, 44,100 Hz)
     static FILE *wav; static uint32_t wavBytes = 0;
     const char *wavName = getenv("WAVOUT");
@@ -155,6 +156,16 @@ int main(int argc, char **argv) {
             printf("TRACE %.2f peak %.1f synced %s merCount %s merLower %s merUpper %s ber %s berAvg %s quiet %s carrier %s crc %s\n", t, peakMax,
                    kv["synced"].c_str(), kv["merCount"].c_str(), kv["merLower"].c_str(), kv["merUpper"].c_str(), kv["ber"].c_str(), kv["berAvg"].c_str(),
                    kv["fmQuietDb"].c_str(), kv["fmCarrierDb"].c_str(), kv["crcErrors"].c_str());
+        }
+        // GAINWATCH=1 (1.5.2 S5): asks hidef_watch_gain() once a second, as the apps do, and prints each record to remember
+        // (in GAINREC's form). Not with FMTRACE: both take the peak.
+        static double nextWatch = 1.0;
+        if (getenv("GAINWATCH") && t >= nextWatch) {
+            nextWatch += 1.0;
+            hidef_gain_watch w;
+            hidef_watch_gain((int64_t)(t * 1000), &w);
+            const hidef_gain_record &r = w.record;
+            if (w.remember) printf("REMEMBER %.2f %d Hz %d;%d;%d;%d;%d;%d;%d;%d\n", t, w.freqHz, r.version, r.gain, r.car, r.rms, r.snr, r.clipHi, r.knee, r.hasHd);
         }
         static bool speedStarted = false;           // SPEEDTEST=5: press the button once, at 5 s
         if (getenv("SPEEDTEST") && !speedStarted && t >= atof(getenv("SPEEDTEST"))) {

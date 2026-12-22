@@ -134,9 +134,16 @@ JNI_FN(jboolean, isDongleOpenNative)(JNIEnv *, jobject) { return toJBool(hidef_i
 
 // the stream
 JNI_FN(jstring, startStreamNative)(JNIEnv *env, jobject, jint freqHz, jint gainTenthsDb,
-                                   jint hintTenthsDb, jint hintQualityTenths) {
-    return plainText(env, hidef_start_stream((int)freqHz, (int)gainTenthsDb, (int)hintTenthsDb,
-                                             (int)hintQualityTenths));
+                                   jintArray remembered) {
+    // remembered: GainRecord.toInts() - hidef_gain_record's 8 ints in its order; null = none
+    hidef_gain_record rec{};
+    jint v[8];
+    const bool has = remembered != nullptr && env->GetArrayLength(remembered) == 8;
+    if (has) {
+        env->GetIntArrayRegion(remembered, 0, 8, v);
+        rec = { (int)v[0], (int)v[1], (int)v[2], (int)v[3], (int)v[4], (int)v[5], (int)v[6], (int)v[7] };
+    }
+    return plainText(env, hidef_start_stream((int)freqHz, (int)gainTenthsDb, has ? &rec : nullptr));
 }
 JNI_FN(void, stopStreamNative)(JNIEnv *, jobject) { hidef_stop_stream(); }
 JNI_FN(jboolean, isStreamingNative)(JNIEnv *, jobject) { return toJBool(hidef_is_streaming()); }
@@ -211,12 +218,14 @@ JNI_FN(jdoubleArray, watchGainNative)(JNIEnv *env, jobject, jlong nowMs) {
         (jdouble)w.peakDbfs, (jdouble)w.merLower, (jdouble)w.merUpper,       //  4  5  6
         (jdouble)w.ber,                                                      //  7
         w.remember ? 1.0 : 0.0, (jdouble)w.freqHz,                           //  8  9
-        (jdouble)w.rememberTenths, (jdouble)w.rememberQuality,               // 10 11
-        (jdouble)w.downs, (jdouble)w.ups,                                    // 12 13
-        (jdouble)w.lastFromTenths, (jdouble)w.lastToTenths,                  // 14 15
-        (jdouble)w.lastAtMs,                                                 // 16
-        (jdouble)w.tries, (jdouble)w.kept, (jdouble)w.tryingToTenths,        // 17 18 19
-        w.walking ? 1.0 : 0.0, w.berTrying ? 1.0 : 0.0,                      // 20 21
+        (jdouble)w.downs, (jdouble)w.ups,                                    // 10 11
+        (jdouble)w.lastFromTenths, (jdouble)w.lastToTenths,                  // 12 13
+        (jdouble)w.lastAtMs,                                                 // 14
+        (jdouble)w.tries, (jdouble)w.kept, (jdouble)w.tryingToTenths,        // 15 16 17
+        w.walking ? 1.0 : 0.0, w.berTrying ? 1.0 : 0.0,                      // 18 19
+        (jdouble)w.record.version, (jdouble)w.record.gain,                   // 20 21  the record: 20 to 27,
+        (jdouble)w.record.car, (jdouble)w.record.rms, (jdouble)w.record.snr, // 22 23 24  in GainRecord's order
+        (jdouble)w.record.clipHi, (jdouble)w.record.knee, (jdouble)w.record.hasHd,   // 25 26 27
     };
     const jsize n = (jsize)(sizeof v / sizeof v[0]);
     jdoubleArray out = env->NewDoubleArray(n);

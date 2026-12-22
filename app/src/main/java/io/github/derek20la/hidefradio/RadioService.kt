@@ -422,7 +422,7 @@ class RadioService : Service() {
         // M10c: on auto, the gain remembered for this frequency is tried first.
         // T3-pre: autoGain = Auto whatever the setting says (the gain sweep's step 0).
         val gain = if (autoGain) -1 else Settings.gainTenths(this)
-        val hint = if (gain < 0) GainMemory.get(this, hz) else -1
+        val remembered = if (gain < 0) GainMemory.get(this, hz) else null
         sourceOverride = -1                     // M12 step 2: a new station = the setting again
         RadioEngine.setAudioSourceNative(Settings.audioSourceFor(this, hz))   // M11: digital, analog or auto (11d); build 19: AM too
         RadioEngine.setBlendUnmatchedNative(Settings.unmatchedPlaysHd(this))   // 11d
@@ -442,9 +442,7 @@ class RadioService : Service() {
         val owner = if (FmBand.isAm(hz)) null else LogoCache.owner(this, hz)
         RadioEngine.setHdOwnerNative(owner?.name ?: "", owner?.pi?.toIntOrNull(16) ?: -1)
         savedOwnerKey = ""
-        // Build 39a: ... with what is known about it (FM: was it tested, and how good was the HD then)
-        val hintQuality = if (hint >= 0) GainMemory.quality(this, hz, hint) else -1
-        streamInfo = RadioEngine.startStreamNative(hz, gain, hint, hintQuality)
+        streamInfo = RadioEngine.startStreamNative(hz, gain, remembered?.toInts())
         Log.i(TAG, streamInfo)
         lastBytes = 0L
         lastTimeMs = SystemClock.elapsedRealtime()
@@ -732,10 +730,9 @@ class RadioService : Service() {
                     else -> ""
                 }))
         }
-        // Happy for a while on a station that decodes -> remember this gain for next time. The
-        // engine decides when (build 39, FM: only a TESTED gain - see hidef_watch_gain); this app
-        // keeps it. Build 39a, FM: with the sweep's HD figure for this gain, or 0 = "tested".
-        if (w.remember) GainMemory.set(this, w.freqHz, w.rememberTenths, w.rememberQuality)   // only writes if it's different
+        // Steady for a while -> remember this gain for next time. The engine decides when (1.5.2:
+        // gainrecord.hpp) and gives the whole record; this app keeps it.
+        w.record?.let { GainMemory.set(this, w.freqHz, it) }   // only writes if it's different
     }
 
     // ------------------------------------------------------------------ alignment (11c)

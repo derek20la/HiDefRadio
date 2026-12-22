@@ -11,6 +11,7 @@
 #pragma once
 
 #include "gainburst.hpp"
+#include "gainrecord.hpp"
 #include "gaintable.hpp"
 #include <algorithm>
 #include <cmath>
@@ -46,6 +47,10 @@ struct Io {
     // A short line for the gain log: "dip retry", "rtl_tcp lag retry (moved)", "rtl_tcp lag retry
     // (steady)", "rtl_tcp stuck fallback", "early stop", ...
     std::function<void(const char *text)> note;
+    // Fast-verify burst at gainTenths (as measure, logged by engine as "remembered check").
+    std::function<Reading(int gainTenths, double settleS)> check;
+    // Fast-verify rejection reason (short, with numbers; logged by engine as "remembered rejected").
+    std::function<void(const char *why)> rejected;
     bool network = false;              // rtl_tcp: lag retry and stuck fallback; USB: never
 };
 
@@ -70,8 +75,22 @@ struct Result {
     char sbMode = 'B';                 // FM sideband mode ('B', 'L', 'U'); 'B' on AM
     double settleS = BASE_SETTLE_S;    // effective settle after scan (adapted if lag retry moved)
 
+    enum Remembered { NOT_ASKED, VERIFIED, REJECTED } remembered = NOT_ASKED;
+
     bool hasKnee() const { return knee != NO_KNEE; }
 };
+
+// Best non-spilled FM HD sideband over floor (dB), or -99 if both sides are spilled / invalid.
+// Used identically by gainrecord::Keeper (save) and fast verify so both compare the exact same figure.
+inline float cleanSbDb(const gainburst::FmBurst &b) {
+    if (!b.valid) return -99.0f;
+    const bool cleanL = !gainburst::isFmSpill(b.sbL, b.adjL, b.rip3L);
+    const bool cleanU = !gainburst::isFmSpill(b.sbU, b.adjU, b.rip3U);
+    if (cleanL && cleanU) return std::max(b.sbL, b.sbU);
+    if (cleanL) return b.sbL;
+    if (cleanU) return b.sbU;
+    return -99.0f;
+}
 
 // <= 63 chars, for each "tune search" log line.
 inline std::string burstMetrics(const Reading &r, bool am) {
@@ -283,6 +302,8 @@ struct Scanner {
     const gaintable::Table &t;
     const Io &io;
     bool am = false;
+
+    Scanner(const gaintable::Table &t_, const Io &io_, bool am_) : t(t_), io(io_), am(am_) {}
 
     std::vector<Reading> pts;
     Reading lastMeasured;
@@ -907,16 +928,224 @@ struct Scanner {
     }
 };
 
-}  // namespace detail
+enum VerifyOutcome { VERIFY_SKIP, VERIFY_OK, VERIFY_REJECTED, VERIFY_FAIL };
 
-inline Result scanFm(const gaintable::Table &t, const Io &io) {
-    detail::Scanner s{ t, io, false };
-    return s.run();
+inline VerifyOutcome verifyRemembered(const gaintable::Table &t, const Io &io, bool am,
+                                      const gainrecord::Record *rem, Result &out, int &verifyReads) {
+    verifyReads = 0;
+    if (!rem || !rem->valid() || gaintable::isFixed(t) || !io.check) return VERIFY_SKIP;
+
+    const int g0 = gaintable::nearest(t, rem->gain);
+    if (std::abs(g0 - rem->gain) > 10) return VERIFY_SKIP;   // > 1.0 dB from any real table step
+
+    auto doCheck = [&](int targetG, Reading &r) -> bool {
+        r = io.check(targetG, BASE_SETTLE_S);
+        verifyReads++;
+        if (!isValidReading(r, am)) return false;
+        const int actualG = r.gain;
+        const bool dipped = am ? r.am.dip : r.fm.dip;
+        if (dipped && io.reread) {
+            emitNote(io, "dip retry");
+            Reading r2 = io.reread(0.0);
+            verifyReads++;
+            if (!isValidReading(r2, am)) return false;
+            r = r2;
+            r.gain = actualG;
+        }
+        return true;
+    };
+
+    auto snrOf = [&](const Reading &r) -> float {
+        return am ? r.am.p1Db : cleanSbDb(r.fm);
+    };
+
+    const float remCar = rem->car * 0.1f;
+    const float remRms = rem->rms * 0.1f;
+    const float remSnr = rem->snr * 0.1f;
+
+    auto checkB0 = [&](const Reading &r, char *why, size_t whySz) -> bool {
+        const float cl = clipOf(r, am);
+        if (cl >= CLIP_LIMIT) {
+            std::snprintf(why, whySz, "clip %.1e", cl);
+            return false;
+        }
+        const float rms = rmsOf(r, am);
+        if (std::fabs(rms - remRms) > 4.0f) {
+            std::snprintf(why, whySz, "rms %.1f, was %.1f", rms, remRms);
+            return false;
+        }
+        const float car = carOf(r, am);
+        if (std::fabs(car - remCar) > 4.0f) {
+            std::snprintf(why, whySz, "car %.1f, was %.1f", car, remCar);
+            return false;
+        }
+        if (rem->hasHd == 1) {
+            const float snr = snrOf(r);
+            if (snr < remSnr - 2.0f) {
+                std::snprintf(why, whySz, "%s %.1f, was %.1f", am ? "p1" : "sb", snr, remSnr);
+                return false;
+            }
+        }
+        return true;
+    };
+
+    auto rejectWith = [&](const char *why) -> VerifyOutcome {
+        if (io.rejected && why) io.rejected(why);
+        return VERIFY_REJECTED;
+    };
+
+    // Burst 0 at rem's gain.
+    Reading r0;
+    if (!doCheck(g0, r0)) return VERIFY_FAIL;
+
+    char why[64] = {0};
+    if (!checkB0(r0, why, sizeof(why))) {
+        if (io.network && io.reread) {
+            const int actualG0 = r0.gain;
+            Reading r0b = io.reread(am ? 0.40 : 0.30);
+            verifyReads++;
+            if (!isValidReading(r0b, am)) return VERIFY_FAIL;
+            r0 = r0b;
+            r0.gain = actualG0;
+        }
+        if (!checkB0(r0, why, sizeof(why))) return rejectWith(why);
+    }
+
+    // Choose Burst 1 gain: >= 6 dB lower (or >= 6 dB higher if burst 0 < 7.7 dB), fallback to other side.
+    int g1 = NO_STEP;
+    const int gLo = gaintable::prevStepAtMost(t, r0.gain - 60);
+    const int gHi = gaintable::nextStepAtLeast(t, r0.gain + 60);
+    const bool hasLo = (r0.gain - gLo >= 60);
+    const bool hasHi = (gHi - r0.gain >= 60);
+    if (r0.gain < 77) {
+        if (hasHi) g1 = gHi;
+        else if (hasLo) g1 = gLo;
+    } else {
+        if (hasLo) g1 = gLo;
+        else if (hasHi) g1 = gHi;
+    }
+    if (g1 == NO_STEP) return rejectWith("no 6 dB check step");
+
+    // Burst 1 at the 6 dB check step.
+    Reading r1;
+    if (!doCheck(g1, r1)) return VERIFY_FAIL;
+
+    auto levelMoved = [&](const Reading &a, const Reading &b) -> bool {
+        return std::fabs(rmsOf(a, am) - rmsOf(b, am)) >= 1.5f ||
+               std::fabs(carOf(a, am) - carOf(b, am)) >= 1.5f;
+    };
+
+    if (io.network && io.reread && !levelMoved(r0, r1)) {
+        const int actualG1 = r1.gain;
+        Reading r1b = io.reread(am ? 0.40 : 0.30);
+        verifyReads++;
+        if (!isValidReading(r1b, am)) return VERIFY_FAIL;
+        r1 = r1b;
+        r1.gain = actualG1;
+    }
+    if (io.network && !levelMoved(r0, r1)) {
+        std::snprintf(why, sizeof(why), "level steady (rms %.1f car %.1f)",
+                      std::fabs(rmsOf(r1, am) - rmsOf(r0, am)),
+                      std::fabs(carOf(r1, am) - carOf(r0, am)));
+        return rejectWith(why);
+    }
+
+    const float dg = std::fabs((float)(r0.gain - r1.gain)) * 0.1f;
+    if (dg < 0.5f) return rejectWith("no gain step");
+
+    const float sCar = (r0.gain > r1.gain)
+                           ? (carOf(r0, am) - carOf(r1, am)) / dg
+                           : (carOf(r1, am) - carOf(r0, am)) / dg;
+    if (!am && sCar < 0.65f) {
+        std::snprintf(why, sizeof(why), "slope %.2f", sCar);
+        return rejectWith(why);
+    }
+
+    const float snr0 = snrOf(r0);
+    const float snr1 = snrOf(r1);
+    if (rem->hasHd == 1 && r0.gain > r1.gain) {
+        const float tol = am ? 1.0f : 0.5f;
+        if (snr0 < snr1 - tol) {
+            std::snprintf(why, sizeof(why), "%s %.1f < %.1f", am ? "p1" : "sb", snr0, snr1);
+            return rejectWith(why);
+        }
+    }
+
+    // Verified: populate Result from rem + burst 0.
+    out = Result{};
+    out.gain       = r0.gain;
+    out.kind       = (rem->hasHd == 1) ? HD : ANALOG;
+    out.remembered = Result::VERIFIED;
+    out.peakDbfs   = peakOf(r0, am);
+    out.bursts     = 2;
+    out.reads      = verifyReads;
+    out.clipHi     = std::clamp(rem->clipHi, t.gMin, t.gMax);
+    out.knee       = (rem->knee == gainrecord::NONE) ? NO_KNEE : rem->knee;
+    out.winLo      = std::clamp(out.gain - 60, t.gMin, t.gMax);
+    out.winHi      = std::clamp(std::max(out.gain, std::min(out.clipHi, out.gain + 30)), t.gMin, t.gMax);
+    out.carDb      = carOf(r0, am);
+    out.rmsDbfs    = rmsOf(r0, am);
+    out.carFloorDb = am ? r0.am.cnDb : r0.fm.carFloorDb;
+    out.settleS    = BASE_SETTLE_S;
+    out.quality    = (rem->hasHd == 1) ? (int)std::lround(std::max(0.0f, snr0) * 10.0f) : 0;
+
+    if (!am) {
+        const bool cleanL = !gainburst::isFmSpill(r0.fm.sbL, r0.fm.adjL, r0.fm.rip3L);
+        const bool cleanU = !gainburst::isFmSpill(r0.fm.sbU, r0.fm.adjU, r0.fm.rip3U);
+        out.sbMode = (cleanL && !cleanU) ? 'L' : (!cleanL && cleanU) ? 'U' : 'B';
+        if (rem->hasHd == 1) {
+            std::snprintf(out.metrics, sizeof(out.metrics),
+                          "rem hd %c sb=%.1f rms=%.1f", out.sbMode, snr0, out.rmsDbfs);
+        } else {
+            std::snprintf(out.metrics, sizeof(out.metrics),
+                          "rem an cf=%.1f rms=%.1f", out.carFloorDb, out.rmsDbfs);
+        }
+    } else {
+        out.sbMode = 'B';
+        if (rem->hasHd == 1) {
+            std::snprintf(out.metrics, sizeof(out.metrics),
+                          "rem hd p1=%.1f rms=%.1f", snr0, out.rmsDbfs);
+        } else {
+            std::snprintf(out.metrics, sizeof(out.metrics),
+                          "rem an cn=%.1f rms=%.1f", out.carFloorDb, out.rmsDbfs);
+        }
+    }
+    return VERIFY_OK;
 }
 
-inline Result scanAm(const gaintable::Table &t, const Io &io) {
-    detail::Scanner s{ t, io, true };
-    return s.run();
+inline Result runWithRemembered(const gaintable::Table &t, const Io &io, bool am,
+                                const gainrecord::Record *rem) {
+    Result verified;
+    int verifyReads = 0;
+    const VerifyOutcome v = verifyRemembered(t, io, am, rem, verified, verifyReads);
+    if (v == VERIFY_OK) return verified;
+    if (v == VERIFY_FAIL) {
+        Result fail;
+        fail.gain       = -1;
+        fail.kind       = FAILED;
+        fail.bursts     = 0;
+        fail.reads      = verifyReads;
+        fail.remembered = Result::NOT_ASKED;
+        std::snprintf(fail.metrics, sizeof(fail.metrics), "failed");
+        return fail;
+    }
+
+    // Run today's scan completely fresh (discarding any rejected verify bursts).
+    Scanner s(t, io, am);
+    Result res = s.run();
+    res.reads += verifyReads;
+    if (v == VERIFY_REJECTED) res.remembered = Result::REJECTED;
+    return res;
+}
+
+}  // namespace detail
+
+inline Result scanFm(const gaintable::Table &t, const Io &io, const gainrecord::Record *rem = nullptr) {
+    return detail::runWithRemembered(t, io, false, rem);
+}
+
+inline Result scanAm(const gaintable::Table &t, const Io &io, const gainrecord::Record *rem = nullptr) {
+    return detail::runWithRemembered(t, io, true, rem);
 }
 
 }  // namespace gainscan

@@ -296,8 +296,7 @@ exactly what a V3 in direct sampling does on AM (the server can't tell us). On A
 rtl_tcp the auto-gain now notices it - the tried gains span 20 dB or more and the peaks moved
 less than 6 dB - and treats it like direct sampling (`Gain: no effect`, no watchdog, nothing
 remembered). On FM the replay ignores the gain too, but there the check is never made, so the
-FM runs above stay bit for bit. `GAINHINT=297` gives the auto-gain a remembered gain (29.7 dB)
-to start from:
+FM runs above stay bit for bit. (`GAINHINT` below, a remembered gain, is `GAINREC` since 1.5.2.)
 
     python3 rtltcp_replay.py 740-1.cu8 1234 &
     SOURCE=tcp:127.0.0.1:1234 GAIN=auto GAINHINT=297 IQSTEP=1 UNMATCHED=hd SIGDUMP=10 build/apptest 740000 2 20
@@ -517,11 +516,11 @@ judges a gain by the signal itself (how far the HD sidebands stand out of the no
   steps and several of them share one recording, which the search sees as "all the same".)
 - `GAINSTART=2.5` starts 2.5 s into the recordings: the same search on another stretch of the
   same signals (run it for 0, 0.5, 1 ... to see how often the search picks what).
-- `GAINHINT=207` a remembered gain, as before: the way to replay "the app remembered a gain that
-  no longer works".
-- `GAINHINTQ=126` (build 39a) what GainMemory knows about that gain: tested, and its HD sideband
-  stood 12.6 dB over the floor then (`0` = tested, no figure). Such a gain gets one look and no
-  search if it still fits. Not given = remembered by build 38 or older: the search starts from it.
+- `GAINREC="2;207;-200;-180;120;496;-10000;1"` (1.5.2, instead of `GAINHINT` / `GAINHINTQ`) a
+  remembered gain as the apps store it: version, gain, carrier, RMS, HD figure, clip ceiling, knee
+  (-10000 = none), HD 1 / 0, in tenths of a dB. Two bursts verify or reject it; rejected, or
+  another version = the full scan.
+- `GAINWATCH=1` prints each record the engine wants remembered (`REMEMBER ...`, in that form).
 
 The log shows every measurement (`auto-gain: try 14.4 dB -> peak -11.5 dBFS, HD sidebands 10.7 /
 11.3 dB over the floor`) and the choice. `SIGDUMP=8 PRINT=4` adds the decoder's verdict on it
@@ -783,6 +782,13 @@ recording without HD - silence on the sub-channel, the analog back on HD1 (`blen
 `blend analog` in the `PRINT=1` lines):
 
     IQFILE=903.cu8 IQSTEP=1 PRINT=1 WAVOUT=out.wav build/apptest 90300000 2 9 0.01:prog:3 4:prog:0 7:prog:3
+
+## remembersim: the remembered gain (1.5.2, step S5)
+
+`core/src/gainrecord.hpp` decides when a gain is worth remembering, `gainscan.hpp` checks it at the
+next tune. `remembersim.cpp` plays both a made-up station - twenty cases, PASS or FAIL each:
+
+    c++ -std=c++17 -O2 -I core/src tools/harness/remembersim.cpp -o remembersim && ./remembersim
 
 ## watchsim: the gain watchdog W1-W5 (1.5.2, step S4)
 

@@ -310,6 +310,8 @@ file(CONFIGURE OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/generated/hidef_version.h CONT
 # ---------------------------------------------------------------------------
 add_library(hidefcore STATIC
         ${HIDEF_CORE}/src/engine.cpp)
+# 1.5.2: the gain headers use C++17 (Android's compiler has it by default, Apple's doesn't).
+target_compile_features(hidefcore PRIVATE cxx_std_17)
 
 # PUBLIC: core/include holds engine.h, the engine's plain-C API ("hidef/engine.h") - for
 # engine.cpp itself and for the app code that calls it (Android's jni.cpp, the Mac app).

@@ -232,7 +232,7 @@ final class Radio {
         let hz = freqHz
         let wanted = program                                    // 2e-1: the program from last time
         let settings = TuneSettings.current()
-        let hint = Radio.gainHint(hz, settings)                 // build 49: the remembered gain
+        let hint = Radio.remembered(hz, settings)                // build 49: the remembered gain
         let source = SourceChoice.current()                     // 2b-3: Settings - a dongle or rtl_tcp
         startedSource = source                                  // build 75: for sourceGone()
         tuneStartMs = Radio.nowMs()
@@ -398,7 +398,7 @@ final class Radio {
         if autoGain { chosen.gainTenthsDb = -1 }                // T3-pre: -1 = Auto (and the hint below
                                                                 // asks GainMemory - just forgotten: none)
         let settings = chosen                                   // (a let: the engine job below takes it)
-        let hint = Radio.gainHint(hz, settings)                 // build 49: the remembered gain
+        let hint = Radio.remembered(hz, settings)                // build 49: the remembered gain
         tuneStartMs = Radio.nowMs()
         let my = seq.withLock { $0 += 1; return $0 }
         engine.async { [seq, self] in
@@ -457,13 +457,10 @@ final class Radio {
         engine.async { hidef_set_program(Int32(p)) }
     }
 
-    /// What a tune hands the engine as the gain to try first (RadioService.startStream()): on
-    /// Automatic, the gain remembered for this frequency (GainMemory; -1 = none), with what is known
-    /// about it (FM: tested, and how good its HD was then; -1 = nothing). A manual gain: none.
-    private static func gainHint(_ hz: Int, _ s: TuneSettings) -> GainHint {
-        guard s.gainTenthsDb < 0 else { return GainHint(tenths: -1, quality: -1) }
-        let tenths = GainMemory.get(hz)
-        return GainHint(tenths: tenths, quality: tenths >= 0 ? GainMemory.quality(hz, tenths) : -1)
+    /// What a tune hands the engine as the gain to check first (RadioService.startStream()): on
+    /// Automatic, the record remembered for this frequency (GainMemory; nil = none). A manual gain: none.
+    private static func remembered(_ hz: Int, _ s: TuneSettings) -> GainRecord? {
+        s.gainTenthsDb < 0 ? GainMemory.get(hz) : nil
     }
 
     /// Settings: forget every remembered gain (Android's Settings > Storage > Clear saved data).
@@ -484,7 +481,7 @@ final class Radio {
 
     /// The engine queue: the settings and the stream, in RadioService.startStream()'s order.
     /// Returns the tune's one-line report.
-    nonisolated private static func startStream(_ hz: Int, _ s: TuneSettings, _ hint: GainHint) -> String {
+    nonisolated private static func startStream(_ hz: Int, _ s: TuneSettings, _ hint: GainRecord?) -> String {
         hidef_set_audio_source(s.source)
         hidef_set_blend_unmatched(s.unmatchedPlaysHd)
         hidef_set_stereo_mode(s.stereoMode)
@@ -503,8 +500,9 @@ final class Radio {
         // recognised as another station's analog at once. AM: none, as RadioService.
         let owner = Stations.isAm(hz) ? nil : LogoCache.owner(hz)
         hidef_set_hd_owner(owner?.name ?? "", owner.flatMap { Int32($0.pi, radix: 16) } ?? -1)
-        // Build 49: with the remembered gain (-1 / -1 = none: the full gain search runs).
-        return takeText(hidef_start_stream(Int32(hz), s.gainTenthsDb, Int32(hint.tenths), Int32(hint.quality)))
+        // Build 49: with the remembered gain (1.5.2: its record; nil = none: the full gain search runs).
+        guard var record = hint?.engineRecord else { return takeText(hidef_start_stream(Int32(hz), s.gainTenthsDb, nil)) }
+        return takeText(hidef_start_stream(Int32(hz), s.gainTenthsDb, &record))
     }
 
     // ====================================== once a second ======================================
@@ -595,8 +593,7 @@ final class Radio {
 
     /// What the watchdog did: a change is logged (the Android app's "Gain watchdog: ..." line), and
     /// a gain that has worked a while is remembered for this station (build 49; RadioService did
-    /// GainMemory.set the same way). The engine says so every second while it holds; GainMemory
-    /// writes only what changed.
+    /// GainMemory.set the same way). The engine says so once per record (1.5.2).
     private func gainWatched(_ answer: GainWatch?) {
         gainBusy = false
         guard let w = answer, isOn else { return }
@@ -604,9 +601,9 @@ final class Radio {
         if w.action == Int(HIDEF_WATCH_CHANGED) {
             log.info("Gain watchdog: \(w.changeLine, privacy: .public)")
         }
-        if w.remember && GainMemory.set(w.freqHz, w.rememberTenths, w.rememberQuality) {
+        if let record = w.record, GainMemory.set(w.freqHz, record) {
             rememberedGains = GainMemory.count()
-            log.info("Remembered \(Double(w.rememberTenths) / 10, format: .fixed(precision: 1)) dB for \(w.freqHz) Hz")
+            log.info("Remembered \(Double(record.gain) / 10, format: .fixed(precision: 1)) dB for \(w.freqHz) Hz")
         }
     }
 
@@ -1518,11 +1515,16 @@ struct TuneSettings: Sendable {
     var amDeemphasis = true             // Settings.amDeemphasis: default on
 }
 
-/// Build 49: the gain a tune tries first - the remembered one (tenths of a dB, -1 = none) and its
-/// quality note (-1 = nothing known). hidef_start_stream's hintTenthsDb / hintQualityTenths.
-struct GainHint: Sendable {
-    let tenths: Int
-    let quality: Int
+/// 1.5.2: GainRecord as the engine's hidef_gain_record (engine.h), there and back.
+extension GainRecord {
+    init?(_ r: hidef_gain_record) {
+        self.init(ints: [r.version, r.gain, r.car, r.rms, r.snr, r.clipHi, r.knee, r.hasHd])
+    }
+    var engineRecord: hidef_gain_record {
+        let v = ints
+        return hidef_gain_record(version: v[0], gain: v[1], car: v[2], rms: v[3], snr: v[4],
+                                 clipHi: v[5], knee: v[6], hasHd: v[7])
+    }
 }
 
 /// Where the samples come from (Settings, 2b-3): a USB dongle by its number (as
@@ -1573,15 +1575,14 @@ struct GainWatch: Sendable {
     let tries: Int, kept: Int
     let tryingToTenths: Int
     let walking: Bool, berTrying: Bool
-    // Build 49: what may be remembered (GainMemory) - remember = this gain has worked a while on freqHz.
-    let remember: Bool
-    let freqHz: Int, rememberTenths: Int, rememberQuality: Int
+    // Build 49: what may be remembered (GainMemory) - this gain has worked a while on freqHz
+    // (1.5.2: the whole record; nil = nothing to remember now).
+    let freqHz: Int
+    let record: GainRecord?
 
     init(_ w: hidef_gain_watch) {
-        remember = w.remember
         freqHz = Int(w.freqHz)
-        rememberTenths = Int(w.rememberTenths)
-        rememberQuality = Int(w.rememberQuality)
+        record = w.remember ? GainRecord(w.record) : nil
         action = Int(w.action)
         fromTenths = Int(w.fromTenths)
         toTenths = Int(w.toTenths)

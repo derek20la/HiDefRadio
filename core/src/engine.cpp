@@ -37,6 +37,7 @@
 #include "gainscan.hpp"         // 1.5.2 S2: the auto-gain at tune (gainburst.hpp, gaintable.hpp)
 #include "gainstage2.hpp"       // 1.5.2 S3: stage 2, one decoded check after the lock
 #include "gainwatch.hpp"        // 1.5.2 S4: the gain watchdog's rules W1-W5
+#include "gainrecord.hpp"       // 1.5.2 S5: the remembered gain: its record, and when to save it
 #include "sweep.hpp"            // T3-pre (build 64): the gain sweep - its plan, names, sequencer, .csv rows
 
 // nrsc5.h is a C header without C++ guards, so tell the C++ compiler
@@ -1449,7 +1450,8 @@ static void onNrsc5Event(const nrsc5_event_t *evt, void * /* opaque */) {
 // replaces the build 39 FM search and the build 42 AM search (doAutoGainFm / doAutoGainAm).
 // This side only reads: every gain write goes through applyTunerGainLogged() - "tune search" for
 // each burst (its figures are added to the line after the read), "tune search pick" for the pick,
-// logged even when the gain stays the same. No remembered gain until S5: every tune scans.
+// logged even when the gain stays the same. S5: a remembered gain is checked first ("remembered
+// check", two bursts) and either kept ("remembered verified") or the scan runs as without one.
 static const int AUTO_GAIN_NO_EFFECT = -2;            // the rtl_tcp server's gain is stuck (gainscan STUCK_FALLBACK)
 
 // Adds [metrics] to the last gain-log line if it is still the scan's own line without figures.
@@ -1504,7 +1506,8 @@ static gainscan::Reading readScanBurst(std::vector<uint8_t> &buf, bool am, int g
 // caller falls back to the tuner's AGC) or AUTO_GAIN_NO_EFFECT (rtl_tcp: the gain changes nothing;
 // the fallback gain is set). *byHd = picked by the HD figures; *quality = the pick's HD figure
 // (tenths of a dB, 0 without HD); *peakDbfs = the peak at the pick.
-static int doAutoGainScan(bool am, float *peakDbfs, bool *byHd, int *quality, gainscan::Result *resOut) {
+static int doAutoGainScan(bool am, const gainrecord::Record &rem, float *peakDbfs, bool *byHd, int *quality,
+                          gainscan::Result *resOut) {
     *peakDbfs = 0.0f; *byHd = false; *quality = 0;
     const gaintable::Table t = gaintable::build(g_src->gainSteps());
     if (t.steps.empty()) { LOGE("auto-gain: the tuner has no gain steps"); return -1; }
@@ -1513,25 +1516,33 @@ static int doAutoGainScan(bool am, float *peakDbfs, bool *byHd, int *quality, ga
 
     gainscan::Io io;
     io.network = std::strcmp(g_src->kind(), "rtl_tcp") == 0;
-    io.measure = [&](int gain, double settleS) {
+    auto burstAt = [&](int gain, double settleS, int reason) {
         gainscan::Reading r;
         r.gain = gain;
-        if (applyTunerGainLogged(gain, HIDEF_GAIN_SEARCH) != 0) {
-            gainLogAddMetrics(HIDEF_GAIN_SEARCH, "set failed");
+        if (applyTunerGainLogged(gain, reason) != 0) {
+            gainLogAddMetrics(reason, "set failed");
             return r;
         }
         const int actual = g_src->gain();
         // readBurst() drops 0.20 s after the gain write; a longer settle drops the rest first
         if (settleS > gainscan::BASE_SETTLE_S + 0.001 && !dropSamples(buf, settleS - gainscan::BASE_SETTLE_S)) {
             r.gain = actual;
-            gainLogAddMetrics(HIDEF_GAIN_SEARCH, "read failed");
+            gainLogAddMetrics(reason, "read failed");
             return r;
         }
         r = readScanBurst(buf, am, actual);
         const std::string m = r.ok ? gainscan::burstMetrics(r, am) : std::string("read failed");
         LOGI("auto-gain: burst %.1f dB (settle %.2f s): %s", actual / 10.0f, settleS, m.c_str());
-        gainLogAddMetrics(HIDEF_GAIN_SEARCH, m.c_str());
+        gainLogAddMetrics(reason, m.c_str());
         return r;
+    };
+    io.measure = [&](int gain, double settleS) { return burstAt(gain, settleS, HIDEF_GAIN_SEARCH); };
+    io.check = [&](int gain, double settleS) { return burstAt(gain, settleS, HIDEF_GAIN_REM_CHECK); };
+    io.rejected = [](const char *why) {
+        LOGI("auto-gain: remembered gain rejected (%s)", why);
+        const int g = g_tunerTenths.load();
+        const bool a = g_gainAuto.load();
+        queueGainChange(g, g, HIDEF_GAIN_REM_REJECT, a, a, why);
     };
     io.reread = [&](double dropS) {
         gainscan::Reading r;
@@ -1545,14 +1556,15 @@ static int doAutoGainScan(bool am, float *peakDbfs, bool *byHd, int *quality, ga
     };
     io.note = [](const char *text) { gainLogNote(text); };
 
-    const gainscan::Result res = am ? gainscan::scanAm(t, io) : gainscan::scanFm(t, io);
+    const gainscan::Result res = am ? gainscan::scanAm(t, io, &rem) : gainscan::scanFm(t, io, &rem);
     if (resOut != nullptr) *resOut = res;                // 1.5.2 S3: stage 2 starts from it
     if (res.kind == gainscan::FAILED || res.gain < 0) {
         LOGE("auto-gain: scan failed after %d reads (%s)", res.reads, res.metrics);
         return -1;
     }
-    applyTunerGainLogged(res.gain, HIDEF_GAIN_PICK, res.metrics);   // logged even when unchanged
-    LOGI("auto-gain: chose %.1f dB (%s: %s), %d bursts, %d reads", res.gain / 10.0f,
+    const bool verified = res.remembered == gainscan::Result::VERIFIED;   // (the tuner is at the check's gain)
+    applyTunerGainLogged(res.gain, verified ? HIDEF_GAIN_REM_OK : HIDEF_GAIN_PICK, res.metrics);   // logged even when unchanged
+    LOGI("auto-gain: chose %.1f dB (%s%s: %s), %d bursts, %d reads", res.gain / 10.0f, verified ? "remembered, " : "",
          res.kind == gainscan::HD ? "HD" : res.kind == gainscan::ANALOG ? "analog" :
          res.kind == gainscan::FIXED ? "fixed" : "stuck server fallback",
          res.metrics, res.bursts, res.reads);
@@ -1947,6 +1959,8 @@ static size_t g_s2SliceN = 0;
 static float g_s2CarDb = -99.0f;
 static float g_s2FloorDb = -99.0f;                   // S4: FM car-floor (C23) / AM C/N (C6) of the same slice
 static float g_s2AmCarDb = -99.0f;                   // S4: AM carrier (the watchdog's; stage 2 doesn't use it)
+static float g_s2P1Db = -99.0f;                      // S5: AM, the HD sidebands of the same slice
+static bool g_s2EverSynced = false;                  // S5: HD was in sync at some time on this tune
 static float g_s2SbDb = -99.0f;                      // S4: FM, the better sideband that isn't a neighbour's spill
 static const unsigned long long S2_SECOND_BYTES = 2ull * SAMPLE_RATE;
 
@@ -1954,6 +1968,7 @@ static const unsigned long long S2_SECOND_BYTES = 2ull * SAMPLE_RATE;
 // same one-second ticks. Same owner: the tune while stopped, then the streaming thread alone.
 static std::unique_ptr<gainwatch::Watch> g_watch;
 static gainscan::Result g_watchScan;                 // the tune's scan, to seed the watchdog
+static std::unique_ptr<gainrecord::Keeper> g_keeper; // S5: when this gain is worth remembering
 static int g_watchSettled = -1;                      // the last gain that stayed (tenths)
 static int g_watchOff = 0;                           // seconds in a row the tuner had another gain
 // What hidef_watch_gain() (control thread) reports: copied out after every tick.
@@ -1964,8 +1979,9 @@ struct WatchReport {
     int stays = 0;                                   // changes that stayed ...
     int downs = 0, ups = 0, lastFrom = -1, lastTo = -1;   // ... and their figures
     int tries = 0, kept = 0, trying = -1;
-    bool walking = false, berTrying = false, tested = false;
-    int stableS = 0;
+    bool walking = false, berTrying = false;
+    int saves = 0;                                   // S5: records to remember so far ...
+    gainrecord::Record record;                       // ... and the newest
 };
 static std::mutex g_watchMutex;
 static WatchReport g_watchReport;                    // (under g_watchMutex)
@@ -1973,12 +1989,14 @@ static WatchReport g_watchReport;                    // (under g_watchMutex)
 static void stage2Disarm() {
     g_stage2.reset(); g_stage2Active = false;
     g_watch.reset();
+    g_keeper.reset();
     std::lock_guard<std::mutex> lock(g_watchMutex);
     g_watchReport = WatchReport{};
 }
 // s2Probes: how many gains stage 2 has just tried; if any, W4 waits 180 s before its first try.
 static void watchArm(const gainscan::Result &r, const gainstage2::Baseline *b, int s2Probes = 0) {
     g_watch.reset(new gainwatch::Watch(gaintable::build(g_src->gainSteps()), r, b, g_s2Am, s2Probes));
+    g_keeper.reset(new gainrecord::Keeper(r.kind == gainscan::HD || g_s2EverSynced));
     g_watchSettled = g_watch->currentGain();
     g_watchOff = 0;
     std::lock_guard<std::mutex> lock(g_watchMutex);
@@ -1987,19 +2005,22 @@ static void watchArm(const gainscan::Result &r, const gainstage2::Baseline *b, i
 static void stage2Arm(const gainscan::Result &r, bool am) {
     g_stage2.reset(new gainstage2::Stage2(gaintable::build(g_src->gainSteps()), r, am));
     g_watch.reset();
+    g_keeper.reset();
+    g_s2EverSynced = false;
     g_watchScan = r;
     g_s2Am = am;
     g_s2Tune = g_tuneGen.load();
     g_s2Bytes = g_s2SecBytes = g_s2Clip = g_s2Sq = 0;
     g_s2SliceN = 0;
     g_s2CarDb = -99.0f;
-    g_s2FloorDb = g_s2AmCarDb = g_s2SbDb = -99.0f;
+    g_s2FloorDb = g_s2AmCarDb = g_s2SbDb = g_s2P1Db = -99.0f;
     g_s2Slice.assign((size_t)(am ? gainburst::AM_BURST_SAMPLES : gainburst::FM_BURST_SAMPLES) * 2, 0);
     g_stage2Active = true;
 }
 
 // The watchdog's second (S4): tick it, hand a change to the gain writer, copy its state out.
-static void watchTick(const gainwatch::Tick &k) {
+// amP1Db: AM, the HD sidebands of this second's slice (S5: for the record; the rules don't use it).
+static void watchTick(const gainwatch::Tick &k, float amP1Db) {
     // The tuner has another gain than the watchdog thinks (hidef_set_auto_gain()): start over from it.
     // Two seconds in a row, so a write still under way doesn't count.
     g_watchOff = k.gain != g_watch->currentGain() ? g_watchOff + 1 : 0;
@@ -2032,6 +2053,21 @@ static void watchTick(const gainwatch::Tick &k) {
     const int now = g_watch->currentGain();
     const bool busy = g_watch->busy();
     const gainwatch::Counts &c = g_watch->counts();
+    gainrecord::Second s;                            // S5: is this gain worth remembering now?
+    s.gain = k.gain;
+    s.synced = k.synced;
+    s.busy = busy;
+    s.stableS = g_watch->stableSeconds();
+    s.clipRate = k.clipRate;
+    s.rmsDbfs = k.rmsDbfs;
+    s.carDb = k.carDb;
+    s.snrDb = g_s2Am ? amP1Db : k.cleanSbDb;
+    s.clipHi = g_watch->ceilGain();
+    s.knee = g_watchScan.knee;                       // (NO_KNEE = gainrecord::NONE)
+    gainrecord::Record rec;
+    const bool save = g_keeper->tick(s, rec);
+    if (save) LOGI("auto-gain: remember %.1f dB (car %.1f, rms %.1f, snr %.1f, ceil %.1f, knee %.1f, %s)", rec.gain / 10.0f,
+                   rec.car / 10.0f, rec.rms / 10.0f, rec.snr / 10.0f, rec.clipHi / 10.0f, rec.knee / 10.0f, rec.hasHd ? "HD" : "analog");
     std::lock_guard<std::mutex> lock(g_watchMutex);
     WatchReport &r = g_watchReport;
     if (a.kind == gainwatch::Action::SET) {
@@ -2055,8 +2091,7 @@ static void watchTick(const gainwatch::Tick &k) {
     r.trying = busy ? now : -1;
     r.tries = c.w4;
     r.kept = c.w4Kept;
-    r.tested = g_watch->lastWasTry();
-    r.stableS = g_watch->stableSeconds();
+    if (save) { r.saves++; r.record = rec; }
 }
 
 // Each block, at the end of onSamples() (the decoder has seen it). clipped / sq: onSamples' sums.
@@ -2073,14 +2108,13 @@ static void stage2Samples(const unsigned char *buf, uint32_t len, unsigned long 
         g_s2SliceN += take;
         if (g_s2SliceN == g_s2Slice.size() && g_s2Am) {
             const gainburst::AmBurst b = gainburst::measureAm(g_s2Slice.data(), gainburst::AM_BURST_SAMPLES, (double)SAMPLE_RATE);
-            if (b.valid) { g_s2AmCarDb = b.carDb; g_s2FloorDb = b.cnDb; }
+            if (b.valid) { g_s2AmCarDb = b.carDb; g_s2FloorDb = b.cnDb; g_s2P1Db = b.p1Db; }
         } else if (g_s2SliceN == g_s2Slice.size()) {
             const gainburst::FmBurst b = gainburst::measureFm(g_s2Slice.data(), gainburst::FM_BURST_SAMPLES, (double)SAMPLE_RATE);
             g_s2CarDb = b.valid ? b.carDb : -99.0f;
             if (b.valid) {
                 g_s2FloorDb = b.carFloorDb;
-                if (!gainburst::isFmSpill(b.sbL, b.adjL, b.rip3L)) g_s2SbDb = b.sbL;
-                if (!gainburst::isFmSpill(b.sbU, b.adjU, b.rip3U)) g_s2SbDb = std::max(g_s2SbDb, b.sbU);
+                g_s2SbDb = gainscan::cleanSbDb(b);   // (S5: the figure the remembered gain is checked with)
             }
         }
     }
@@ -2113,11 +2147,13 @@ static void stage2Samples(const unsigned char *buf, uint32_t len, unsigned long 
         for (int g = 0; g < 4; g++) { k.am.merErr[g] = a.merErr[g]; k.am.merCount[g] = a.merCount[g]; }
         for (int c = 0; c < 2; c++) { k.am.pkt[c] = a.pkt[c]; k.am.pktOk[c] = a.pktOk[c]; }
     }
+    g_s2EverSynced = g_s2EverSynced || k.synced;
+    const float amP1Db = g_s2P1Db;
     g_s2SecBytes = g_s2Clip = g_s2Sq = 0;
     g_s2SliceN = 0;
-    g_s2CarDb = g_s2FloorDb = g_s2AmCarDb = g_s2SbDb = -99.0f;
+    g_s2CarDb = g_s2FloorDb = g_s2AmCarDb = g_s2SbDb = g_s2P1Db = -99.0f;
 
-    if (!g_stage2) { watchTick(k); return; }
+    if (!g_stage2) { watchTick(k, amP1Db); return; }
     const gainstage2::Action a = g_stage2->tick(k);
     if (a.line[0]) LOGI("auto-gain: %s (t=%.0f s)", a.line, k.t);
     if (a.kind == gainstage2::Action::SET) {
@@ -2472,13 +2508,12 @@ static void sweepStreamStarted() {
     }
 }
 
-// Kotlin (RadioEngine): external fun startStreamNative(freqHz: Int, gainTenthsDb: Int, hintTenthsDb: Int, hintQualityTenths: Int): String
+// Kotlin (RadioEngine): external fun startStreamNative(freqHz: Int, gainTenthsDb: Int, remembered: IntArray?): String
 // gainTenthsDb: tuner gain in tenths of a dB (0 = 0.0 dB, 496 = 49.6 dB),
 //               or negative = automatic (doAutoGainFm() on FM; build 42: doAutoGainAm() on AM).
-// hintTenthsDb (M10c): automatic only - the gain remembered for this
-//               frequency (try it first), or -1 = none.
-// hintQualityTenths (build 39a, FM): what GainMemory knows about that gain - see doAutoGainFm().
-char *hidef_start_stream(int freqHz, int gainTenthsDb, int hintTenthsDb, int hintQualityTenths) {
+// remembered (1.5.2 S5): automatic only - the record GainMemory has for this frequency
+//               (checked first), or null = none.
+char *hidef_start_stream(int freqHz, int gainTenthsDb, const hidef_gain_record *remembered) {
     if (g_src == nullptr) return dupText("Stream: dongle not open");
     if (g_streaming)      return dupText("Stream: already running");
 
@@ -2532,12 +2567,20 @@ char *hidef_start_stream(int freqHz, int gainTenthsDb, int hintTenthsDb, int hin
         Clock::time_point searchStart = Clock::now();     // M10c: time just the gain part
         // 1.5.2 S2: the stage-1 scan (doAutoGainScan, gainscan.hpp), FM and AM. As before, a gain
         // picked by HD (FM) or any AM pick counts as "swept": the watchdog doesn't climb above it on
-        // the peak alone (see g_gainSwept). The remembered gain is not used until S5.
+        // the peak alone (see g_gainSwept). S5: a remembered gain is
+        // checked first, and the scan only runs if it doesn't fit any more.
         const bool am = freqHz < AM_BELOW_HZ;
         bool amByHd = false;
         int quality = 0;
         gainscan::Result scanRes;
-        int chosen = doAutoGainScan(am, &peak, &amByHd, &quality, &scanRes);
+        gainrecord::Record rem;                           // version 0 = none
+        if (remembered != nullptr) {
+            rem.version = remembered->version;
+            rem.gain = remembered->gain; rem.car = remembered->car; rem.rms = remembered->rms; rem.snr = remembered->snr;
+            rem.clipHi = remembered->clipHi; rem.knee = remembered->knee; rem.hasHd = remembered->hasHd;
+        }
+        int chosen = doAutoGainScan(am, rem, &peak, &amByHd, &quality, &scanRes);
+        usedHint = chosen >= 0 && scanRes.remembered == gainscan::Result::VERIFIED;
         const bool swept = chosen >= 0 && (am || amByHd);
         if (chosen == AUTO_GAIN_NO_EFFECT) {
             gainText = "gain has no effect (the server's dongle is probably in direct sampling; fallback gain set)";
@@ -3281,11 +3324,9 @@ static int setAutoGain(int gainTenthsDb, int cause) {
 // may remember the gain. The remembering itself stays in each app (Android's GainMemory).
 // Control thread only.
 static int g_watchSeenTune = -1;             // the tune (g_tuneGen) of the last call ...
+static int g_watchSeenSaves = 0;             // ... the records it had handed over ...
 static int g_watchSeenSets = 0, g_watchSeenStays = 0;   // ... the changes it had seen ...
 static int64_t g_watchLastAtMs = 0;          // ... and when it saw the last one that stayed
-
-// The gain unchanged this long on a station that decodes -> the app may remember it.
-static constexpr int REMEMBER_GAIN_AFTER_S = 20;
 
 // A number as the app's Signal.parse() got it. hidef_get_signal() prints it with "%.1f" (MER,
 // FM quieting, the AM S-meter) or "%.6f" (BER), and Kotlin reads that text with toFloatOrNull().
@@ -3313,7 +3354,7 @@ static bool watchGain(int64_t nowMs, hidef_gain_watch *out) {
     w.fromTenths = w.toTenths = -1;
     w.why = HIDEF_WHY_RULES;
     w.ber = -1.0f;
-    w.freqHz = w.rememberTenths = w.rememberQuality = -1;
+    w.freqHz = -1;                           // (record: version 0 = none)
     w.lastFromTenths = w.lastToTenths = w.tryingToTenths = -1;
     w.peakDbfs = hidef_take_peak_max();      // always, so each reading = 1 second
 
@@ -3330,7 +3371,7 @@ static bool watchGain(int64_t nowMs, hidef_gain_watch *out) {
     }
     if (g_watchSeenTune != tune) {           // a new tune since the last call
         g_watchSeenTune = tune;
-        g_watchSeenSets = g_watchSeenStays = 0;
+        g_watchSeenSets = g_watchSeenStays = g_watchSeenSaves = 0;
         g_watchLastAtMs = 0;
         w.action = HIDEF_WATCH_RESTARTED;
         *out = w;
@@ -3371,15 +3412,15 @@ static bool watchGain(int64_t nowMs, hidef_gain_watch *out) {
         *out = w;
         return true;
     }
-    // Happy for a while on a station that decodes -> the app may remember this gain for next time.
-    // FM: only a gain that was TESTED (the tune's checks, or a try the watchdog kept).
-    const bool am = g_mode == NRSC5_MODE_AM;
-    if (st.synced && r.trying < 0 && (am || r.tested) && r.stableS >= REMEMBER_GAIN_AFTER_S) {
-        const int quality = gain == g_gainSweptTenths.load() ? g_gainQuality.load() : -1;
+    // S5: the gain has been steady for a while (gainrecord.hpp decides) -> the app may remember it.
+    // Once per record; a change of the gain (above) is reported first, the record a second later.
+    if (r.saves != g_watchSeenSaves) {
+        g_watchSeenSaves = r.saves;
         w.remember = true;
         w.freqHz = g_tunedHz.load();
-        w.rememberTenths = gain;
-        w.rememberQuality = am ? -1 : std::max(quality, 0);   // FM: the tune's HD figure, or 0 = "tested"
+        w.record.version = r.record.version;
+        w.record.gain = r.record.gain; w.record.car = r.record.car; w.record.rms = r.record.rms; w.record.snr = r.record.snr;
+        w.record.clipHi = r.record.clipHi; w.record.knee = r.record.knee; w.record.hasHd = r.record.hasHd;
     }
     *out = w;
     return false;

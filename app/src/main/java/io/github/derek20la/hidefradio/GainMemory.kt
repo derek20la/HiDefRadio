@@ -3,78 +3,149 @@ package io.github.derek20la.hidefradio
 import android.content.Context
 
 /**
- * Milestone 10c: the auto gain that worked for each frequency, remembered
- * (SharedPreferences "gain_memory", key = frequency in Hz, value = tenths
- * of a dB). The next time you tune there, auto-gain checks that gain first
- * and skips its search if it still fits (see doAutoGain in engine.cpp).
+ * Remembered auto-gain record (version 2) for a single frequency.
  *
- * RadioService saves it once the station has been synced and the gain
- * has stayed the same for a while (the watchdog is happy with it).
+ * All gain and RF level fields are stored as integers in tenths of a dB
+ * (e.g. 297 = 29.7 dB, -142 = -14.2 dBFS), matching core/src/gainrecord.hpp.
+ * [knee] and [snr] (when [hasHd] is false) use [NONE] (-10000) when absent.
+ */
+data class GainRecord(
+    val gain: Int,
+    val car: Int,
+    val rms: Int,
+    val snr: Int,
+    val clipHi: Int,
+    val knee: Int,
+    val hasHd: Boolean,
+) {
+    /** Serializes as 8 ints in gainrecord::Record order, with version 2 first. */
+    fun toInts(): IntArray = intArrayOf(
+        VERSION,
+        gain,
+        car,
+        rms,
+        snr,
+        clipHi,
+        knee,
+        if (hasHd) 1 else 0,
+    )
+
+    companion object {
+        const val VERSION = 2
+        const val NONE = -10000
+        const val FIELD_COUNT = 8
+
+        /** Reconstructs a version-2 [GainRecord] from 8 ints, or null if malformed / wrong version. */
+        fun fromInts(ints: IntArray): GainRecord? {
+            if (ints.size != FIELD_COUNT) return null
+            if (ints[0] != VERSION) return null
+            val hd = ints[7]
+            if (hd != 0 && hd != 1) return null
+            return GainRecord(
+                gain = ints[1],
+                car = ints[2],
+                rms = ints[3],
+                snr = ints[4],
+                clipHi = ints[5],
+                knee = ints[6],
+                hasHd = hd == 1,
+            )
+        }
+    }
+}
+
+/**
+ * Per-frequency remembered auto-gain records (version 2, SharedPreferences "gain_records").
  *
- * Build 39: on FM the remembered gain is no longer taken on its peak alone.
- * It is where the quality sweep STARTS (doAutoGainFm): it has to show HD
- * and is compared with its neighbours. And only a tested gain gets in here
- * (GainKeeper.gainTrusted). AM is as it was - and since build 42 the AM auto-gain measures on
- * every tune (doAutoGainAm in engine.cpp) and only logs a remembered AM gain.
+ * When a tune stays stable and unclipped in Auto mode for 20 s, the native engine produces a
+ * full [GainRecord] (gain, 20 s mean carrier/RMS/SNR, dynamic clip ceiling, carrier knee, and
+ * HD flag) and the app stores it under the station's frequency in Hz as 8 semicolon-separated
+ * integers. On the next Auto tune to that frequency, stage 1 runs a 2-burst fast verify against
+ * the record and skips the full scan if the RF levels, linearity, and HD presence still match;
+ * otherwise it rejects the record and runs a fresh full scan.
  *
- * Build 39a: for such a tested FM gain a second note is kept (SharedPreferences
- * "gain_quality"): how far the HD sideband stood out of the noise when the gain
- * was chosen. With it the next tune needs ONE look to see that the gain is still
- * good - no search. A gain remembered by build 38 or earlier has no such note
- * and is searched from once.
+ * Legacy version-1 files ("gain_memory" and "gain_quality") are never read or counted; entries
+ * in them are cleaned up as frequencies are saved, forgotten, or cleared.
  */
 object GainMemory {
-    private const val PREFS = "gain_memory"
-    private const val PREFS_QUALITY = "gain_quality"    // build 39a: key = frequency, value = gain * 1000 + quality (both tenths of a dB)
+    private const val PREFS = "gain_records"
+    private const val OLD_PREFS_MEMORY = "gain_memory"
+    private const val OLD_PREFS_QUALITY = "gain_quality"
 
-    /** The remembered gain for [freqHz] in tenths of a dB, or -1 = none. */
-    fun get(context: Context, freqHz: Int): Int =
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getInt(freqHz.toString(), -1)
+    private fun encode(record: GainRecord): String =
+        record.toInts().joinToString(";")
 
-    /**
-     * Build 39a: what is known about the remembered [gainTenths] of [freqHz]: -1 = nothing (AM, or
-     * remembered by an older build), 0 = it was tested, more = tested, and its HD sideband stood
-     * this many tenths of a dB over the noise floor then.
-     */
-    fun quality(context: Context, freqHz: Int, gainTenths: Int): Int {
-        val packed = context.getSharedPreferences(PREFS_QUALITY, Context.MODE_PRIVATE).getInt(freqHz.toString(), -1)
-        return if (packed >= 0 && packed / 1000 == gainTenths) packed % 1000 else -1   // a note for another gain doesn't count
-    }
-
-    /**
-     * Remembers [gainTenths] for [freqHz] (only writes if it's different).
-     * Build 39a: [qualityTenths] = see [quality]; -1 = nothing to note (AM).
-     */
-    fun set(context: Context, freqHz: Int, gainTenths: Int, qualityTenths: Int = -1) {
-        if (qualityTenths >= 0 && quality(context, freqHz, gainTenths) != qualityTenths) {
-            context.getSharedPreferences(PREFS_QUALITY, Context.MODE_PRIVATE).edit()
-                .putInt(freqHz.toString(), gainTenths * 1000 + qualityTenths.coerceAtMost(999))
-                .apply()
+    private fun decode(raw: String?): GainRecord? {
+        if (raw.isNullOrEmpty()) return null
+        val parts = raw.split(';')
+        if (parts.size != GainRecord.FIELD_COUNT) return null
+        val ints = IntArray(GainRecord.FIELD_COUNT)
+        for (i in parts.indices) {
+            val v = parts[i].toIntOrNull() ?: return null
+            ints[i] = v
         }
-        if (get(context, freqHz) == gainTenths) return
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-            .putInt(freqHz.toString(), gainTenths)
-            .apply()
+        return GainRecord.fromInts(ints)
+    }
+
+    private fun removeLegacy(context: Context, key: String) {
+        val oldMem = context.getSharedPreferences(OLD_PREFS_MEMORY, Context.MODE_PRIVATE)
+        if (oldMem.contains(key)) oldMem.edit().remove(key).apply()
+        val oldQual = context.getSharedPreferences(OLD_PREFS_QUALITY, Context.MODE_PRIVATE)
+        if (oldQual.contains(key)) oldQual.edit().remove(key).apply()
+    }
+
+    /** Returns the version-2 remembered record for [freqHz], or null if absent or malformed. */
+    fun get(context: Context, freqHz: Int): GainRecord? {
+        val key = freqHz.toString()
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val raw = try {
+            prefs.getString(key, null)
+        } catch (_: ClassCastException) {
+            null
+        }
+        return decode(raw)
     }
 
     /**
-     * T3-pre (build 64): forgets [freqHz]'s remembered gain (and its note), so Auto searches afresh
-     * there - the gain sweep's step 0.
+     * Stores [record] for [freqHz] (writing only if different) and removes any legacy v1 entry
+     * for [freqHz]. Returns true if a write occurred.
      */
-    fun forget(context: Context, freqHz: Int) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().remove(freqHz.toString()).apply()
-        context.getSharedPreferences(PREFS_QUALITY, Context.MODE_PRIVATE).edit().remove(freqHz.toString()).apply()
+    fun set(context: Context, freqHz: Int, record: GainRecord): Boolean {
+        val key = freqHz.toString()
+        removeLegacy(context, key)
+        val encoded = encode(record)
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val existing = try {
+            prefs.getString(key, null)
+        } catch (_: ClassCastException) {
+            null
+        }
+        if (existing == encoded) return false
+        prefs.edit().putString(key, encoded).apply()
+        return true
     }
 
-    // ---- 13a step 2: Settings > Storage > Clear saved data ----
+    /** Forgets [freqHz]'s remembered record (and any legacy v1 entries) so Auto scans afresh. */
+    fun forget(context: Context, freqHz: Int) {
+        val key = freqHz.toString()
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().remove(key).apply()
+        removeLegacy(context, key)
+    }
 
-    /** For how many frequencies a gain is remembered. */
-    fun count(context: Context): Int =
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).all.size
+    /** Number of frequencies with a valid version-2 remembered record (legacy v1 is not counted). */
+    fun count(context: Context): Int {
+        val all = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).all
+        var n = 0
+        for (value in all.values) {
+            if (decode(value as? String) != null) n++
+        }
+        return n
+    }
 
-    /** Forgets them all: auto-gain searches afresh on every station (and remembers again). */
+    /** Forgets all remembered records and empties both legacy v1 preference files. */
     fun clear(context: Context) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().clear().apply()
-        context.getSharedPreferences(PREFS_QUALITY, Context.MODE_PRIVATE).edit().clear().apply()   // build 39a
+        context.getSharedPreferences(OLD_PREFS_MEMORY, Context.MODE_PRIVATE).edit().clear().apply()
+        context.getSharedPreferences(OLD_PREFS_QUALITY, Context.MODE_PRIVATE).edit().clear().apply()
     }
 }

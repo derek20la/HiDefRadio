@@ -36,13 +36,10 @@ object RadioEngine {
     /**
      * Tunes, sets gain + sample rate, starts nrsc5 and the streaming thread.
      * gainTenthsDb: 0 = 0.0 dB, 496 = 49.6 dB; negative = automatic (nrsc5-style).
-     * hintTenthsDb (M10c): automatic only - the gain that worked on this
-     * frequency last time (GainMemory); tried first, used if it still fits. -1 = none.
-     * (Build 39, FM: it is where the quality sweep starts - doAutoGainFm in engine.cpp.)
-     * hintQualityTenths (build 39a, FM): GainMemory.quality() for that gain - if it was tested,
-     * one look decides whether it is still good (no search). -1 = not known.
+     * remembered (1.5.2): automatic only - GainMemory's record for this frequency
+     * (GainRecord.toInts()); two short looks decide whether it still fits. null = none.
      */
-    external fun startStreamNative(freqHz: Int, gainTenthsDb: Int, hintTenthsDb: Int, hintQualityTenths: Int): String
+    external fun startStreamNative(freqHz: Int, gainTenthsDb: Int, remembered: IntArray?): String
 
     /** What nrsc5 has decoded so far: sync, MER/BER, station name, song... */
     external fun getStatusNative(): String
