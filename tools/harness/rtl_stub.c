@@ -12,7 +12,9 @@
 // that overloads at 20.7 dB overloads here too), and a "t:again:N" event changes the signal as the
 // gain watchdog would. GAINSTEPS=files -> the fake tuner also has ONLY those gain steps (else the
 // V4's 29 steps, several of which then share one recording). GAINSTART=2.5 -> start 2.5 s into the
-// recordings (to run the same search on another stretch of the same signals).
+// recordings (to run the same search on another stretch of the same signals). GAINLOOP=1 -> every
+// recording plays round and round (for stage 2, which needs ~30 s; sweep files are 15-20 s): the
+// seam is a jump in the signal, so choose GAINSTART to put it where the gain changes anyway.
 // apptest's IQSTEP mode sets rtl_stub_after_block: it is then called after every block with
 // the recording time played so far, and apptest does all its work there ("virtual time").
 #include <stdio.h>
@@ -67,8 +69,12 @@ static size_t readIq(void *buf, size_t len) {
         return g_file ? fread(buf, 1, len, g_file) : 0;
     }
     FILE *f = gfPick();
-    fseek(f, g_pos, SEEK_SET);
+    static int loop = -1; if (loop < 0) loop = getenv("GAINLOOP") != NULL;
+    long pos = g_pos;
+    if (loop) { fseek(f, 0, SEEK_END); long size = ftell(f) & ~1L; if (size > 0) pos %= size; }
+    fseek(f, pos, SEEK_SET);
     size_t n = fread(buf, 1, len, f);
+    if (loop && n < len && n > 0) { n &= ~(size_t)1; fseek(f, 0, SEEK_SET); n += fread((char *)buf + n, 1, len - n, f); }   // the seam
     g_pos += (long)n;
     return n;
 }

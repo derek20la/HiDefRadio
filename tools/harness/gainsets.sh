@@ -11,14 +11,15 @@
 # The frequency comes from the set name (<MHz>FM... or <kHz>AM...).
 #
 # NOBUILD=1 is assumed: build/apptest must exist (sh build.sh).  TUNES=16  STEP=0.5  SECS=3
-# JOBS=4 = tunes run at once.  LOGS=<folder> = keep each tune's log there.
+# JOBS=4 = tunes run at once.  LOGS=<folder> = keep each tune's log there.  START=0 = the first
+# tune's GAINSTART.  GAINLOOP=1 (see rtl_stub.c) with SECS=30 lets stage 2 finish on 15 s files.
 set -e
 HERE=$(cd "$(dirname "$0")" && pwd)
 APP=$HERE/build/apptest
 [ -x "$APP" ] || { echo "no $APP - run sh build.sh first" >&2; exit 1; }
 [ -n "$1" ] && [ -d "$1" ] || { echo "usage: sh gainsets.sh <folder> [set ...]" >&2; exit 1; }
 DIR=$(cd "$1" && pwd); shift
-TUNES=${TUNES:-16}; STEP=${STEP:-0.5}; SECS=${SECS:-3}; JOBS=${JOBS:-4}
+TUNES=${TUNES:-16}; STEP=${STEP:-0.5}; SECS=${SECS:-3}; JOBS=${JOBS:-4}; START=${START:-0}
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/gainsets.XXXXXX"); trap 'rm -rf "$TMP"' EXIT
 
 # every set in the folder that has manual-gain sweep files
@@ -41,7 +42,7 @@ for S in "$@"; do
         *) echo "$S | no FM/AM in the name - skipped"; continue ;;
     esac
     i=0; : > "$TMP/starts"
-    while [ $i -lt "$TUNES" ]; do echo "$i $(awk -v i=$i -v s="$STEP" 'BEGIN { print i * s }')" >> "$TMP/starts"; i=$((i + 1)); done
+    while [ $i -lt "$TUNES" ]; do echo "$i $(awk -v i=$i -v s="$STEP" -v b="$START" 'BEGIN { print b + i * s }')" >> "$TMP/starts"; i=$((i + 1)); done
     export GAINFILES="$GF" GAINSTEPS=files GAIN=auto IQSTEP=1 GAINFILES_QUIET=1 APP HZ SECS TMP
     xargs -P "$JOBS" -L 1 sh -c 'GAINSTART=$1 "$APP" "$HZ" 0 "$SECS" > "$TMP/log$0" 2>&1 || true' < "$TMP/starts"
     unset GAINFILES

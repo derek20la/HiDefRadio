@@ -10,6 +10,9 @@
 //   HDREST=off = the HD search never rests (hdsearch.hpp) - the engine as it was before build 9
 //   AMHOLD=off = build 43: no AM hold (blend.hpp: quick dips over short HD gaps, AM's own waits) -
 //                  the AM blend exactly as in build 42, for before / after comparisons
+//   GAINLOG=1 = 1.5.2 S6: the gain log an app would write if a recording started with the stream: the header (with the
+//                  tune's own lines) and then every line as it comes, each after "GAINLOG <t> |" with t = seconds of
+//                  RECORDING time (the line's own time is the real clock, which means nothing with IQSTEP=1)
 //   UNMATCHED=hd = the app's default for "If the HD signal is another station's": play it anyway
 //                  (not set = stay on the analog, as every test before build 9 ran)
 //   IQLOOP=1 = play the recording round and round (rtl_stub.c)
@@ -115,6 +118,27 @@ int main(int argc, char **argv) {
     static const double cpuAtStart = cpuSeconds();
     printEvery = getenv("PRINT") ? atof(getenv("PRINT")) : 0.25;
     nextPrint = printEvery;
+    // GAINLOG=1 (1.5.2 S6): what Recorder.kt / Recorder.swift do - drop what is queued from before, write the header,
+    // then take the new lines as they come. t < 0 = the stream has stopped: only what is left.
+    static double gainLogT = 0;
+    static auto gainLog = [hz](double t) {
+        static int64_t startMs = -1;
+        if (t >= 0) gainLogT = t;
+        auto lines = [](const std::string &s, bool own) {
+            std::stringstream ss(s); std::string l;
+            while (getline(ss, l)) {
+                size_t sp = own ? l.find("s  ") : std::string::npos;        // cut "   0.0s  ", the real-clock time
+                printf("GAINLOG %.2f | %s\n", gainLogT, sp == std::string::npos ? l.c_str() : l.c_str() + sp + 3);
+            }
+        };
+        if (startMs < 0) {
+            if (t < 0) return;                      // the stream never ran
+            startMs = hidef_clock_ms();
+            text(hidef_gain_log_take(0));
+            lines(text(hidef_gain_log_header(hz, "", 0, "IQ")), false);
+        }
+        lines(text(hidef_gain_log_take(startMs)), true);
+    };
     // One "moment" of the app's life at time t (seconds): the user's actions, Kotlin's alignment
     // watcher (every 2 s) and the status line.
     static auto tick = [](double t) {
@@ -167,6 +191,7 @@ int main(int argc, char **argv) {
             const hidef_gain_record &r = w.record;
             if (w.remember) printf("REMEMBER %.2f %d Hz %d;%d;%d;%d;%d;%d;%d;%d\n", t, w.freqHz, r.version, r.gain, r.car, r.rms, r.snr, r.clipHi, r.knee, r.hasHd);
         }
+        if (getenv("GAINLOG")) gainLog(t);          // 1.5.2 S6
         static bool speedStarted = false;           // SPEEDTEST=5: press the button once, at 5 s
         if (getenv("SPEEDTEST") && !speedStarted && t >= atof(getenv("SPEEDTEST"))) {
             speedStarted = true;
@@ -262,6 +287,7 @@ int main(int argc, char **argv) {
                k("amMerLower"), k("amMerUpper"), k("p3MerS"), k("p3MerT"), k("p1Ber"), k("p3Ber"));
     }
     hidef_stop_stream();
+    if (getenv("GAINLOG")) gainLog(-1);
     if (int64_t r[2]; hidef_take_iq_record(r))      // 1.3: a recording still going on ends with the stream
         printf("IQ recording saved: %lld bytes, reason %lld\n", (long long)r[0], (long long)r[1]);
     hidef_close_dongle();

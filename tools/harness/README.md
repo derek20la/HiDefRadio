@@ -520,6 +520,13 @@ judges a gain by the signal itself (how far the HD sidebands stand out of the no
   remembered gain as the apps store it: version, gain, carrier, RMS, HD figure, clip ceiling, knee
   (-10000 = none), HD 1 / 0, in tenths of a dB. Two bursts verify or reject it; rejected, or
   another version = the full scan.
+- `GAINLOOP=1` (1.5.2) every GAINFILES recording plays round and round, so stage 2 (~30 s) can finish
+  on 15-20 s sweep files. The seam is a jump in the signal: choose `GAINSTART` so that it falls where
+  stage 2 changes the gain anyway (t = 10 s FM, 13 s AM). `gainsets.sh` has `START=` for that.
+  A change to another recording always costs a re-lock here, which a real gain change does not, so a
+  probe that loses on GAINFILES proves nothing; a pick that stays does.
+- `GAINLOG=1` (1.5.2) prints the gain log an app would write next to a recording: the header with the
+  tune's lines, then each new line, as `GAINLOG <seconds of recording> | <line>`.
 - `GAINWATCH=1` prints each record the engine wants remembered (`REMEMBER ...`, in that form).
 
 The log shows every measurement (`auto-gain: try 14.4 dB -> peak -11.5 dBFS, HD sidebands 10.7 /
