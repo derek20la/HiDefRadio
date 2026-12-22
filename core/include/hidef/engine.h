@@ -204,6 +204,7 @@ typedef struct hidef_gain_watch {
     int freqHz;
     hidef_gain_record record;   // (version 0 without remember)
     // ---- the watchdog's state, for the details' "Watchdog" row (on this station) ----
+    // Build 97: the check after the HD lock (stage 2) counts in here too, its tries and what it kept.
     int downs, ups;             // changes that stayed, down / up
     int lastFromTenths, lastToTenths;   // the last change that stayed (-1 = none) ...
     int64_t lastAtMs;           // ... and when (on nowMs's clock)

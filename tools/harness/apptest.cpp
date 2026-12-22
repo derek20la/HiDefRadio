@@ -189,6 +189,12 @@ int main(int argc, char **argv) {
             hidef_gain_watch w;
             hidef_watch_gain((int64_t)(t * 1000), &w);
             const hidef_gain_record &r = w.record;
+            // Build 97: the details' "Watchdog" row, each time it changes
+            char row[96];
+            snprintf(row, sizeof row, "down %d up %d last %d>%d tries %d kept %d trying %d", w.downs, w.ups,
+                     w.lastFromTenths, w.lastToTenths, w.tries, w.kept, w.tryingToTenths);
+            static std::string lastRow;
+            if (lastRow != row) { lastRow = row; printf("WATCHROW %.2f %s\n", t, row); }
             if (w.remember) printf("REMEMBER %.2f %d Hz %d;%d;%d;%d;%d;%d;%d;%d\n", t, w.freqHz, r.version, r.gain, r.car, r.rms, r.snr, r.clipHi, r.knee, r.hasHd);
         }
         if (getenv("GAINLOG")) gainLog(t);          // 1.5.2 S6

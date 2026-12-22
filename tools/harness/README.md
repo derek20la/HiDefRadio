@@ -527,7 +527,8 @@ judges a gain by the signal itself (how far the HD sidebands stand out of the no
   probe that loses on GAINFILES proves nothing; a pick that stays does.
 - `GAINLOG=1` (1.5.2) prints the gain log an app would write next to a recording: the header with the
   tune's lines, then each new line, as `GAINLOG <seconds of recording> | <line>`.
-- `GAINWATCH=1` prints each record the engine wants remembered (`REMEMBER ...`, in that form).
+- `GAINWATCH=1` prints each record the engine wants remembered (`REMEMBER ...`, in that form),
+  and the numbers of the details' Watchdog row each time they change (`WATCHROW ...`).
 
 The log shows every measurement (`auto-gain: try 14.4 dB -> peak -11.5 dBFS, HD sidebands 10.7 /
 11.3 dB over the floor`) and the choice. `SIGDUMP=8 PRINT=4` adds the decoder's verdict on it

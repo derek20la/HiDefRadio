@@ -1971,9 +1971,12 @@ static gainscan::Result g_watchScan;                 // the tune's scan, to seed
 static std::unique_ptr<gainrecord::Keeper> g_keeper; // S5: when this gain is worth remembering
 static int g_watchSettled = -1;                      // the last gain that stayed (tenths)
 static int g_watchOff = 0;                           // seconds in a row the tuner had another gain
+static int g_s2Settled = -1;                         // build 97: stage 2's gain so far (tenths)
 // What hidef_watch_gain() (control thread) reports: copied out after every tick.
 struct WatchReport {
     int tune = -1;                                   // the tune it belongs to (-1 = not watching)
+    int s2Tune = -1;                                 // build 97: the tune stage 2 filled the figures below for ...
+    int s2Tries = 0, s2Kept = 0;                     // ... and its part of tries / kept
     int sets = 0;                                    // gain changes asked for on this tune
     int from = -1, to = -1, why = HIDEF_WHY_RULES;   // the newest one
     int stays = 0;                                   // changes that stayed ...
@@ -2004,6 +2007,7 @@ static void watchArm(const gainscan::Result &r, const gainstage2::Baseline *b, i
 }
 static void stage2Arm(const gainscan::Result &r, bool am) {
     g_stage2.reset(new gainstage2::Stage2(gaintable::build(g_src->gainSteps()), r, am));
+    g_s2Settled = g_stage2->finalGain();
     g_watch.reset();
     g_keeper.reset();
     g_s2EverSynced = false;
@@ -2016,6 +2020,34 @@ static void stage2Arm(const gainscan::Result &r, bool am) {
     g_s2FloorDb = g_s2AmCarDb = g_s2SbDb = g_s2P1Db = -99.0f;
     g_s2Slice.assign((size_t)(am ? gainburst::AM_BURST_SAMPLES : gainburst::FM_BURST_SAMPLES) * 2, 0);
     g_stage2Active = true;
+}
+
+// Build 97: stage 2's tries and moves in the same report, so the apps' "Watchdog" row counts them
+// too (it said "no changes" after stage 2 had moved the gain). Only for show: no rule reads it, and
+// sets / from / to stay the watchdog's own. The watchdog then counts on from these figures.
+static void stage2Report(const gainstage2::Action &a) {
+    const int now = g_stage2->finalGain();
+    std::lock_guard<std::mutex> lock(g_watchMutex);
+    WatchReport &r = g_watchReport;
+    r.s2Tune = g_s2Tune;
+    if (now != g_s2Settled) {                        // a try won: a change that stays
+        (now < g_s2Settled ? r.downs : r.ups)++;
+        r.stays++;
+        r.lastFrom = g_s2Settled;
+        r.lastTo = now;
+        r.s2Kept++;
+        r.trying = -1;
+        g_s2Settled = now;
+    }
+    if (a.kind == gainstage2::Action::SET) {
+        const bool back = a.reason == gainstage2::BACK;
+        if (!back) r.s2Tries++;
+        r.trying = back ? -1 : a.gain;
+    } else if (a.kind == gainstage2::Action::DONE || g_stage2->done()) {
+        r.trying = -1;
+    }
+    r.tries = r.s2Tries;
+    r.kept = r.s2Kept;
 }
 
 // The watchdog's second (S4): tick it, hand a change to the gain writer, copy its state out.
@@ -2089,8 +2121,8 @@ static void watchTick(const gainwatch::Tick &k, float amP1Db) {
         }
     }
     r.trying = busy ? now : -1;
-    r.tries = c.w4;
-    r.kept = c.w4Kept;
+    r.tries = r.s2Tries + c.w4;
+    r.kept = r.s2Kept + c.w4Kept;
     if (save) { r.saves++; r.record = rec; }
 }
 
@@ -2156,6 +2188,7 @@ static void stage2Samples(const unsigned char *buf, uint32_t len, unsigned long 
     if (!g_stage2) { watchTick(k, amP1Db); return; }
     const gainstage2::Action a = g_stage2->tick(k);
     if (a.line[0]) LOGI("auto-gain: %s (t=%.0f s)", a.line, k.t);
+    stage2Report(a);
     if (a.kind == gainstage2::Action::SET) {
         GainJob j;
         j.gain = a.gain;
@@ -3387,7 +3420,7 @@ static bool watchGain(int64_t nowMs, hidef_gain_watch *out) {
     w.merLower = shownAs1(st.merLower, 0.0f);
     w.merUpper = shownAs1(st.merUpper, 0.0f);
     w.ber = shownAs6(st.berCount > 0 ? st.ber : -1.0f, -1.0f);
-    if (r.tune != tune) {                    // stage 2 is still checking this tune's gain
+    if (r.tune != tune && r.s2Tune != tune) {   // nothing on this tune yet
         *out = w;
         return false;
     }
@@ -3403,6 +3436,10 @@ static bool watchGain(int64_t nowMs, hidef_gain_watch *out) {
     w.tryingToTenths = r.trying;
     w.walking = r.walking;
     w.berTrying = r.berTrying;
+    if (r.tune != tune) {                    // stage 2 is still checking this tune's gain
+        *out = w;
+        return false;
+    }
     if (r.sets != g_watchSeenSets) {         // changed since the last call (the newest, if several)
         g_watchSeenSets = r.sets;
         w.action = HIDEF_WATCH_CHANGED;
