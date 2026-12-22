@@ -38,6 +38,7 @@ import android.view.inputmethod.EditorInfo
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TableRow
 import android.widget.TextView
 import android.widget.Toast
@@ -270,6 +271,7 @@ class MainActivity : AppCompatActivity() {
         binding.vfdPanel.addOnLayoutChangeListener { _, left, _, right, _, oldLeft, _, oldRight, _ ->
             if (right - left != oldRight - oldLeft) binding.vfdPanel.post { fitVfd() }
         }
+        setUpPageKeeper()                                            // before anything changes the page
         setUpToggles()
         setUpStickyBar()                                             // 9g
         binding.presetStar.setOnClickListener { togglePreset() }   // 9e
@@ -585,6 +587,7 @@ class MainActivity : AppCompatActivity() {
 
     /** Updates everything on the screen from the radio service. */
     private fun refreshScreen() {
+        keepPage()                                             // the page stays still (PageKeeper.kt)
         val service = RadioService.instance
         val programs = service?.programs() ?: emptyList()      // radio off -> none
         val selected = service?.currentProgram() ?: -1
@@ -1558,11 +1561,14 @@ class MainActivity : AppCompatActivity() {
             detailsOpen = !detailsOpen
             prefs.edit().putBoolean(KEY_DETAILS_OPEN, detailsOpen).apply()
             refreshScreen()
+            pageKeeper.letShrink()
         }
         binding.debugToggle.setOnClickListener {
             debugOpen = !debugOpen
             prefs.edit().putBoolean(KEY_DEBUG_OPEN, debugOpen).apply()
+            keepPage()
             showDebugOpen()
+            pageKeeper.letShrink()
         }
         // Build 36: long-press the debug text = copy all of it (to paste into a message or a forum
         // post). Replaces selecting it, which made the page snap back to it (see the layout).
@@ -1591,6 +1597,7 @@ class MainActivity : AppCompatActivity() {
                 service.sweepOn -> service.cancelSweep()
                 else -> askSweepPlan(service)               // gain test 1.5.2: which plan, then it starts
             }
+            keepPage()
             updateSweep(service)
         }
     }
@@ -1619,6 +1626,7 @@ class MainActivity : AppCompatActivity() {
             .setPositiveButton(R.string.sweep_plan_run) { _, _ ->
                 prefs.edit().putInt(PREF_SWEEP_PLAN, plans[chosen]).apply()
                 service.startSweep(plans[chosen])?.let { Toast.makeText(this, it, Toast.LENGTH_LONG).show() }
+                keepPage()                                  // its line appears: stay at the bottom
                 updateSweep(service)
             }
             .setNegativeButton(android.R.string.cancel, null)
@@ -1665,21 +1673,33 @@ class MainActivity : AppCompatActivity() {
     private fun setUpStickyBar() {
         binding.scroll.setOnScrollChangeListener { _, _, scrollY, _, _ ->
             updateSticky(scrollY)
-            scrollAtBottom = !binding.scroll.canScrollVertically(1)     // gain test 1.5.2, below
         }
         binding.nowSticky.setOnClickListener { binding.scroll.smoothScrollTo(0, 0) }
-        // Gain test 1.5.2 (dev branch; Derek: "it would jump up and I have to swipe down again"):
-        // scrolled to the bottom with the debug info open - to watch a gain sweep's line - you stay
-        // there. A retune (the sweep's own step 0) shrinks the debug text for a moment; the page got
-        // shorter, the ScrollView pulled the view up with it, and it stayed up when the text grew back.
-        binding.scroll.getChildAt(0).addOnLayoutChangeListener { _, _, top, _, bottom, _, oldTop, _, oldBottom ->
-            if (debugOpen && scrollAtBottom && bottom - top > oldBottom - oldTop)
-                binding.scroll.post { binding.scroll.fullScroll(View.FOCUS_DOWN) }
-        }
     }
 
-    /** Gain test 1.5.2: the page is scrolled all the way down (see setUpStickyBar). */
-    private var scrollAtBottom = false
+    // ------------------------------------------------------------------ the page stays still
+
+    private lateinit var pageKeeper: PageKeeper
+
+    /**
+     * PageKeeper.kt, for the page with the details and the debug text: the whole page on a phone,
+     * the right-hand pane on a tablet (two ScrollViews there; the left one needs no keeping).
+     */
+    private fun setUpPageKeeper() {
+        val pane = (binding.debugToggle.parent as View).parent as ScrollView
+        pageKeeper = PageKeeper(
+            scroll = pane,
+            above = if (pane === binding.scroll) binding.stationRow else null,
+            anchors = listOf(binding.signalBox, binding.signalTable, binding.debugToggle,
+                             binding.sampleText, binding.speedTest, binding.sweepButton),
+            text = binding.sampleText)
+    }
+
+    /** Call before changing what is on the page. */
+    private fun keepPage() {
+        val service = RadioService.instance
+        pageKeeper.beforeChange(running = service != null, sweeping = service?.sweepOn == true)
+    }
 
     /**
      * Shows the sticky bar once the big station name is half-way out of view
