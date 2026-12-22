@@ -1976,8 +1976,9 @@ static void stage2Disarm() {
     std::lock_guard<std::mutex> lock(g_watchMutex);
     g_watchReport = WatchReport{};
 }
-static void watchArm(const gainscan::Result &r, const gainstage2::Baseline *b) {
-    g_watch.reset(new gainwatch::Watch(gaintable::build(g_src->gainSteps()), r, b, g_s2Am));
+// s2Probes: how many gains stage 2 has just tried; if any, W4 waits 180 s before its first try.
+static void watchArm(const gainscan::Result &r, const gainstage2::Baseline *b, int s2Probes = 0) {
+    g_watch.reset(new gainwatch::Watch(gaintable::build(g_src->gainSteps()), r, b, g_s2Am, s2Probes));
     g_watchSettled = g_watch->currentGain();
     g_watchOff = 0;
     std::lock_guard<std::mutex> lock(g_watchMutex);
@@ -2131,13 +2132,14 @@ static void stage2Samples(const unsigned char *buf, uint32_t len, unsigned long 
         LOGI("auto-gain: stage 2 final %.1f dB, %d probes", g_stage2->finalGain() / 10.0f, g_stage2->probes());
         const gainstage2::Baseline base = g_stage2->baseline();
         const bool has = g_stage2->hasBaseline();
+        const int probes = g_stage2->probes();
         gainscan::Result r = g_watchScan;
         if (g_stage2->finalGain() != r.gain) {       // a kept change: the scan's levels were another gain's
             r.gain = g_stage2->finalGain();
             r.carDb = r.rmsDbfs = r.carFloorDb = -99.0f;
         }
         g_stage2.reset();
-        watchArm(r, has ? &base : nullptr);
+        watchArm(r, has ? &base : nullptr, probes);
         g_stage2Active = false;
     }
 }

@@ -1,7 +1,7 @@
 // Harness only (step S4): deterministic 1 Hz simulator for gainwatch.hpp (W1-W5).
 // Models a station second-by-second with linear RF gain up to a compression knee, clipping
 // above a clip gain, MER/BER/sync derived from car-floor (FM) or P1/intermod (AM), and
-// verifies all 10 watchdog scenarios. Exit 0 if all pass, 1 on any failure.
+// verifies all 12 watchdog scenarios. Exit 0 if all pass, 1 on any failure.
 //   c++ -std=c++17 -O2 -Wall -Wextra -Icore/src tools/harness/watchsim.cpp -o build/watchsim
 #include <cmath>
 #include <cstdio>
@@ -127,8 +127,8 @@ struct RunOut {
 
 RunOut runSim(const gaintable::Table &t, const gainscan::Result &r,
               const gainstage2::Baseline *base, bool am, int totalSecs, int startSec,
-              std::function<SecState(int gainTenths, int sec)> envFn) {
-    gainwatch::Watch w(t, r, base, am);
+              std::function<SecState(int gainTenths, int sec)> envFn, int stage2Probes = 0) {
+    gainwatch::Watch w(t, r, base, am, stage2Probes);
     gainwatch::Tick k;
     int cur = (base && base->valid && base->gain >= 0) ? base->gain : r.gain;
     RunOut out;
@@ -445,6 +445,47 @@ int main() {
         });
         const bool ok = out.events.empty();
         report(10, "fixed_gain_table_0_actions", ok, out.counts);
+    }
+
+    // (11) Stage 2 already probed -> W4 starts at 180 s back-off (no early repeat; fires after 180 s).
+    {
+        StationModel m;
+        m.baseInputDb = -46.0f;         // marginal FM MER ~ 8 dB
+        const int g0 = 197;
+        const SecState s0 = evalStation(m, g0, 0.0f);
+        const auto r = makeScan(g0, 297, s0);
+        const auto b = makeBase(g0, s0, false);
+        const auto out = runSim(t29, r, &b, false, 240, 25, [&](int g, int) {
+            SecState s = evalStation(m, g, 0.0f);
+            s.merL = 8.0f; s.merU = 8.0f; s.ber = 0.02f; s.synced = true;
+            return s;
+        }, /*stage2Probes=*/2);
+        int firstTrySec = -1;
+        for (const auto &e : out.events) {
+            if (e.reason == gainwatch::TRY) { firstTrySec = e.sec; break; }
+        }
+        const int delay = (firstTrySec >= 0) ? (firstTrySec - 24) : -1; // Stage 2 finished at t=24
+        const bool ok = (out.counts.w4 == 1) && (delay >= 180) && (out.finalGain == g0);
+        char note[48];
+        std::snprintf(note, sizeof(note), "first_try=+%ds", delay);
+        report(11, "stage2_probed_w4_180s_backoff", ok, out.counts, note);
+    }
+
+    // (12) FM W4 lower MER floor (< 1.0 dB dropout) -> 0 W4 tries while MER is negative/collapsing.
+    {
+        StationModel m;
+        const int g0 = 280;
+        const SecState s0 = evalStation(m, g0, 0.0f);
+        const auto r = makeScan(g0, 364, s0);
+        const auto b = makeBase(g0, s0, false);
+        const auto out = runSim(t29, r, &b, false, 60, 20, [&](int g, int) {
+            SecState s = evalStation(m, g, 0.0f);
+            s.synced = true;
+            s.merL = -11.5f; s.merU = -11.5f; s.ber = 0.22f;
+            return s;
+        });
+        const bool ok = (out.counts.w4 == 0) && (out.finalGain == g0);
+        report(12, "fm_w4_mer_floor_blocks_dropout", ok, out.counts);
     }
 
     std::printf("watchsim: %d/%d pass\n", g_pass, g_pass + g_fail);

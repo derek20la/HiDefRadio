@@ -13,8 +13,8 @@
 //       up to 2 more -6 dB steps until t >= 24 s or >= 2.4 dB floor; sync at any moment ends W5.
 //   W3: Fade-only up-move (car_10s <= base - 4 dB, or analog FM car-floor/RMS drop); unlocks
 //       ceiling when rms_10s <= rms_at_ceil - 4 dB; escalating lockout 120 -> 300 -> 600 s on fail.
-//   W4: Speculative MER/BER try (stationary std_15s(car) < 1.5 dB + marginal HD only); alternates
-//       +-3 dB direction; back-off 180 -> 600 -> off (reset if |rms_3s - rms_base| >= 6 dB for 15 s).
+//   W4: Speculative MER/BER try (stationary std_15s(car) < 1.5 dB + marginal HD, FM MER in [1.0, 9.5));
+//       alternates +-3 dB; starts at 180 s back-off if Stage 2 probed; 180 -> 600 -> off (reset on >= 6 dB RMS shift).
 #pragma once
 
 #include "gainscan.hpp"
@@ -69,6 +69,8 @@ static constexpr int    W5_MIN_START_GAIN   = 77;    // 7.7 dB
 static constexpr int    W5_FLOOR_GAIN       = 24;    // 2.4 dB floor (never below)
 static constexpr int    AM_KNEE_MAX_DROP    = 150;   // 15.0 dB sanity cap on knee jump
 static constexpr int    W4_PERMANENT_OFF    = 999999;
+static constexpr int    W4_STAGE2_BACKOFF_S = 180;   // initial W4 back-off when Stage 2 already probed
+static constexpr float  FM_W4_MIN_MER_DB    = 1.0f;  // lower FM MER floor for W4 (block dropout noise)
 
 inline bool validDb(float v)  { return std::isfinite(v) && v > INVALID_DB; }
 inline bool validRms(float v) { return std::isfinite(v) && v > INVALID_RMS; }
@@ -185,7 +187,7 @@ inline bool amP1Clean(const WindowStats &st) {
 class Watch {
 public:
     Watch(const gaintable::Table &t, const gainscan::Result &r,
-          const gainstage2::Baseline *b, bool am)
+          const gainstage2::Baseline *b, bool am, int stage2Probes = 0)
         : t_(t), r_(r), am_(am) {
         if (gaintable::isFixed(t_) || r_.kind == gainscan::FIXED ||
             r_.kind == gainscan::FAILED || r_.kind == gainscan::STUCK_FALLBACK ||
@@ -249,6 +251,7 @@ public:
 
         rmsAtCeil_ = hasRmsBase_ ? rmsBase_ : -20.0f;
         w4Dir_ = (curGain_ < gCeilDyn_ - detail::MIN_STEP_TENTHS) ? detail::STEP_3DB : -detail::STEP_3DB;
+        if (stage2Probes > 0) w4Backoff_ = detail::W4_STAGE2_BACKOFF_S;
     }
 
     Action tick(const Tick &k) {
@@ -902,7 +905,8 @@ private:
         const detail::WindowStats w10 = summarizeHistory(10);
         bool marginal = false;
         if (!am_) {
-            const bool lowMer  = w10.hasMer && w10.eEff < 9.5f;
+            if (!w10.hasMer || w10.eEff < detail::FM_W4_MIN_MER_DB) return Action{};
+            const bool lowMer  = w10.eEff < 9.5f;
             const bool highBer = w10.hasBer && (fmMode_ == 'B') && w10.ber > 0.01f;
             const bool hasCrc  = w10.crcErr > 0;
             marginal = lowMer || highBer || hasCrc;
@@ -917,15 +921,18 @@ private:
         const int gTry = pickW4Target();
         if (gTry < 0) return Action{};
 
-        counts_.w4++;
-        char met[64], ln[160];
         if (!am_) {
             const detail::WindowStats w4 = summarizeHistory(4);
+            if (!w4.hasMer || w4.eEff < detail::FM_W4_MIN_MER_DB) return Action{};
+            counts_.w4++;
+            char met[64], ln[160];
             std::snprintf(met, sizeof(met), "eff=%.1f ber=%.1f%%", w4.eEff, w4.ber * 100.0f);
             std::snprintf(ln, sizeof(ln), "watch: W4 try %.1f -> %.1f (eff %.1f)",
                           curGain_ * 0.1f, gTry * 0.1f, w4.eEff);
             return startProbe(PK_W4_FM, 4, gTry, TRY, w4, met, ln);
         } else {
+            counts_.w4++;
+            char met[64], ln[160];
             const detail::WindowStats w5 = summarizeHistory(5);
             std::snprintf(met, sizeof(met), "ber=%.1f%% ms=%.1f", w5.p1Ber * 100.0f, w5.secMer);
             std::snprintf(ln, sizeof(ln), "watch: W4 try %.1f -> %.1f (ber %.3f)",
