@@ -1,5 +1,5 @@
 // Harness only (step S5): deterministic unit test of gainrecord.hpp and gainscan.hpp fast verify.
-// Exercises all 20 remembered-gain cases (FM/AM verify, rejections, exact fallback parity with
+// Exercises all 24 remembered-gain cases (FM/AM verify, rejections, exact fallback parity with
 // rem==nullptr, rtl_tcp lag & stuck server, low-gain upward check, and Keeper save rules).
 // Exit 0 if all pass, 1 on any failure.
 //   c++ -std=c++17 -O2 -Wall -Wextra -Icore/src tools/harness/remembersim.cpp -o build/remembersim
@@ -340,16 +340,18 @@ int main() {
         report(11, "fixed_table_not_asked", ok);
     }
 
-    // (12) rtl_tcp, 0.4 s lag, right record -> VERIFIED (FM & AM, starting from stale gain).
+    // (12) rtl_tcp, 0.4 s lag, right record -> VERIFIED via g0->g1->g0 round-trip (FM & AM, stale gain).
     {
         Station fmLag = fmHd; fmLag.lagS = 0.40; fmLag.startGain = 37;
         Station amLag = amHd; amLag.lagS = 0.40; amLag.startGain = 87;
         const Trace trFm = runScan(t29, fmLag, &fmHdRec, /*network=*/true);
         const Trace trAm = runScan(t29, amLag, &amHdRec, /*network=*/true);
         const bool ok = trFm.res.remembered == gainscan::Result::VERIFIED && trFm.res.gain == 197 &&
-                        trFm.checkGains.size() == 2 && trFm.scanGains.empty() && trFm.rereads >= 2 &&
+                        trFm.checkGains.size() == 3 && trFm.checkGains[2] == 197 &&
+                        trFm.scanGains.empty() && trFm.rereads >= 1 &&
                         trAm.res.remembered == gainscan::Result::VERIFIED && trAm.res.gain == 280 &&
-                        trAm.checkGains.size() == 2 && trAm.scanGains.empty() && trAm.rereads >= 2;
+                        trAm.checkGains.size() == 3 && trAm.checkGains[2] == 280 &&
+                        trAm.scanGains.empty() && trAm.rereads >= 1;
         report(12, "rtltcp_0p4s_lag_right_rec_verified", ok);
     }
 
@@ -531,6 +533,112 @@ int main() {
         const bool okFm = roundTrip(fmHd);
         const bool okAm = roundTrip(amHd);
         report(20, "keeper_to_scan_roundtrip_fm_am", okFm && okAm);
+    }
+
+    // (21) rtl_tcp, right record at lag 0.0 s and 0.4 s (stale low & high startGain) -> VERIFIED (FM & AM).
+    {
+        bool ok = true;
+        for (bool isAm : { false, true }) {
+            const Station &baseSt = isAm ? amHd : fmHd;
+            const gainrecord::Record &rec = isAm ? amHdRec : fmHdRec;
+            const int g0 = rec.gain;
+            for (double lag : { 0.0, 0.40 }) {
+                for (int startG : { 37, g0, 297 }) {
+                    Station st = baseSt;
+                    st.lagS = lag;
+                    st.startGain = startG;
+                    const Trace tr = runScan(t29, st, &rec, /*network=*/true);
+                    if (tr.res.remembered != gainscan::Result::VERIFIED ||
+                        tr.res.gain != g0 ||
+                        tr.checkGains.size() != 3 ||
+                        !tr.scanGains.empty()) {
+                        ok = false;
+                    }
+                    if (lag == 0.0 && tr.rereads != 0) ok = false;
+                }
+            }
+        }
+        report(21, "rtltcp_right_rec_lag0_and_0p4", ok);
+    }
+
+    // (22) rtl_tcp Case A: old gain LOWER than rem, wrong record 4/6/8/10 dB too low (matches old gain),
+    //      AM and FM at lag 0.5 / 0.7 / 1.0 s -> NEVER VERIFIED.
+    {
+        int badAccepts = 0;
+        int totalRuns  = 0;
+        for (bool isAm : { false, true }) {
+            Station st = isAm ? amHd : fmHd;
+            const int gOld = isAm ? 229 : 144;
+            const int gRem = isAm ? 297 : 197;
+            st.startGain = gOld;
+            for (float offDb : { -4.0f, -6.0f, -8.0f, -10.0f }) {
+                gainrecord::Record wrong = recordFromStation(st, gRem, isAm ? 402 : 297);
+                wrong.car += (int)std::lround(offDb * 10.0f);
+                wrong.rms += (int)std::lround(offDb * 10.0f);
+                for (double lag : { 0.50, 0.70, 1.00 }) {
+                    st.lagS = lag;
+                    const Trace tr = runScan(t29, st, &wrong, /*network=*/true);
+                    totalRuns++;
+                    if (tr.res.remembered == gainscan::Result::VERIFIED ||
+                        tr.res.remembered != gainscan::Result::REJECTED ||
+                        tr.scanGains.empty()) {
+                        badAccepts++;
+                    }
+                }
+            }
+        }
+        char buf[32];
+        std::snprintf(buf, sizeof(buf), "runs=%d bad=%d", totalRuns, badAccepts);
+        report(22, "rtltcp_caseA_wrong_low_rejected", badAccepts == 0 && totalRuns == 24, buf);
+    }
+
+    // (23) rtl_tcp Case B (mirror): old gain HIGHER (22.9) than rem (16.6), wrong record 6 dB stronger
+    //      (matches old gain; late g0 arrival mimics downward step), FM & AM at lag 0.5/0.7/1.0 s -> NEVER VERIFIED.
+    {
+        int badAccepts = 0;
+        int totalRuns  = 0;
+        for (bool isAm : { false, true }) {
+            Station st = isAm ? amHd : fmHd;
+            st.startGain = 229;
+            gainrecord::Record wrong = recordFromStation(st, 166, isAm ? 402 : 297);
+            wrong.car += 60;   // +6.0 dB stronger place -> matches old gain 22.9
+            wrong.rms += 60;
+            for (double lag : { 0.50, 0.70, 1.00 }) {
+                st.lagS = lag;
+                const Trace tr = runScan(t29, st, &wrong, /*network=*/true);
+                totalRuns++;
+                if (tr.res.remembered == gainscan::Result::VERIFIED ||
+                    tr.res.remembered != gainscan::Result::REJECTED ||
+                    tr.scanGains.empty()) {
+                    badAccepts++;
+                }
+            }
+        }
+        char buf[32];
+        std::snprintf(buf, sizeof(buf), "runs=%d bad=%d", totalRuns, badAccepts);
+        report(23, "rtltcp_caseB_wrong_high_rejected", badAccepts == 0 && totalRuns == 6, buf);
+    }
+
+    // (24) USB (io.network == false): exact same burst & read counts as before S6B (2/2 verify, 1/1 reject).
+    {
+        const Trace tFmOk  = runScan(t29, fmHd,     &fmHdRec, /*network=*/false);
+        const Trace tAmOk  = runScan(t29, amHd,     &amHdRec, /*network=*/false);
+        const Trace tAnOk  = runScan(t29, fmAn,     &fmAnRec, /*network=*/false);
+        const Trace tRej   = runScan(t29, fmStrong, &fmHdRec, /*network=*/false);
+        const Trace tFresh = runScan(t29, fmStrong, nullptr,  /*network=*/false);
+        const bool ok =
+            tFmOk.res.remembered == gainscan::Result::VERIFIED &&
+            tFmOk.res.bursts == 2 && tFmOk.res.reads == 2 && tFmOk.checkGains.size() == 2 && tFmOk.rereads == 0 &&
+            tAmOk.res.remembered == gainscan::Result::VERIFIED &&
+            tAmOk.res.bursts == 2 && tAmOk.res.reads == 2 && tAmOk.checkGains.size() == 2 && tAmOk.rereads == 0 &&
+            tAnOk.res.remembered == gainscan::Result::VERIFIED &&
+            tAnOk.res.bursts == 2 && tAnOk.res.reads == 2 && tAnOk.checkGains.size() == 2 && tAnOk.rereads == 0 &&
+            tRej.res.remembered == gainscan::Result::REJECTED &&
+            tRej.checkGains.size() == 1 && tRej.rereads == 0 &&
+            tRej.res.bursts == tFresh.res.bursts &&
+            tRej.res.reads == tFresh.res.reads + 1 &&
+            sameScan(tRej, tFresh);
+        report(24, "usb_exact_bursts_and_reads", ok);
     }
 
     std::printf("remembersim: %d/%d pass\n", g_pass, g_pass + g_fail);

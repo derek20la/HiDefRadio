@@ -938,8 +938,8 @@ inline VerifyOutcome verifyRemembered(const gaintable::Table &t, const Io &io, b
     const int g0 = gaintable::nearest(t, rem->gain);
     if (std::abs(g0 - rem->gain) > 10) return VERIFY_SKIP;   // > 1.0 dB from any real table step
 
-    auto doCheck = [&](int targetG, Reading &r) -> bool {
-        r = io.check(targetG, BASE_SETTLE_S);
+    auto doCheck = [&](int targetG, double settleS, Reading &r) -> bool {
+        r = io.check(targetG, settleS);
         verifyReads++;
         if (!isValidReading(r, am)) return false;
         const int actualG = r.gain;
@@ -952,6 +952,14 @@ inline VerifyOutcome verifyRemembered(const gaintable::Table &t, const Io &io, b
             r = r2;
             r.gain = actualG;
         }
+        return true;
+    };
+
+    auto doReread = [&](int actualG, double dropS, Reading &r) -> bool {
+        r = io.reread(dropS);
+        verifyReads++;
+        if (!isValidReading(r, am)) return false;
+        r.gain = actualG;
         return true;
     };
 
@@ -994,19 +1002,39 @@ inline VerifyOutcome verifyRemembered(const gaintable::Table &t, const Io &io, b
         return VERIFY_REJECTED;
     };
 
+    auto movedAny = [&](const Reading &a, const Reading &b) -> bool {
+        return std::fabs(rmsOf(b, am) - rmsOf(a, am)) >= LAG_MOVE_DB ||
+               std::fabs(carOf(b, am) - carOf(a, am)) >= LAG_MOVE_DB ||
+               ((clipOf(a, am) >= CLIP_LIMIT) != (clipOf(b, am) >= CLIP_LIMIT));
+    };
+
+    // Signed movement from a -> b for expected gain direction dir (+1 up, -1 down).
+    // Requires >= 1.5 dB change in the expected direction and forbids RMS moving backwards
+    // (on FM neither rms nor car may move backwards; on AM car may dip slightly in compression).
+    auto movedSigned = [&](const Reading &a, const Reading &b, float dir) -> bool {
+        const float dRms = dir * (rmsOf(b, am) - rmsOf(a, am));
+        const float dCar = dir * (carOf(b, am) - carOf(a, am));
+        if (am) {
+            return (dRms >= LAG_MOVE_DB) || (dCar >= LAG_MOVE_DB && dRms >= 0.0f);
+        }
+        return (dRms >= LAG_MOVE_DB || dCar >= LAG_MOVE_DB) && dRms >= -0.5f && dCar >= -0.5f;
+    };
+
+    const double rereadDrop   = am ? 0.40 : 0.30;
+    const double bumpedSettle = am ? 0.60 : 0.55;
+    double vSettle = BASE_SETTLE_S;
+
     // Burst 0 at rem's gain.
     Reading r0;
-    if (!doCheck(g0, r0)) return VERIFY_FAIL;
+    if (!doCheck(g0, vSettle, r0)) return VERIFY_FAIL;
 
     char why[64] = {0};
     if (!checkB0(r0, why, sizeof(why))) {
         if (io.network && io.reread) {
-            const int actualG0 = r0.gain;
-            Reading r0b = io.reread(am ? 0.40 : 0.30);
-            verifyReads++;
-            if (!isValidReading(r0b, am)) return VERIFY_FAIL;
+            Reading r0b;
+            if (!doReread(r0.gain, rereadDrop, r0b)) return VERIFY_FAIL;
+            if (movedAny(r0, r0b)) vSettle = bumpedSettle;
             r0 = r0b;
-            r0.gain = actualG0;
         }
         if (!checkB0(r0, why, sizeof(why))) return rejectWith(why);
     }
@@ -1028,42 +1056,80 @@ inline VerifyOutcome verifyRemembered(const gaintable::Table &t, const Io &io, b
 
     // Burst 1 at the 6 dB check step.
     Reading r1;
-    if (!doCheck(g1, r1)) return VERIFY_FAIL;
+    if (!doCheck(g1, vSettle, r1)) return VERIFY_FAIL;
 
-    auto levelMoved = [&](const Reading &a, const Reading &b) -> bool {
-        return std::fabs(rmsOf(a, am) - rmsOf(b, am)) >= 1.5f ||
-               std::fabs(carOf(a, am) - carOf(b, am)) >= 1.5f;
-    };
+    Reading g0Read = r0;
+    Reading g1Read = r1;
+    int verifyBursts = 2;
 
-    if (io.network && io.reread && !levelMoved(r0, r1)) {
-        const int actualG1 = r1.gain;
-        Reading r1b = io.reread(am ? 0.40 : 0.30);
-        verifyReads++;
-        if (!isValidReading(r1b, am)) return VERIFY_FAIL;
-        r1 = r1b;
-        r1.gain = actualG1;
+    if (io.network) {
+        // Round-trip proof (g0 -> g1 -> g0): a signed move from g0 to g1 followed by a signed
+        // return from g1 to g0 proves that g1Read belongs to g1 and g0Read belongs to g0 for
+        // any pre-tune gain g_old and any server lag (only (g_old,g1,g0) and (g0,g1,g0) can
+        // move in +dir then -dir; both guarantee g1Read == g1 and g0Read == g0).
+        const float dir = (r1.gain > r0.gain) ? 1.0f : -1.0f;
+
+        if (!movedSigned(r0, r1, dir)) {
+            if (io.reread) {
+                Reading r1b;
+                if (!doReread(r1.gain, rereadDrop, r1b)) return VERIFY_FAIL;
+                if (movedAny(r1, r1b)) vSettle = bumpedSettle;
+                r1 = r1b;
+            }
+            if (!movedSigned(r0, r1, dir)) {
+                std::snprintf(why, sizeof(why), "no %s move (rms %+.1f car %+.1f)",
+                              dir < 0.0f ? "down" : "up",
+                              rmsOf(r1, am) - rmsOf(r0, am),
+                              carOf(r1, am) - carOf(r0, am));
+                return rejectWith(why);
+            }
+        }
+
+        // Burst 2: return to g0 and confirm signed return + record match.
+        Reading r2;
+        if (!doCheck(r0.gain, vSettle, r2)) return VERIFY_FAIL;
+        verifyBursts = 3;
+
+        g1Read = r1;
+        g0Read = r2;
+        bool retMoved = movedSigned(g1Read, g0Read, -dir);
+        bool b0Ok     = retMoved && checkB0(g0Read, why, sizeof(why));
+
+        if (!b0Ok && io.reread) {
+            // If r2 moved further in +dir from r1, r1 was g0 arriving late and r2 is g1.
+            if (movedSigned(r1, r2, dir)) {
+                g1Read = r2;
+                g1Read.gain = r1.gain;
+            }
+            Reading r2b;
+            if (!doReread(r0.gain, rereadDrop, r2b)) return VERIFY_FAIL;
+            g0Read = r2b;
+            retMoved = movedSigned(g1Read, g0Read, -dir);
+            b0Ok     = retMoved && checkB0(g0Read, why, sizeof(why));
+        }
+        if (!retMoved) {
+            std::snprintf(why, sizeof(why), "no return (rms %+.1f car %+.1f)",
+                          rmsOf(g0Read, am) - rmsOf(g1Read, am),
+                          carOf(g0Read, am) - carOf(g1Read, am));
+            return rejectWith(why);
+        }
+        if (!b0Ok) return rejectWith(why);
     }
-    if (io.network && !levelMoved(r0, r1)) {
-        std::snprintf(why, sizeof(why), "level steady (rms %.1f car %.1f)",
-                      std::fabs(rmsOf(r1, am) - rmsOf(r0, am)),
-                      std::fabs(carOf(r1, am) - carOf(r0, am)));
-        return rejectWith(why);
-    }
 
-    const float dg = std::fabs((float)(r0.gain - r1.gain)) * 0.1f;
+    const float dg = std::fabs((float)(g0Read.gain - g1Read.gain)) * 0.1f;
     if (dg < 0.5f) return rejectWith("no gain step");
 
-    const float sCar = (r0.gain > r1.gain)
-                           ? (carOf(r0, am) - carOf(r1, am)) / dg
-                           : (carOf(r1, am) - carOf(r0, am)) / dg;
+    const float sCar = (g0Read.gain > g1Read.gain)
+                           ? (carOf(g0Read, am) - carOf(g1Read, am)) / dg
+                           : (carOf(g1Read, am) - carOf(g0Read, am)) / dg;
     if (!am && sCar < 0.65f) {
         std::snprintf(why, sizeof(why), "slope %.2f", sCar);
         return rejectWith(why);
     }
 
-    const float snr0 = snrOf(r0);
-    const float snr1 = snrOf(r1);
-    if (rem->hasHd == 1 && r0.gain > r1.gain) {
+    const float snr0 = snrOf(g0Read);
+    const float snr1 = snrOf(g1Read);
+    if (rem->hasHd == 1 && g0Read.gain > g1Read.gain) {
         const float tol = am ? 1.0f : 0.5f;
         if (snr0 < snr1 - tol) {
             std::snprintf(why, sizeof(why), "%s %.1f < %.1f", am ? "p1" : "sb", snr0, snr1);
@@ -1071,27 +1137,27 @@ inline VerifyOutcome verifyRemembered(const gaintable::Table &t, const Io &io, b
         }
     }
 
-    // Verified: populate Result from rem + burst 0.
+    // Verified: populate Result from rem + proven g0 burst.
     out = Result{};
-    out.gain       = r0.gain;
+    out.gain       = g0Read.gain;
     out.kind       = (rem->hasHd == 1) ? HD : ANALOG;
     out.remembered = Result::VERIFIED;
-    out.peakDbfs   = peakOf(r0, am);
-    out.bursts     = 2;
+    out.peakDbfs   = peakOf(g0Read, am);
+    out.bursts     = verifyBursts;
     out.reads      = verifyReads;
     out.clipHi     = std::clamp(rem->clipHi, t.gMin, t.gMax);
     out.knee       = (rem->knee == gainrecord::NONE) ? NO_KNEE : rem->knee;
     out.winLo      = std::clamp(out.gain - 60, t.gMin, t.gMax);
     out.winHi      = std::clamp(std::max(out.gain, std::min(out.clipHi, out.gain + 30)), t.gMin, t.gMax);
-    out.carDb      = carOf(r0, am);
-    out.rmsDbfs    = rmsOf(r0, am);
-    out.carFloorDb = am ? r0.am.cnDb : r0.fm.carFloorDb;
-    out.settleS    = BASE_SETTLE_S;
+    out.carDb      = carOf(g0Read, am);
+    out.rmsDbfs    = rmsOf(g0Read, am);
+    out.carFloorDb = am ? g0Read.am.cnDb : g0Read.fm.carFloorDb;
+    out.settleS    = vSettle;
     out.quality    = (rem->hasHd == 1) ? (int)std::lround(std::max(0.0f, snr0) * 10.0f) : 0;
 
     if (!am) {
-        const bool cleanL = !gainburst::isFmSpill(r0.fm.sbL, r0.fm.adjL, r0.fm.rip3L);
-        const bool cleanU = !gainburst::isFmSpill(r0.fm.sbU, r0.fm.adjU, r0.fm.rip3U);
+        const bool cleanL = !gainburst::isFmSpill(g0Read.fm.sbL, g0Read.fm.adjL, g0Read.fm.rip3L);
+        const bool cleanU = !gainburst::isFmSpill(g0Read.fm.sbU, g0Read.fm.adjU, g0Read.fm.rip3U);
         out.sbMode = (cleanL && !cleanU) ? 'L' : (!cleanL && cleanU) ? 'U' : 'B';
         if (rem->hasHd == 1) {
             std::snprintf(out.metrics, sizeof(out.metrics),
