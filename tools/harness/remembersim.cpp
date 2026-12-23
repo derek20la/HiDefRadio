@@ -192,6 +192,152 @@ void report(int num, const char *name, bool ok, const char *detail = "") {
     if (ok) g_pass++; else g_fail++;
 }
 
+gainscan::Reading makeFmReading(int gainTenths, float carDb, float rmsDb, float cfDb,
+                                float sbDb = 14.0f, float clipRate = 0.0f) {
+    gainscan::Reading r;
+    r.ok            = true;
+    r.gain          = gainTenths;
+    r.fm.valid      = true;
+    r.fm.clipRate   = clipRate;
+    r.fm.carDb      = carDb;
+    r.fm.rmsDbfs    = rmsDb;
+    r.fm.peakDbfs   = std::min(0.0f, rmsDb + 10.0f);
+    r.fm.carFloorDb = cfDb;
+    r.fm.sbL        = sbDb;
+    r.fm.sbU        = sbDb;
+    r.fm.adjL       = 1.0f;
+    r.fm.adjU       = 1.0f;
+    r.fm.rip3L      = 0.3f;
+    r.fm.rip3U      = 0.3f;
+    r.fm.dip        = false;
+    return r;
+}
+
+Trace runCustomVerifyFm(const gaintable::Table &t, const gainrecord::Record &rec,
+                        const gainscan::Reading &b0, const gainscan::Reading &b1) {
+    Trace tr;
+    Station fallback;
+    fallback.am = false;
+    fallback.hasHd = (rec.hasHd == 1);
+    fallback.inputDb = -40.0f;
+
+    gainscan::Io io;
+    io.network = false;
+    io.check = [&](int g, double) {
+        tr.checkGains.push_back(g);
+        if (g == b0.gain) return b0;
+        if (g == b1.gain) return b1;
+        return evalBurst(fallback, g);
+    };
+    io.measure = [&](int g, double) {
+        tr.scanGains.push_back(g);
+        return evalBurst(fallback, g);
+    };
+    io.reread = [&](double) {
+        tr.rereads++;
+        return b0;
+    };
+    io.note = [&](const char *txt) { if (txt) tr.notes.emplace_back(txt); };
+    io.rejected = [&](const char *why) { if (why) tr.rejectedWhy.emplace_back(why); };
+
+    tr.res = gainscan::scanFm(t, io, &rec);
+    return tr;
+}
+
+// (25) FM low-step 12.5 -> 3.7 linear slope 0.625 -> VERIFIED (FAILS on old code).
+void testFmLowStep12p5LinearVerified(const gaintable::Table &t29) {
+    const auto b0 = makeFmReading(125, -25.0f, -15.0f, 30.0f, 14.0f);
+    const auto b1 = makeFmReading(37,  -30.5f, -20.5f, 24.5f, 13.0f); // dg=8.8, sCar=0.625
+    gainrecord::Record rec;
+    rec.version = gainrecord::VERSION;
+    rec.gain = 125; rec.car = -250; rec.rms = -150; rec.snr = 140;
+    rec.clipHi = 254; rec.knee = gainrecord::NONE; rec.hasHd = 1;
+
+    const Trace tr = runCustomVerifyFm(t29, rec, b0, b1);
+    const bool ok = tr.res.remembered == gainscan::Result::VERIFIED &&
+                    tr.res.gain == 125 && tr.checkGains.size() == 2 && tr.scanGains.empty();
+    report(25, "fm_low_step_12p5_linear_verified", ok, tr.res.metrics);
+}
+
+// (26) FM low-step 15.7 -> 8.7 linear slope 0.56 -> VERIFIED (FAILS on old code).
+void testFmLowStep15p7To8p7LinearVerified(const gaintable::Table &t29) {
+    const auto b0 = makeFmReading(157, -24.0f, -14.0f, 27.0f, 14.0f);
+    const auto b1 = makeFmReading(87,  -27.92f, -17.92f, 20.0f, 13.5f); // dg=7.0, sCar=0.56
+    gainrecord::Record rec;
+    rec.version = gainrecord::VERSION;
+    rec.gain = 157; rec.car = -240; rec.rms = -140; rec.snr = 140;
+    rec.clipHi = 254; rec.knee = gainrecord::NONE; rec.hasHd = 1;
+
+    const Trace tr = runCustomVerifyFm(t29, rec, b0, b1);
+    const bool ok = tr.res.remembered == gainscan::Result::VERIFIED &&
+                    tr.res.gain == 157 && tr.checkGains.size() == 2 && tr.scanGains.empty();
+    report(26, "fm_low_step_15p7_8p7_verified", ok, tr.res.metrics);
+}
+
+// (27) FM 16.6 -> 8.7 (high >= 16.0 dB) with slope 0.55 -> still REJECTED (< 0.65).
+void testFmHighStep16p6To8p7Slope0p55Rejected(const gaintable::Table &t29) {
+    const auto b0 = makeFmReading(166, -24.0f, -14.0f, 28.0f, 14.0f);
+    const auto b1 = makeFmReading(87,  -28.345f, -18.345f, 20.0f, 13.5f); // dg=7.9, sCar=0.55
+    gainrecord::Record rec;
+    rec.version = gainrecord::VERSION;
+    rec.gain = 166; rec.car = -240; rec.rms = -140; rec.snr = 140;
+    rec.clipHi = 254; rec.knee = gainrecord::NONE; rec.hasHd = 1;
+
+    const Trace tr = runCustomVerifyFm(t29, rec, b0, b1);
+    const bool ok = tr.res.remembered == gainscan::Result::REJECTED &&
+                    tr.checkGains.size() == 2 && !tr.rejectedWhy.empty() &&
+                    tr.rejectedWhy[0].find("slope") != std::string::npos;
+    report(27, "fm_16p6_8p7_slope_0p55_rejected", ok,
+           tr.rejectedWhy.empty() ? "" : tr.rejectedWhy[0].c_str());
+}
+
+// (28) FM low-step 12.5 -> 3.7 compressed analog-only (sCar=0.28, sRms=0.30) -> REJECTED.
+void testFmLowStep12p5CompressedRejected(const gaintable::Table &t29) {
+    const auto b0 = makeFmReading(125, -25.0f, -15.0f, 30.0f, 0.3f);
+    const auto b1 = makeFmReading(37,  -27.464f, -17.64f, 27.5f, 0.3f); // dg=8.8, sCar=0.28, sRms=0.30
+    gainrecord::Record rec;
+    rec.version = gainrecord::VERSION;
+    rec.gain = 125; rec.car = -250; rec.rms = -150; rec.snr = gainrecord::NONE;
+    rec.clipHi = 254; rec.knee = gainrecord::NONE; rec.hasHd = 0;
+
+    const Trace tr = runCustomVerifyFm(t29, rec, b0, b1);
+    const bool ok = tr.res.remembered == gainscan::Result::REJECTED &&
+                    tr.checkGains.size() == 2 && !tr.rejectedWhy.empty() &&
+                    tr.rejectedWhy[0].find("slope") != std::string::npos;
+    report(28, "fm_low_step_12p5_comp_rejected", ok,
+           tr.rejectedWhy.empty() ? "" : tr.rejectedWhy[0].c_str());
+}
+
+// (29) FM low-step noise-floor guard uses max(sCar, sRms) (sub-cases a & b FAIL on old code).
+void testFmLowStepNoiseFloorRmsGuard(const gaintable::Table &t29) {
+    gainrecord::Record rec;
+    rec.version = gainrecord::VERSION;
+    rec.gain = 125; rec.car = -430; rec.rms = -140; rec.snr = 100;
+    rec.clipHi = 254; rec.knee = gainrecord::NONE; rec.hasHd = 1;
+
+    const auto b0 = makeFmReading(125, -43.0f, -14.0f, 15.0f, 10.0f);
+
+    // (a) cf=9.0 < 12.0, sCar=0.34, sRms=0.62 -> VERIFIED.
+    const auto b1a = makeFmReading(37, -45.992f, -19.456f, 9.0f, 9.5f);
+    const Trace tra = runCustomVerifyFm(t29, rec, b0, b1a);
+    const bool okA = tra.res.remembered == gainscan::Result::VERIFIED && tra.res.gain == 125;
+
+    // (b) cf=9.8 < 12.0, sCar=0.58, sRms=0.44 -> VERIFIED via max(sCar, sRms) = 0.58.
+    const auto b1b = makeFmReading(37, -48.104f, -17.872f, 9.8f, 9.5f);
+    const Trace trb = runCustomVerifyFm(t29, rec, b0, b1b);
+    const bool okB = trb.res.remembered == gainscan::Result::VERIFIED && trb.res.gain == 125;
+
+    // (c) cf=9.0 < 12.0, sCar=0.34, sRms=0.28 -> REJECTED with "slope 0.34".
+    const auto b1c = makeFmReading(37, -45.992f, -16.464f, 9.0f, 9.5f);
+    const Trace trc = runCustomVerifyFm(t29, rec, b0, b1c);
+    const bool okC = trc.res.remembered == gainscan::Result::REJECTED &&
+                     !trc.rejectedWhy.empty() &&
+                     trc.rejectedWhy[0].find("slope 0.34") != std::string::npos;
+
+    report(29, "fm_low_step_noise_floor_guard", okA && okB && okC,
+           trc.rejectedWhy.empty() ? "" : trc.rejectedWhy[0].c_str());
+}
+
 }  // namespace
 
 int main() {
@@ -640,6 +786,12 @@ int main() {
             sameScan(tRej, tFresh);
         report(24, "usb_exact_bursts_and_reads", ok);
     }
+
+    testFmLowStep12p5LinearVerified(t29);
+    testFmLowStep15p7To8p7LinearVerified(t29);
+    testFmHighStep16p6To8p7Slope0p55Rejected(t29);
+    testFmLowStep12p5CompressedRejected(t29);
+    testFmLowStepNoiseFloorRmsGuard(t29);
 
     std::printf("remembersim: %d/%d pass\n", g_pass, g_pass + g_fail);
     return g_fail == 0 ? 0 : 1;

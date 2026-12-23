@@ -1122,9 +1122,20 @@ inline VerifyOutcome verifyRemembered(const gaintable::Table &t, const Io &io, b
     const float sCar = (g0Read.gain > g1Read.gain)
                            ? (carOf(g0Read, am) - carOf(g1Read, am)) / dg
                            : (carOf(g1Read, am) - carOf(g0Read, am)) / dg;
-    if (!am && sCar < 0.65f) {
-        std::snprintf(why, sizeof(why), "slope %.2f", sCar);
-        return rejectWith(why);
+    if (!am) {
+        const int gMinStep = std::min(g0Read.gain, g1Read.gain);
+        const int gMaxStep = std::max(g0Read.gain, g1Read.gain);
+        const float sLimit = (gMinStep < 90 && gMaxStep < 160) ? 0.45f : 0.65f;
+        const Reading &loRead = (g0Read.gain < g1Read.gain) ? g0Read : g1Read;
+        const bool loNoiseFloor = (loRead.fm.carDb <= -48.0f || loRead.fm.carFloorDb < 12.0f);
+        const float sRms = (g0Read.gain > g1Read.gain)
+                               ? (rmsOf(g0Read, am) - rmsOf(g1Read, am)) / dg
+                               : (rmsOf(g1Read, am) - rmsOf(g0Read, am)) / dg;
+        const float sTest = loNoiseFloor ? std::max(sCar, sRms) : sCar;
+        if (sTest < sLimit) {
+            std::snprintf(why, sizeof(why), "slope %.2f", sTest);
+            return rejectWith(why);
+        }
     }
 
     const float snr0 = snrOf(g0Read);

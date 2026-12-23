@@ -794,7 +794,7 @@ recording without HD - silence on the sub-channel, the analog back on HD1 (`blen
 ## remembersim: the remembered gain (1.5.2, step S5)
 
 `core/src/gainrecord.hpp` decides when a gain is worth remembering, `gainscan.hpp` checks it at the
-next tune. `remembersim.cpp` plays both a made-up station - twenty cases, PASS or FAIL each:
+next tune. `remembersim.cpp` plays both a made-up station - 29 cases, PASS or FAIL each:
 
     c++ -std=c++17 -O2 -I core/src tools/harness/remembersim.cpp -o remembersim && ./remembersim
 
@@ -803,7 +803,7 @@ next tune. `remembersim.cpp` plays both a made-up station - twenty cases, PASS o
 The watchdog is `core/src/gainwatch.hpp` since 1.5.2: a pure state machine, one tick per second of
 samples, driven by `watchTick()` in engine.cpp after stage 2 (`gainstage2.hpp`) is done.
 `watchsim.cpp` plays it a made-up station second by second - fades, a +10 dB step, clips, sync loss,
-walking, marginal HD, no HD, the AM knee - twelve cases, PASS or FAIL each:
+walking, marginal HD, no HD, the AM knee, falling levels, its log line - 18 cases, PASS or FAIL each:
 
     c++ -std=c++17 -O2 -I core/src tools/harness/watchsim.cpp -o watchsim && ./watchsim
 

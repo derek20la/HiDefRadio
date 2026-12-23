@@ -182,6 +182,22 @@ inline bool amP1Clean(const WindowStats &st) {
            st.p1Ber < 0.045f && st.clipMax < CLIP_LIMIT;
 }
 
+inline float clampPrintDb(float v) {
+    return std::isfinite(v) ? std::clamp(v, -99.0f, 99.0f) : -99.0f;
+}
+
+inline float clampPrintMer(float v) {
+    return std::isfinite(v) ? std::clamp(v, -30.0f, MER_CAP_DB) : -30.0f;
+}
+
+inline void formatClipShort(float v, char *buf, size_t sz) {
+    if (!std::isfinite(v) || v < 1e-6f) {
+        std::snprintf(buf, sz, "0");
+    } else {
+        std::snprintf(buf, sz, "%.0e", v);
+    }
+}
+
 }  // namespace detail
 
 class Watch {
@@ -766,30 +782,45 @@ private:
             (w3.hasCar && hasCarBase_ && w3.carMean <= carBase_ - 3.0f) ||
             (!w3.hasCar && w3.hasRms && hasRmsBase_ && w3.rmsMean <= rmsBase_ - 3.0f);
 
+        bool merDrop = false;
+        bool berRise = false;
+        bool syncLostDeg = false;
+        bool cfDrop = false;
+        bool cnDrop = false;
         bool relDegraded = false;
+
         if (hdLocked) {
             if (!am_) {
-                const bool merDrop = w3.hasMer && (w3.eEff <= eBase_ - 2.0f);
-                const bool berRise = w3.hasBer && hasFmBerBase_ && (fmMode_ == 'B') &&
-                                     (w3.ber >= berBase_ + 0.03f && w3.ber >= 1.5f * berBase_);
+                merDrop = w3.hasMer && (w3.eEff <= eBase_ - 2.0f);
+                berRise = w3.hasBer && hasFmBerBase_ && (fmMode_ == 'B') &&
+                          (w3.ber >= berBase_ + 0.03f && w3.ber >= 1.5f * berBase_);
                 relDegraded = merDrop || berRise;
             } else if ((int)hist_.size() >= 5) {
-                const bool merDrop = w5.hasP1Mer && hasP1MerBase_ && (w5.p1Mer <= p1MerBase_ - 1.5f);
-                const bool berRise = w5.hasP1Bits &&
-                                     (w5.p1Ber >= p1BerBase_ + 0.025f && w5.p1Ber >= 1.5f * p1BerBase_);
+                merDrop = w5.hasP1Mer && hasP1MerBase_ && (w5.p1Mer <= p1MerBase_ - 1.5f);
+                berRise = w5.hasP1Bits &&
+                          (w5.p1Ber >= p1BerBase_ + 0.025f && w5.p1Ber >= 1.5f * p1BerBase_);
                 relDegraded = merDrop || berRise;
             }
         }
-        if (syncLost3s && !wasWeakFade) relDegraded = true;
+        if (syncLost3s && !wasWeakFade) {
+            syncLostDeg = true;
+            relDegraded = true;
+        }
         if (!k.synced && !hasHdBase_) {
-            if (!am_ && w3.hasCf && hasCfBase_ && w3.cfMean <= cfBase_ - 2.0f) relDegraded = true;
-            if (am_  && w3.hasCn && hasCnBase_ && w3.cnMean <= cnBase_ - 2.0f) relDegraded = true;
+            if (!am_ && w3.hasCf && hasCfBase_ && w3.cfMean <= cfBase_ - 2.0f) {
+                cfDrop = true;
+                relDegraded = true;
+            }
+            if (am_ && w3.hasCn && hasCnBase_ && w3.cnMean <= cnBase_ - 2.0f) {
+                cnDrop = true;
+                relDegraded = true;
+            }
         }
 
-        const bool rfHot =
-            (w3.hasRms && hasRmsBase_ && w3.rmsMean >= rmsBase_ + 4.0f) ||
-            (w3.hasCar && hasCarBase_ && w3.carMean >= carBase_ + 4.0f) ||
-            (w3.clipMean >= 5e-5f && w3.clipMean > clipBase_ + 3e-5f);
+        const bool rmsHot  = w3.hasRms && hasRmsBase_ && (w3.rmsMean >= rmsBase_ + 4.0f);
+        const bool carHot  = w3.hasCar && hasCarBase_ && (w3.carMean >= carBase_ + 4.0f);
+        const bool clipHot = (w3.clipMean >= 5e-5f && w3.clipMean > clipBase_ + 3e-5f);
+        const bool rfHot   = am_ ? (rmsHot || carHot || clipHot) : (rmsHot || clipHot);
 
         // A2: AM above-knee decoded check (night skywave intermod can degrade P1 without big RF jump).
         bool amAboveKneeDrop = false;
@@ -798,32 +829,117 @@ private:
                                  curGain_ - gAmKnee_ <= detail::AM_KNEE_MAX_DROP;
         if (aboveAmKnee && !wasWeakFade) {
             if (hdLocked && (int)hist_.size() >= 5) {
-                const bool merDrop = w5.hasP1Mer && hasP1MerBase_ && (w5.p1Mer <= p1MerBase_ - 1.5f);
-                const bool berRise = w5.hasP1Bits &&
-                                     (w5.p1Ber >= p1BerBase_ + 0.025f && w5.p1Ber >= 1.5f * p1BerBase_);
-                amAboveKneeDrop = merDrop || berRise;
+                const bool kMerDrop = w5.hasP1Mer && hasP1MerBase_ && (w5.p1Mer <= p1MerBase_ - 1.5f);
+                const bool kBerRise = w5.hasP1Bits &&
+                                      (w5.p1Ber >= p1BerBase_ + 0.025f && w5.p1Ber >= 1.5f * p1BerBase_);
+                if (kMerDrop) merDrop = true;
+                if (kBerRise) berRise = true;
+                amAboveKneeDrop = kMerDrop || kBerRise;
             } else if (syncLost3s) {
+                syncLostDeg = true;
                 amAboveKneeDrop = true;
             }
         }
 
         if (!((relDegraded && rfHot) || amAboveKneeDrop)) return Action{};
 
+        // FM non-clipping falling hold-back: wait for 4 valid rms ticks and hold when
+        // mean(last 2 s) <= mean(prev 2 s) - 3.0 dB (no cooldown, no fail count).
+        if (!am_ && !clipHot) {
+            const int n = (int)hist_.size();
+            if (n < 4) return Action{};
+            const float r0 = hist_[(size_t)(n - 4)].rmsDb;
+            const float r1 = hist_[(size_t)(n - 3)].rmsDb;
+            const float r2 = hist_[(size_t)(n - 2)].rmsDb;
+            const float r3 = hist_[(size_t)(n - 1)].rmsDb;
+            if (!detail::validRms(r0) || !detail::validRms(r1) ||
+                !detail::validRms(r2) || !detail::validRms(r3)) {
+                return Action{};
+            }
+            const float prev2 = 0.5f * (r0 + r1);
+            const float last2 = 0.5f * (r2 + r3);
+            if (last2 <= prev2 - 3.0f) return Action{};
+        }
+
         int target = gaintable::prevStepAtMost(t_, curGain_ - detail::STEP_6DB);
         if (aboveAmKnee) target = gaintable::nearest(t_, gAmKnee_);
         if (target >= curGain_) return Action{};
 
+        // Build compact arming tag "<deg>+<hot>".
+        char deg[8] = {0};
+        size_t di = 0;
+        if (merDrop && di + 1 < sizeof(deg)) deg[di++] = 'm';
+        if (berRise && di + 1 < sizeof(deg)) deg[di++] = 'b';
+        if (syncLostDeg && di + 1 < sizeof(deg)) deg[di++] = 's';
+        if (cfDrop && di + 1 < sizeof(deg)) deg[di++] = 'f';
+        if (cnDrop && di + 1 < sizeof(deg)) deg[di++] = 'n';
+        if (di == 0) deg[di++] = 'd';
+
+        char hot[8] = {0};
+        size_t hi = 0;
+        if (rmsHot && hi + 1 < sizeof(hot)) hot[hi++] = 'r';
+        if (am_ && carHot && hi + 1 < sizeof(hot)) hot[hi++] = 'c';
+        if (clipHot && hi + 1 < sizeof(hot)) hot[hi++] = 'x';
+        if (amAboveKneeDrop && hi + 1 < sizeof(hot)) hot[hi++] = 'k';
+        if (hi == 0) hot[hi++] = 'h';
+
+        const float rCur  = detail::clampPrintDb(w3.rmsMean);
+        const float rBase = detail::clampPrintDb(rmsBase_);
+        const float cCur  = detail::clampPrintDb(w3.carMean);
+        const float cBase = detail::clampPrintDb(carBase_);
+        char xCur[16], xBase[16];
+        detail::formatClipShort(w3.clipMean, xCur, sizeof(xCur));
+        detail::formatClipShort(clipBase_, xBase, sizeof(xBase));
+
         counts_.w2++;
         char met[64], ln[160];
         if (am_) {
-            std::snprintf(met, sizeof(met), "ber=%.1f%% mer=%.1f", w5.p1Ber * 100.0f, w5.p1Mer);
-            std::snprintf(ln, sizeof(ln), "watch: W2 %s %.1f -> %.1f (ber %.3f)",
-                          amAboveKneeDrop ? "AM knee" : "overload", curGain_ * 0.1f, target * 0.1f, w5.p1Ber);
+            if (hdLocked || w5.hasP1Bits) {
+                const float mCur  = detail::clampPrintMer(w5.p1Mer);
+                const float mBase = detail::clampPrintMer(p1MerBase_);
+                const int bCur  = std::clamp((int)std::lround(w5.p1Ber * 100.0f), 0, 100);
+                const int bBase = std::clamp((int)std::lround(p1BerBase_ * 100.0f), 0, 100);
+                std::snprintf(met, sizeof(met), "%s+%s r%.0f/%.0f c%.0f/%.0f m%.1f/%.1f b%d/%d x%s/%s",
+                              deg, hot, rCur, rBase, cCur, cBase, mCur, mBase, bCur, bBase, xCur, xBase);
+                std::snprintf(ln, sizeof(ln),
+                              "watch: W2 %s %.1f -> %.1f [%s+%s] rms=%.1f/%.1f car=%.1f/%.1f mer=%.1f/%.1f ber=%.1f%%/%.1f%% clip=%s/%s",
+                              amAboveKneeDrop ? "AM knee" : "overload",
+                              curGain_ * 0.1f, target * 0.1f, deg, hot,
+                              rCur, rBase, cCur, cBase, mCur, mBase,
+                              w5.p1Ber * 100.0f, p1BerBase_ * 100.0f, xCur, xBase);
+            } else {
+                const float nCur  = detail::clampPrintDb(w3.cnMean);
+                const float nBase = detail::clampPrintDb(cnBase_);
+                std::snprintf(met, sizeof(met), "%s+%s r%.0f/%.0f c%.0f/%.0f n%.1f/%.1f x%s/%s",
+                              deg, hot, rCur, rBase, cCur, cBase, nCur, nBase, xCur, xBase);
+                std::snprintf(ln, sizeof(ln),
+                              "watch: W2 %s %.1f -> %.1f [%s+%s] rms=%.1f/%.1f car=%.1f/%.1f cn=%.1f/%.1f clip=%s/%s",
+                              amAboveKneeDrop ? "AM knee" : "overload",
+                              curGain_ * 0.1f, target * 0.1f, deg, hot,
+                              rCur, rBase, cCur, cBase, nCur, nBase, xCur, xBase);
+            }
             return startProbe(PK_W2_AM, 5, target, OVERLOAD, w5, met, ln);
         }
-        std::snprintf(met, sizeof(met), "rms=%.1f eff=%.1f cf=%.1f", w3.rmsMean, w3.eEff, w3.cfMean);
-        std::snprintf(ln, sizeof(ln), "watch: W2 overload %.1f -> %.1f (rms %.1f)",
-                      curGain_ * 0.1f, target * 0.1f, w3.rmsMean);
+
+        if (hdLocked || w3.hasMer) {
+            const float eCur  = detail::clampPrintMer(w3.eEff);
+            const float eBase = detail::clampPrintMer(eBase_);
+            std::snprintf(met, sizeof(met), "%s+%s r%.1f/%.1f c%.1f/%.1f e%.1f/%.1f x%s/%s",
+                          deg, hot, rCur, rBase, cCur, cBase, eCur, eBase, xCur, xBase);
+            std::snprintf(ln, sizeof(ln),
+                          "watch: W2 overload %.1f -> %.1f [%s+%s] rms=%.1f/%.1f car=%.1f/%.1f eff=%.1f/%.1f clip=%s/%s",
+                          curGain_ * 0.1f, target * 0.1f, deg, hot,
+                          rCur, rBase, cCur, cBase, eCur, eBase, xCur, xBase);
+        } else {
+            const float fCur  = detail::clampPrintDb(w3.cfMean);
+            const float fBase = detail::clampPrintDb(cfBase_);
+            std::snprintf(met, sizeof(met), "%s+%s r%.1f/%.1f c%.1f/%.1f f%.1f/%.1f x%s/%s",
+                          deg, hot, rCur, rBase, cCur, cBase, fCur, fBase, xCur, xBase);
+            std::snprintf(ln, sizeof(ln),
+                          "watch: W2 overload %.1f -> %.1f [%s+%s] rms=%.1f/%.1f car=%.1f/%.1f cf=%.1f/%.1f clip=%s/%s",
+                          curGain_ * 0.1f, target * 0.1f, deg, hot,
+                          rCur, rBase, cCur, cBase, fCur, fBase, xCur, xBase);
+        }
         return startProbe(PK_W2_FM, 3, target, OVERLOAD, w3, met, ln);
     }
 
@@ -1076,8 +1192,10 @@ private:
         } else if (!probeOld_.synced && !m.everSync && m.hasCf && probeOld_.hasCf) {
             qImprove = (m.cfMean >= probeOld_.cfMean + 1.5f);
         }
-        const bool compressed = (dg >= 5.0f && m.hasCar && probeOld_.hasCar &&
-                                 (probeOld_.carMean - m.carMean) < 0.65f * dg);
+        const bool cfOk = m.hasCf && probeOld_.hasCf && (m.cfMean >= probeOld_.cfMean - 0.5f);
+        const bool compressed = !probeOld_.synced && !m.everSync && cfOk &&
+                                (dg >= 5.0f && m.hasRms && probeOld_.hasRms &&
+                                 (probeOld_.rmsMean - m.rmsMean) < 0.65f * dg);
         const bool keep = !lostOldSync && (regainedSync || qImprove || compressed);
 
         if (keep) {
