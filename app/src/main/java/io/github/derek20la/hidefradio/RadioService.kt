@@ -310,20 +310,23 @@ class RadioService : Service() {
     private fun startRadioTcp(host: String, port: Int) {
         tcpConnecting = true
         lastProblem = ""
+        tcpHost = host
+        tcpPort = port
         freqHz = loadFrequency(this)            // build 26: show the station from last time while connecting (not 101.1)
         tcpWhere = "$host:$port"
         goForeground(getString(R.string.tcp_connecting, tcpWhere))
         val seq = retuneSeq.get()               // stopRadio() bumps it: "stopped while connecting"
+        val turn = RadioEngine.cancelOpenNative()   // 1.5.2: ... and this makes the connecting give up
         engine.execute {
-            val report = RadioEngine.openTcpNative(host, port)
+            val report = RadioEngine.openTcpNative(host, port, turn)
             Log.i(TAG, report)
             val ok = RadioEngine.isDongleOpenNative()
             handler.post {
+                // Stopped while we were connecting: start nothing. (stopRadio() closed what was opened;
+                // the engine thread may be gone by now.)
+                if (retuneSeq.get() != seq) return@post
                 tcpConnecting = false
-                if (retuneSeq.get() != seq) {
-                    // stopped while we were connecting: close what was opened, start nothing
-                    if (ok) engine.execute { RadioEngine.closeDongleNative() }
-                } else if (!ok) {
+                if (!ok) {
                     // Build 33: on Android 17+ without the local network permission the connection
                     // just gets no answer - say the real reason instead (LocalNetwork.kt).
                     problem(if (!LocalNetwork.allowed(this)) getString(R.string.tcp_local_network_off)
@@ -340,6 +343,98 @@ class RadioService : Service() {
                 }
             }
         }
+    }
+
+    // ---- 1.5.2: the rtl_tcp server went silent -> connect again ----
+    //
+    // The connection is still open but no samples come (Signal.sourceStalled, after 5 s of
+    // nothing): the dead connection is closed at once - a server serves one client - and
+    // restartStream() opens a new one, on the station, program and gain setting of the moment.
+    // Up to RECONNECT_WAITS_MS.size tries, then the radio stops with the "Lost the connection"
+    // message. While it goes on, retuning is true: nothing old on the screen, no recording.
+    // Paused: nothing is tried until ▶. All of this on the main thread.
+    private var tcpHost = ""
+    private var tcpPort = 0
+    private var tcpDown = false             // the connection is gone: restartStream() must open one first
+    private var reconnecting = false        // from the stall until samples are back
+    private var reconnectTries = 0
+    private var reconnectedAtMs = 0L
+
+    /** The line for the screen while the server is silent, or null. */
+    fun reconnectingText(): String? = if (reconnecting) getString(R.string.tcp_reconnecting, tcpWhere) else null
+
+    /** Said once, not on every try (TalkBack reads a Toast aloud); the screen's line stays. */
+    private fun sayReconnecting() =
+        Toast.makeText(applicationContext, getString(R.string.tcp_reconnecting, tcpWhere), Toast.LENGTH_LONG).show()
+
+    private fun sourceStalled() {
+        cancelSweep(restore = false)
+        recorder.stop()                         // a recording ends here, saved - as on a retune
+        if (!reconnecting) {
+            // (A server that keeps going silent soon after each reconnect uses up the same tries.)
+            if (SystemClock.elapsedRealtime() - reconnectedAtMs > RECONNECT_STEADY_MS) reconnectTries = 0
+            reconnecting = true
+            if (!paused) sayReconnecting()
+        }
+        dropConnection()
+        reconnectLater()
+        updateNotification()
+    }
+
+    /** Closes the connection and cancels a reconnect that waits or runs. */
+    private fun dropConnection() {
+        handler.removeCallbacks(reconnector)
+        retuneSeq.incrementAndGet()
+        retuning = true
+        tcpDown = true
+        RadioEngine.cancelOpenNative()
+        engine.execute {
+            audioPlayer.stop()
+            RadioEngine.stopStreamNative()
+            RadioEngine.closeDongleNative()
+        }
+    }
+
+    private fun reconnectLater() {
+        if (paused) return                      // ▶ goes on (play)
+        if (reconnectTries >= RECONNECT_WAITS_MS.size) {
+            Log.w(TAG, "rtl_tcp: still silent after $reconnectTries tries - giving up")
+            sourceGone()
+            return
+        }
+        val waitMs = RECONNECT_WAITS_MS[reconnectTries++]
+        Log.i(TAG, "rtl_tcp: reconnecting in $waitMs ms (try $reconnectTries)")
+        handler.postDelayed(reconnector, waitMs)
+    }
+
+    private val reconnector = Runnable {
+        val program = currentProgram()          // (not the saved one: that may not be on the air any more)
+        restartStream(program)
+        wantProgram(program)
+    }
+
+    /** The rtl_tcp server is gone for good: stop and say so. */
+    private fun sourceGone() {
+        // (Build 33: the local network permission taken away while playing cuts the connection too.)
+        problem(if (!LocalNetwork.allowed(this)) getString(R.string.tcp_local_network_off)
+                else getString(R.string.tcp_lost, tcpWhere) + vpnHint())
+        stopEverything()
+    }
+
+    /** Every 2 s while playing from rtl_tcp. false = the radio was stopped. */
+    private fun checkTcp(): Boolean {
+        val s = signal()
+        when {
+            s.sourceStalled -> sourceStalled()
+            s.sourceLost && reconnecting -> { dropConnection(); reconnectLater() }   // a try that failed
+            s.sourceLost -> sourceGone()
+            reconnecting && RadioEngine.getStreamBytesNative() > 0 -> {
+                Log.i(TAG, "rtl_tcp: samples again (try $reconnectTries)")
+                reconnecting = false
+                reconnectedAtMs = SystemClock.elapsedRealtime()
+            }
+        }
+        return radioOn
     }
 
     /**
@@ -466,6 +561,7 @@ class RadioService : Service() {
         saveFrequency(this, newFreqHz)
         saveProgram(this, program)
         val sameStation = newFreqHz == freqHz && (retuning || RadioEngine.isStreamingNative())
+        if (!sameStation) reconnectTries = 0    // 1.5.2: another station, while reconnecting: all tries again
         freqHz = newFreqHz
         if (!radioOn) return
 
@@ -495,17 +591,35 @@ class RadioService : Service() {
         val hz = freqHz
         retuning = true
         tuneStartMs = SystemClock.elapsedRealtime()
+        val reopen = tcpDown                    // 1.5.2: the rtl_tcp server went silent: connect first
+        var turn = 0
+        if (reopen) {
+            handler.removeCallbacks(reconnector)    // (this is the reconnect now)
+            turn = RadioEngine.cancelOpenNative()   // one for the station before gives up
+        }
         engine.execute {
             if (seq != retuneSeq.get()) return@execute   // a newer tune is waiting: skip this one
             audioPlayer.stop()                  // 1. stop playing the old station
             RadioEngine.stopStreamNative()      // 2. stop USB streaming (+ close nrsc5)
             if (seq != retuneSeq.get()) return@execute   // (asked again meanwhile, or stopping)
+            if (reopen) {
+                RadioEngine.closeDongleNative()
+                Log.i(TAG, RadioEngine.openTcpNative(tcpHost, tcpPort, turn))
+                if (seq != retuneSeq.get()) return@execute
+                if (!RadioEngine.isDongleOpenNative()) {
+                    handler.post { if (seq == retuneSeq.get()) reconnectLater() }
+                    return@execute
+                }
+                handler.post { if (seq == retuneSeq.get()) tcpDown = false }
+            }
             startStream(hz, autoGain)           // 3. new frequency: auto-gain, new nrsc5, stream
             if (program > 0) RadioEngine.setProgramNative(program)   // 10b step 2 (native starts on HD1)
             audioPlayer.start()                 // 4. pre-buffers 0.25 s of the new station, then plays
-            if (seq == retuneSeq.get()) {
-                retuning = false                // the new station's status is live now
-                handler.post { updateNotification() }
+            handler.post {                      // (1.5.2: retuning only changes on the main thread)
+                if (seq == retuneSeq.get()) {
+                    retuning = false            // the new station's status is live now
+                    updateNotification()
+                }
             }
         }
     }
@@ -577,7 +691,7 @@ class RadioService : Service() {
         if (gain >= 0) {
             // M10b: on the engine thread, so it can't collide with an auto-gain in progress.
             engine.execute { RadioEngine.setGainNative(gain) }
-        } else {
+        } else if (!(paused && tcpDown)) {      // 1.5.2: (no reconnecting while paused; ▶ takes the new setting)
             val program = currentProgram()
             Log.i(TAG, "Gain back to auto - restarting the stream")
             restartStream(program)
@@ -851,6 +965,10 @@ class RadioService : Service() {
         handler.removeCallbacks(notificationUpdater)
         handler.removeCallbacks(gainWatcher)    // M10c
         handler.removeCallbacks(alignWatcher)   // 11c
+        handler.removeCallbacks(reconnector)    // 1.5.2
+        tcpDown = false
+        reconnecting = false
+        reconnectTries = 0
         gainWatch = null                        // (build 46: the engine's watchdog stops with the stream)
         handler.removeCallbacks(wantedChecker)  // 9e
         wantedProgram = -1
@@ -863,9 +981,11 @@ class RadioService : Service() {
         audioPlayer.paused = false
         session.isActive = false                // media buttons go to other apps again
         retuneSeq.incrementAndGet()             // M10b: cancel retunes still waiting
+        RadioEngine.cancelOpenNative()          // 1.5.2: still connecting: give up, don't wait for it below
         retuning = false
         val conn = connection
-        val wasTcp = tcpOpen
+        val wasTcp = tcpOpen || tcpConnecting   // 1.5.2: a connect may have just succeeded
+        tcpConnecting = false
         connection = null                       // "radio off" for everything else from now on
         tcpOpen = false                         // 1.2
         device = null
@@ -1238,6 +1358,7 @@ class RadioService : Service() {
         paused = true
         pausedByUnplug = unplugged
         audioPlayer.paused = true
+        if (tcpDown) dropConnection()           // 1.5.2: no reconnecting while paused - ▶ does it
         Log.i(TAG, "Paused")
         updatePauseTimer()
         updateNotification()
@@ -1249,11 +1370,17 @@ class RadioService : Service() {
      */
     fun play() {
         if (!radioOn) return
+        val wasPaused = paused
         paused = false
         pausedByUnplug = false                  // 9h
         audioPlayer.paused = false
         applyFocusMode()        // "keep playing along" setting -> just un-mutes
         Log.i(TAG, "Play")
+        if (tcpDown && wasPaused) {             // 1.5.2: the server went silent: connect now
+            reconnectTries = 0
+            sayReconnecting()
+            reconnector.run()
+        }
         updatePauseTimer()
         updateNotification()
     }
@@ -1761,13 +1888,8 @@ class RadioService : Service() {
     private val notificationUpdater = object : Runnable {
         override fun run() {
             // 1.2: the rtl_tcp server went away (stopped, Wi-Fi gone) - stop and say so.
-            if (tcpOpen && !retuning && signal().sourceLost) {
-                // (Build 33: the local network permission taken away while playing cuts the connection too.)
-                problem(if (!LocalNetwork.allowed(this@RadioService)) getString(R.string.tcp_local_network_off)
-                        else getString(R.string.tcp_lost, tcpWhere) + vpnHint())
-                stopEverything()
-                return
-            }
+            // (1.5.2: or it went silent - connect again.)
+            if (tcpOpen && !retuning && !checkTcp()) return
             updateNotification()
             saveNewLogos()          // 9d step 3
             handler.postDelayed(this, NOTIFICATION_EVERY_MS)
@@ -1829,6 +1951,10 @@ class RadioService : Service() {
         // (M10c's REMEMBER_GAIN_AFTER_MS, 20 s: in engine.cpp since build 46, with the watchdog)
         private const val USB_WAIT_MS = 30_000L           // build 35: wait this long for "allow the dongle"
         private const val USB_WAIT_STEP_MS = 1_000L
+        // 1.5.2: the waits before each try to reach a silent rtl_tcp server again. A connection
+        // that then lasts this long counts as good: the next silence gets all the tries.
+        private val RECONNECT_WAITS_MS = longArrayOf(500, 2_000, 5_000, 10_000)
+        private const val RECONNECT_STEADY_MS = 30_000L
 
         // First-run station: 101.1 MHz KRTH (K-EARTH 101), HD1 + HD2.
         // Decodes perfectly in nrsc5-dui on Derek's Mac: MER ~14 dB, BER 0.000%.

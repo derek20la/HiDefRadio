@@ -55,6 +55,12 @@
 // clock correction sees that as "lost samples", like a USB hiccup). If the connection breaks,
 // stream() returns -1 and lost() turns true; the app says so on screen.
 //
+// WHEN THE SERVER GOES SILENT (1.5.2): the connection can stay open while no samples come any
+// more. Nothing at all for STALL_MS while stream() runs = stalled: stream() returns -1 as for a
+// broken connection, and stalled() tells the app to connect again. ANY byte counts as life, so a
+// slow network never does this. The silence is counted in poll()s that ran out, not by a clock:
+// time the computer or phone was asleep doesn't count.
+//
 // Plain C++17 + POSIX sockets, no Android API (the INTERNET permission in the manifest is what
 // lets an Android app open a socket). Header only, like iqsource_usb.hpp: no CMake change.
 #pragma once
@@ -111,10 +117,16 @@ public:
     static constexpr double STREAM_KEEP_S = 3.0;       // at most this far behind while streaming
     static constexpr int CONNECT_TIMEOUT_MS = 4000;
     static constexpr int HEADER_TIMEOUT_MS = 4000;
+    static constexpr int POLL_MS = 200;                // the reader looks up this often
+    static constexpr int STALL_MS = 5000;              // streaming, and not one byte for this long: stalled
 
     // Connects to rtl_tcp at host:port. Returns nullptr if it could not (*report says why, in
     // words for the screen). On success *report = describe().
-    static std::unique_ptr<TcpSource> open(const std::string &host, int port, std::string *report) {
+    // turn = what cancelOpen() returned when this open() was asked for: a later cancelOpen() (any
+    // thread) makes it give up at once - also when it has not even begun yet.
+    static std::unique_ptr<TcpSource> open(const std::string &host, int port, std::string *report,
+                                           int turn = openTurn().load()) {
+        if (openTurn().load() != turn) { *report = "rtl_tcp: cancelled"; return nullptr; }
         IQ_TCP_LOGI("rtl_tcp: connecting to %s:%d...", host.c_str(), port);
         const std::string where = host + ":" + std::to_string(port);
         if (host.empty() || port <= 0 || port > 65535) {
@@ -133,10 +145,10 @@ public:
         }
         int fd = -1;
         std::string why = "no address";
-        for (addrinfo *a = res; a != nullptr && fd < 0; a = a->ai_next) {
+        for (addrinfo *a = res; a != nullptr && fd < 0 && openTurn().load() == turn; a = a->ai_next) {
             int s = socket(a->ai_family, a->ai_socktype, a->ai_protocol);
             if (s < 0) { why = strerror(errno); continue; }
-            if (connectWithTimeout(s, a->ai_addr, a->ai_addrlen, CONNECT_TIMEOUT_MS, &why)) fd = s;
+            if (connectWithTimeout(s, a->ai_addr, a->ai_addrlen, CONNECT_TIMEOUT_MS, turn, &why)) fd = s;
             else ::close(s);
         }
         freeaddrinfo(res);
@@ -156,7 +168,7 @@ public:
 #endif
 
         uint8_t head[12];
-        if (!readExact(fd, head, sizeof(head), HEADER_TIMEOUT_MS) || memcmp(head, "RTL0", 4) != 0) {
+        if (!readExact(fd, head, sizeof(head), HEADER_TIMEOUT_MS, turn) || memcmp(head, "RTL0", 4) != 0) {
             ::close(fd);
             *report = "rtl_tcp: " + where + " answered, but it isn't an rtl_tcp server";
             IQ_TCP_LOGE("%s", report->c_str());
@@ -172,6 +184,9 @@ public:
         *report = src->describe();
         return src;
     }
+
+    // Every open() asked for until now gives up. Returns the turn for the next one.
+    static int cancelOpen() { return ++openTurn(); }
 
     ~TcpSource() override {
         stop_ = true;
@@ -191,6 +206,8 @@ public:
     }
     // The connection broke (server stopped, Wi-Fi gone). The radio reports it.
     bool lost() const override { return lost_.load(); }
+    // ... or it is still open, but the samples stopped (then lost() is true as well).
+    bool stalled() const override { return stalled_.load(); }
 
     int setSampleRate(uint32_t rate) override {
         rate_ = rate;
@@ -247,6 +264,7 @@ public:
         {
             std::lock_guard<std::mutex> lock(mutex_);
             streaming_ = true;
+            quietMs_ = 0;
         }
         for (;;) {
             {
@@ -342,18 +360,30 @@ private:
         return 0;
     }
 
+    // No bytes for another POLL_MS. true = the server has gone silent (see the top).
+    bool quietTooLong() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        quietMs_ = streaming_ ? quietMs_ + POLL_MS : 0;     // only while somebody listens
+        return quietMs_ >= STALL_MS;
+    }
+
     // The reader thread: socket -> buffer, for the whole life of the connection.
     void readLoop() {
         std::vector<uint8_t> chunk(65536);
         while (!stop_) {
             pollfd p{fd_, POLLIN, 0};
-            int r = ::poll(&p, 1, 200);
+            int r = ::poll(&p, 1, POLL_MS);
             if (r < 0 && errno == EINTR) continue;
-            if (r == 0) continue;
+            if (r == 0) {
+                if (!quietTooLong()) continue;
+                stalled_ = true;                                // before lost_: who sees lost sees why
+                break;
+            }
             ssize_t n = ::recv(fd_, chunk.data(), chunk.size(), 0);
             if (n < 0 && (errno == EINTR || errno == EAGAIN)) continue;
             if (n <= 0) break;                                  // closed by the server, or an error
             std::lock_guard<std::mutex> lock(mutex_);
+            quietMs_ = 0;                                       // any byte = the server is alive
             size_t from = 0, len = (size_t)n;
             if (drop_ > 0) {                                    // after a retune / before a burst
                 const size_t d = std::min(drop_, len);
@@ -375,20 +405,33 @@ private:
         }
         if (!stop_) {
             lost_ = true;
-            IQ_TCP_LOGE("rtl_tcp: the server closed the connection");
+            if (stalled_) IQ_TCP_LOGE("rtl_tcp: no samples for %.1f s, but the connection is still open - stalled", STALL_MS / 1000.0);
+            else IQ_TCP_LOGE("rtl_tcp: the server closed the connection");
         }
         std::lock_guard<std::mutex> lock(mutex_);
         cv_.notify_all();
     }
 
-    static bool connectWithTimeout(int s, const sockaddr *addr, socklen_t len, int ms, std::string *why) {
+    // Goes up with every cancelOpen(): an open() of an earlier turn gives up.
+    static std::atomic<int> &openTurn() { static std::atomic<int> t{0}; return t; }
+
+    // poll() for up to ms, in short looks, so that cancelOpen() is noticed (then: 0, as a timeout).
+    static int pollUnlessCancelled(pollfd *p, int ms, int turn) {
+        for (int left = ms; left > 0 && openTurn().load() == turn; left -= 100) {
+            const int r = ::poll(p, 1, std::min(left, 100));
+            if (r != 0 && !(r < 0 && errno == EINTR)) return r;
+        }
+        return 0;
+    }
+
+    static bool connectWithTimeout(int s, const sockaddr *addr, socklen_t len, int ms, int turn, std::string *why) {
         const int flags = fcntl(s, F_GETFL, 0);
         fcntl(s, F_SETFL, flags | O_NONBLOCK);
         int r = ::connect(s, addr, len);
         if (r < 0 && errno != EINPROGRESS) { *why = strerror(errno); return false; }
         if (r < 0) {
             pollfd p{s, POLLOUT, 0};
-            r = ::poll(&p, 1, ms);
+            r = pollUnlessCancelled(&p, ms, turn);
             if (r == 0) { *why = "no answer"; return false; }
             int err = 0; socklen_t el = sizeof(err);
             getsockopt(s, SOL_SOCKET, SO_ERROR, &err, &el);
@@ -397,11 +440,11 @@ private:
         fcntl(s, F_SETFL, flags);                          // back to blocking
         return true;
     }
-    static bool readExact(int s, uint8_t *out, size_t len, int ms) {
+    static bool readExact(int s, uint8_t *out, size_t len, int ms, int turn) {
         size_t done = 0;
         while (done < len) {
             pollfd p{s, POLLIN, 0};
-            if (::poll(&p, 1, ms) <= 0) return false;
+            if (pollUnlessCancelled(&p, ms, turn) <= 0) return false;
             ssize_t n = ::recv(s, out + done, len - done, 0);
             if (n <= 0) return false;
             done += (size_t)n;
@@ -413,6 +456,8 @@ private:
     const std::string where_;
     const int tuner_, gainCount_;
     const std::vector<int> steps_;
+    int quietMs_ = 0;                          // under mutex_: no byte for this long (while streaming)
+    std::atomic<bool> stalled_{false};
     std::thread reader_;
     std::mutex mutex_, sendMutex_;
     std::condition_variable cv_;

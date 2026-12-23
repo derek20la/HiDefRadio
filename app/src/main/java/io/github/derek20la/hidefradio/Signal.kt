@@ -148,6 +148,7 @@ data class Signal(
     // 12a step 3: the HD decoder runs (off in Analog only - nrsc5 gets no samples then)
     val hdOn: Boolean,
     val sourceLost: Boolean,  // 1.2: the rtl_tcp server's connection broke
+    val sourceStalled: Boolean,   // 1.5.2: ... or it is still open, but the samples stopped
     val hdStereo: Boolean,    // build 21: the HD program being played is stereo (its left and right differ)
     // Build 9: the HD search on a station without HD (hdsearch.hpp, Auto only). After 30 s
     // without HD the search rests and only looks again for 3 s in every 30:
@@ -382,6 +383,7 @@ data class Signal(
                 hdOn = bool("hdOn"),                                   // 12a step 3
                 hdStereo = bool("hdStereo"),                           // build 21
                 sourceLost = bool("sourceLost"),                       // 1.2
+                sourceStalled = long("sourceLost", 0) == 2L,           // 1.5.2
                 hdSearch = str("hdSearch").ifEmpty { "on" },           // build 9
                 hdLookIn = long("hdLookIn", 0).toInt(),
                 p3Frames = long("p3Frames", 0).toInt(),                // P3 line (dev builds)

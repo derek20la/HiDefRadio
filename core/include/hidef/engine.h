@@ -51,7 +51,13 @@ char *hidef_open_usb_fd(int fd);
 
 // Connects to an rtl_tcp server instead of a dongle. Blocks for up to ~8 s if the server doesn't
 // answer, so not on a UI thread. Returns the report, or why it failed. (Kotlin: openTcpNative.)
-char *hidef_open_tcp(const char *host, int port);
+// turn = what hidef_cancel_open() returned when this connection was asked for.
+char *hidef_open_tcp(const char *host, int port, int turn);
+
+// Makes every hidef_open_tcp() of an earlier turn give up at once (Stop, another station): one that
+// is waiting for the server, and one that is still in line on the engine thread. Returns the turn
+// for the next one. Any thread. (Kotlin: cancelOpenNative.)
+int hidef_cancel_open(void);
 
 #ifndef __ANDROID__
 // Not on Android, which gets the dongle from the system as a file descriptor (above).
