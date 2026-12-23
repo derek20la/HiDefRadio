@@ -183,6 +183,8 @@ struct Signal: Sendable {
     var amBandwidth: Int { int("amBandwidth", 5000) }
     var amDeemph: Bool { int("amDeemph", 1) != 0 }
     var sourceLost: Bool { bool("sourceLost") }
+    /// 1.5.2: the rtl_tcp connection is still open, but the samples stopped (engine: sourceLost=2).
+    var sourceStalled: Bool { int("sourceLost", 0) == 2 }
 
     // ---- derived (Signal.kt's own) ----
     /// The HD search rests on a station without HD (build 9).

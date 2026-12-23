@@ -110,6 +110,7 @@ public:
     // 1.2: has the source gone for good (rtl_tcp: the connection broke)? The radio shows it.
     // A USB dongle that is unplugged is reported by Android instead, so USB says false.
     virtual bool lost() const { return false; }
+    virtual bool stalled() const { return false; }   // lost because the samples stopped, not closed
 };
 
 }  // namespace iq

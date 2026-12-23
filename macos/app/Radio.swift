@@ -83,6 +83,13 @@ final class Radio {
     /// source is named as it was opened - a source changed in Settings meanwhile only counts from
     /// the next Start ("Takes effect at the next Start.").
     @ObservationIgnored private var startedSource = SourceChoice()
+    /// 1.5.2: the rtl_tcp server went silent (reconnecting to it: see sourceStalled()).
+    @ObservationIgnored private var tcpDown = false             // no connection: restartStream() opens one first
+    @ObservationIgnored private var reconnecting = false        // from the stall until samples are back
+    @ObservationIgnored private var reconnectTries = 0
+    @ObservationIgnored private var reconnectedAtMs: Int64 = 0
+    @ObservationIgnored private var reconnectTimer: Timer?
+    @ObservationIgnored private var starts = 0                  // counts turnOn(): failed() of an earlier one is old news
     /// The gain watchdog's last answer (for the details' Watchdog row, 2b-3). nil until the first.
     private(set) var gainWatch: GainWatch?
     /// Times Core Audio found no audio ready while playing (macaudio's gap count).
@@ -237,21 +244,25 @@ final class Radio {
         startedSource = source                                  // build 75: for sourceGone()
         tuneStartMs = Radio.nowMs()
         let my = seq.withLock { $0 += 1; return $0 }
-        engine.async { [seq, self] in
-            let report = source.open()
+        starts += 1
+        let start = starts                                      // 1.5.2: for failed()
+        let turn = hidef_cancel_open()                          // 1.5.2: Stop makes the connect give up
+        engine.async { [seq, streamWatch, self] in
+            streamWatch.withLock { $0 = StreamWatch() }         // 1.5.2: checkSource() counts afresh
+            let report = source.open(turn: turn)
             guard hidef_is_dongle_open() else {
                 // Build 77 (gap 4): an rtl_tcp server that can't be reached says so plainly, with
                 // Android's hints - Local Network, a VPN (LocalNetwork.swift); it was "No dongle
                 // open. rtl_tcp: can't connect to ...". A USB dongle as before.
                 let text = source.tcp ? LocalNetwork.openFailure(report, host: source.host)
                                       : "No dongle open. \(report)"
-                Task { @MainActor in self.failed(text) }
+                Task { @MainActor in self.failed(text, start: start) }
                 return
             }
             let err = hidef_mac_audio_open()
             guard err == 0 else {
                 hidef_close_dongle()
-                Task { @MainActor in self.failed("Core Audio output failed (\(err)).") }
+                Task { @MainActor in self.failed("Core Audio output failed (\(err)).", start: start) }
                 return
             }
             if source.tcp { RecentServers.add(host: source.host, port: source.port) }   // 1.5.2
@@ -288,7 +299,8 @@ final class Radio {
         return (0..<Int(count)).map { Int(p[$0]) }
     }
 
-    private func failed(_ text: String) {
+    private func failed(_ text: String, start: Int) {
+        guard isOn, start == starts else { return }             // 1.5.2: stopped (and started again) meanwhile
         isOn = false
         retuning = false
         problem = text
@@ -301,12 +313,15 @@ final class Radio {
         guard isOn else { return }
         cancelSweep(restore: false)             // T3-pre: a gain sweep ends (its files are kept) - queued
                                                 // before closeAll below, so its IQ file is complete first
+        endReconnecting()                       // 1.5.2
+        reconnectTries = 0
         isOn = false
         retuning = false
         stopTimer()
         cancelWish()                            // 2e-1: no wanted program while off
         clearPendingSkip()                      // 2e-2: nor a pending ⌘← ⌘→
         seq.withLock { $0 += 1 }                 // jobs still waiting for the old station skip themselves
+        _ = hidef_cancel_open()                     // 1.5.2: a connect still waiting gives up now
         signal = .none
         programs = []
         gainWatch = nil
@@ -324,7 +339,9 @@ final class Radio {
     func shutDown() {
         recorder.stopForQuit()                  // 2f: the files complete before the dongle closes
         stopTimer()
+        endReconnecting()                       // 1.5.2
         seq.withLock { $0 += 1 }
+        _ = hidef_cancel_open()                     // 1.5.2: engine.sync below must not wait for a server
         // T3-pre: a gain sweep going on (or ending) - its files as they are now; the engine ends
         // the step's IQ file (hidef_sweep_cancel waits until it is complete) before the dongle closes.
         let sweptFiles = sweepOn || sweepEnding ? sweepFiles : []
@@ -370,6 +387,7 @@ final class Radio {
             updatePictures()
             return
         }
+        reconnectTries = 0                                      // 1.5.2: another station: all tries again
         cancelSweep(restore: false)                             // T3-pre: a sweep is one station (this
                                                                 // tune restores the radio anyway)
         restartStream(program: wanted)
@@ -401,10 +419,26 @@ final class Radio {
         let hint = Radio.gainHint(hz, settings)                 // build 49: the remembered gain
         tuneStartMs = Radio.nowMs()
         let my = seq.withLock { $0 += 1; return $0 }
-        engine.async { [seq, self] in
+        let reopen = tcpDown ? startedSource : nil              // 1.5.2: the server went silent: connect first
+        var turn: Int32 = 0
+        if reopen != nil {
+            reconnectTimer?.invalidate()                        // (this is the reconnect now)
+            turn = hidef_cancel_open()                          // one for the station before gives up
+        }
+        engine.async { [seq, streamWatch, self, turn] in
             guard seq.withLock({ $0 }) == my else { return }    // a newer tune is waiting: skip this one
             hidef_mac_audio_stop()                              // stop playing the old station ...
             hidef_stop_stream()                                 // ... and its stream
+            if let reopen {
+                hidef_close_dongle()
+                let report = reopen.open(turn: turn)
+                guard seq.withLock({ $0 }) == my else { return }
+                let ok = hidef_is_dongle_open()
+                Task { @MainActor in self.reopened(ok, report, seq: my) }
+                if !ok { return }
+            }
+            // checkSource() counts afresh: the silence before is not this stream's.
+            streamWatch.withLock { $0 = StreamWatch() }
             let tuned = Radio.startStream(hz, settings, hint)
             // 2e-1 (RadioService.restartStream, 10b step 2): a favorite's program selected right
             // away (the engine starts on HD1); wantProgram watches whether it comes.
@@ -412,6 +446,92 @@ final class Radio {
             hidef_mac_audio_start()
             Task { @MainActor in self.tunedDone(tuned, seq: my) }
         }
+    }
+
+    // ---- 1.5.2: the rtl_tcp server went silent -> connect again (RadioService.sourceStalled) ----
+    //
+    // The connection is still open but no samples come (the engine says so after 5 s of nothing):
+    // the dead connection is closed at once - a server serves one client - and restartStream()
+    // opens a new one, on the station, program and gain setting of the moment. After
+    // reconnectWaits.count tries the radio stops with the "Lost the connection" line. While it goes
+    // on, retuning is true. Paused: nothing is tried until ▶.
+
+    /// The waits (s) before each try. A connection that then lasts reconnectSteadyMs counts as
+    /// good: the next silence gets all the tries again.
+    private static let reconnectWaits: [TimeInterval] = [0.5, 2, 5, 10]
+    private static let reconnectSteadyMs: Int64 = 30_000
+
+    private func sourceStalled() {
+        cancelSweep(restore: false)
+        recorder.stop()                                         // a recording ends here, saved - as on a retune
+        if !reconnecting {
+            if Radio.nowMs() - reconnectedAtMs > Radio.reconnectSteadyMs { reconnectTries = 0 }
+            reconnecting = true
+            if !paused { sayReconnecting() }
+        }
+        dropConnection()
+        reconnectLater()
+        NowPlaying.shared.update(self)
+    }
+
+    /// The red line, until samples are back - and VoiceOver says it, once, not on every try.
+    private func sayReconnecting() {
+        let text = "The rtl_tcp server at \(startedSource.host):\(startedSource.port) stopped sending. Reconnecting…"
+        problem = text
+        AccessibilityNotification.Announcement(text).post()
+    }
+
+    /// Closes the connection and cancels a reconnect that waits or runs.
+    private func dropConnection() {
+        reconnectTimer?.invalidate()
+        seq.withLock { $0 += 1 }
+        tcpDown = true
+        retuning = true
+        signal = .none
+        programs = []
+        gainWatch = nil
+        _ = hidef_cancel_open()
+        engine.async {
+            hidef_mac_audio_stop()
+            hidef_stop_stream()
+            hidef_close_dongle()
+        }
+    }
+
+    private func reconnectLater() {
+        if paused { return }                                    // ▶ goes on (play)
+        guard reconnectTries < Radio.reconnectWaits.count else {
+            sourceLost(ended: false, quietMs: 0)
+            return
+        }
+        let wait = Radio.reconnectWaits[reconnectTries]
+        reconnectTries += 1
+        log.info("rtl_tcp: reconnecting in \(wait) s (try \(self.reconnectTries))")
+        reconnectTimer = Timer.scheduledTimer(withTimeInterval: wait, repeats: false) { _ in
+            MainActor.assumeIsolated { Radio.shared.reconnectNow() }
+        }
+    }
+
+    private func reconnectNow() {
+        guard isOn, tcpDown else { return }
+        let keep = program
+        restartStream(program: keep)
+        wantProgram(keep)
+    }
+
+    /// The connection for a reconnect was made, or not.
+    private func reopened(_ ok: Bool, _ report: String, seq my: Int) {
+        guard seq.withLock({ $0 }) == my else { return }        // stopped, paused or retuned meanwhile
+        log.info("\(report, privacy: .public)")
+        if ok { tcpDown = false } else { reconnectLater() }
+    }
+
+    /// Samples again (or the radio stops): the line goes.
+    private func endReconnecting() {
+        reconnectTimer?.invalidate()
+        if reconnecting { problem = nil }
+        reconnecting = false
+        tcpDown = false
     }
 
     private func tunedDone(_ report: String, seq my: Int) {
@@ -533,6 +653,11 @@ final class Radio {
         if sweepOn { sweepTick() }
         if !retuning {                                          // (Signal.none until it's tuned)
             checkSource()                                       // build 75: unplugged / server gone?
+            if reconnecting && hidef_is_streaming() && hidef_get_stream_bytes() > 0 {   // 1.5.2
+                log.info("rtl_tcp: samples again (try \(self.reconnectTries))")
+                endReconnecting()
+                reconnectedAtMs = Radio.nowMs()
+            }
             readSignal()
             watchGain()
             if ticks % 2 == 0 { measureAlignment() }           // RadioService's alignWatcher: every 2 s
@@ -646,6 +771,10 @@ final class Radio {
     /// and recover, and a server that went away without closing the connection (switched off,
     /// Wi-Fi gone) is caught this way too - the rtl_tcp source itself only notices a closed one.
     ///
+    /// 1.5.2: an rtl_tcp server that is silent for 5 s with its connection open ends the stream too
+    /// (iqsource_tcp.hpp, Signal.sourceStalled) - then the radio connects again (sourceStalled())
+    /// instead of stopping. The 10 s here are only the safety net behind that.
+    ///
     /// Asked once a second, between tunes, on the engine queue: a tune stops the old stream and
     /// starts the new one within ONE job (restartStream, turnOn), so a job here never lands in
     /// the middle of one; and a job queued before a tune or a Stop skips itself (seq). The byte
@@ -665,7 +794,8 @@ final class Radio {
             }
             let ended = !hidef_is_streaming()
             guard ended || quietMs >= quietLimitMs else { return }
-            Task { @MainActor in self.sourceGone(seq: my, ended: ended, quietMs: quietMs) }
+            let stalled = Signal.parse(takeText(hidef_get_signal())).sourceStalled      // 1.5.2
+            Task { @MainActor in self.sourceGone(seq: my, ended: ended, stalled: stalled, quietMs: quietMs) }
         }
     }
 
@@ -684,22 +814,34 @@ final class Radio {
     /// checkSource() found the stream ended, or silent: Stop (it closes the source and Core Audio,
     /// saves a recording going on) and say why - the red line, as the failures at Start. Start or
     /// ▶ tries again (and clears the line).
-    private func sourceGone(seq my: Int, ended: Bool, quietMs: Int64) {
+    private func sourceGone(seq my: Int, ended: Bool, stalled: Bool, quietMs: Int64) {
         guard isOn, !retuning, seq.withLock({ $0 }) == my else { return }   // stopped or retuned meanwhile
+        if stalled {
+            sourceStalled()                                     // 1.5.2
+        } else if reconnecting {
+            dropConnection()                                    // a reconnect that failed after all
+            reconnectLater()
+        } else {
+            sourceLost(ended: ended, quietMs: quietMs)
+        }
+    }
+
+    private func sourceLost(ended: Bool, quietMs: Int64) {
         let s = startedSource
         let text: String
         if !s.tcp {
             text = "Lost the RTL-SDR (unplugged, or it stopped answering) - the radio stopped."
-        } else if ended {
+        } else if ended || reconnecting {
             text = "Lost the connection to the rtl_tcp server at \(s.host):\(s.port) - the radio stopped."
                  + LocalNetwork.vpnHint()                        // build 77: as Android's tcp_lost + vpnHint
         } else {
             text = "The rtl_tcp server at \(s.host):\(s.port) stopped sending - the radio stopped."
                  + LocalNetwork.vpnHint()
         }
-        log.error("Source lost (\(ended ? "stream ended" : "no samples for \(quietMs) ms", privacy: .public)): \(text, privacy: .public)")
+        log.error("Source lost (\(self.reconnecting ? "no reconnect" : ended ? "stream ended" : "no samples for \(quietMs) ms", privacy: .public)): \(text, privacy: .public)")
         turnOff()
         problem = text                                          // (turnOff leaves the red line alone)
+        AccessibilityNotification.Announcement(text).post()     // 1.5.2
     }
 
     /// The watchdog's clock (and the Watchdog row's "42 s ago"): milliseconds since the Mac
@@ -1257,6 +1399,8 @@ final class Radio {
     func pause() {
         guard isOn, !paused else { return }
         setPaused(true)
+        if tcpDown { dropConnection() }                         // 1.5.2: no reconnecting while paused - ▶ does it
+        if reconnecting { problem = nil }                       // ... so the line doesn't say so
         log.info("Paused")
         NowPlaying.shared.update(self)
     }
@@ -1268,6 +1412,11 @@ final class Radio {
         guard paused else { return }
         setPaused(false)
         log.info("Play")
+        if tcpDown {                                            // 1.5.2: the server went silent: connect now
+            reconnectTries = 0
+            sayReconnecting()
+            reconnectNow()
+        }
         NowPlaying.shared.update(self)
     }
 
@@ -1443,7 +1592,7 @@ final class Radio {
         let gain = TuneSettings.current().gainTenthsDb
         if gain >= 0 {
             engine.async { _ = hidef_set_gain(gain) }
-        } else {
+        } else if !(paused && tcpDown) {                        // 1.5.2: (no reconnecting while paused; ▶ takes the new setting)
             let keep = program
             restartStream(program: keep)
             wantProgram(keep)
@@ -1551,10 +1700,11 @@ struct SourceChoice: Sendable {
 
     /// The engine queue: opens it. Returns the engine's report - what it found, or why it failed
     /// (an rtl_tcp server that doesn't answer takes up to ~8 s - engine.h).
-    func open() -> String {
+    /// turn = hidef_cancel_open()'s, from when it was asked for (rtl_tcp only).
+    func open(turn: Int32) -> String {
         if tcp {
             if host.isEmpty { return "rtl_tcp: no server set (Settings)" }
-            return takeText(hidef_open_tcp(host, port))
+            return takeText(hidef_open_tcp(host, port, turn))
         }
         return takeText(hidef_open_usb_index(Int32(dongle)))
     }

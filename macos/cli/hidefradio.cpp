@@ -291,7 +291,7 @@ int main(int argc, char **argv) {
         const size_t colon = o.tcp.rfind(':');
         const std::string host = o.tcp.substr(0, colon);
         const int port = colon == std::string::npos ? 1234 : std::atoi(o.tcp.c_str() + colon + 1);
-        report = text(hidef_open_tcp(host.c_str(), port));
+        report = text(hidef_open_tcp(host.c_str(), port, hidef_cancel_open()));
     } else {
         report = text(hidef_open_usb_index(o.dongle));
     }

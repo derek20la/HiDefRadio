@@ -55,7 +55,7 @@ int main(int argc, char **argv) {
         std::string where = t + 4; size_t colon = where.rfind(':');
         static std::string host; host = where.substr(0, colon);
         int port = colon == std::string::npos ? 1234 : atoi(where.c_str() + colon + 1);
-        fprintf(stderr, "%s\n", text(hidef_open_tcp(host.c_str(), port)).c_str());
+        fprintf(stderr, "%s\n", text(hidef_open_tcp(host.c_str(), port, hidef_cancel_open())).c_str());
     } else
         fprintf(stderr, "%s\n", text(hidef_open_usb_fd(3)).c_str());
     {   // build 17: the gain steps as Kotlin's GainKeeper gets them (getGainStepsNative)

@@ -200,7 +200,13 @@ object RadioEngine {
      * connect to …"); isDongleOpenNative() then says whether it worked. closeDongleNative()
      * closes it, like the dongle.
      */
-    external fun openTcpNative(host: String, port: Int): String
+    external fun openTcpNative(host: String, port: Int, turn: Int): String
+
+    /**
+     * 1.5.2: every openTcpNative() asked for until now gives up at once, also one still in line on
+     * the engine thread. Returns the turn for the next openTcpNative(). Any thread.
+     */
+    external fun cancelOpenNative(): Int
 
     /**
      * 13b: the call letters licensed on the frequency about to be tuned, from the

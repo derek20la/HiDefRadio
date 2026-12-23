@@ -151,6 +151,7 @@
     <string name="usb_switch_failed">The USB dongle couldn\'t be opened. Unplug it and plug it in again, or start the radio again for the rtl_tcp server.</string>
     <string name="tcp_vpn_hint">A VPN is on - it may be sending this connection elsewhere. Turn it off, or allow LAN access in the VPN app.</string>   <!-- build 25 -->
     <string name="tcp_lost">Lost the connection to the rtl_tcp server at %1$s</string>
+    <string name="tcp_reconnecting">The rtl_tcp server stopped sending. Reconnecting to %1$s…</string>   <!-- 1.5.2 -->
     <string name="hint_tcp_server">Source: rtl_tcp server at %1$s</string>
     <string name="hint_tcp_no_host">⚠ Set the rtl_tcp server in Settings &gt; Source</string>
     <string name="hint_tcp_problem">⚠ %1$s</string>

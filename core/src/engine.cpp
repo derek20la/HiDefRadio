@@ -1046,21 +1046,25 @@ char *hidef_open_usb_index(int index) {
 char *hidef_list_dongles(void) { return dupText(iq::UsbSource::listDongles()); }
 #endif
 
-// Kotlin (RadioEngine): external fun openTcpNative(host: String, port: Int): String
+// Kotlin (RadioEngine): external fun openTcpNative(host: String, port: Int, turn: Int): String
 // 1.2: instead of a dongle on the USB port, connect to an rtl_tcp server on the network
 // (iq::TcpSource, iqsource_tcp.hpp). Everything after this - startStreamNative, the gain
 // calls, closeDongleNative - works the same on either source. Blocks for up to ~8 s if the
 // server doesn't answer (connect + its 12-byte greeting), so Kotlin calls it on the engine
 // thread. Returns the report (shown under "Show debug info"), or why it failed.
-char *hidef_open_tcp(const char *host, int port) {
+char *hidef_open_tcp(const char *host, int port, int turn) {
     if (g_src != nullptr) return dupText("source: already open");
     const std::string hostName = host != nullptr ? host : "";   // 0b: UTF-8, from jni.cpp
     std::string report;
-    std::unique_ptr<iq::Source> opened = iq::TcpSource::open(hostName, (int)port, &report);   // nullptr if it failed
+    std::unique_ptr<iq::Source> opened = iq::TcpSource::open(hostName, (int)port, &report, turn);   // nullptr if it failed
     std::lock_guard<std::mutex> lock(g_srcMutex);
     g_src = std::move(opened);
     return dupText(report);
 }
+
+// Kotlin (RadioEngine): external fun cancelOpenNative(): Int
+// 1.5.2: every hidef_open_tcp() asked for until now gives up at once. Any thread.
+int hidef_cancel_open(void) { return iq::TcpSource::cancelOpen(); }
 
 // Kotlin (RadioEngine): external fun closeDongleNative()
 // Shuts down the source (for the USB dongle: librtlsdr + libusb). Must run BEFORE Kotlin
@@ -3424,11 +3428,12 @@ char *hidef_get_signal(void) {
     // Build 21: the HD program being played is stereo (left and right differ; kept until the
     // next tune). For the VFD's stereo dot while the HD plays.
     // 1.2: where the samples come from ("USB" / "rtl_tcp"; "" = nothing open), and whether
-    // the source has gone (rtl_tcp: the connection broke - Kotlin then stops and says so).
+    // the source has gone: 1 = the connection broke (the app stops and says so), 2 = still
+    // connected, but the samples stopped (1.5.2: the app connects again).
     {
         std::lock_guard<std::mutex> lock(g_srcMutex);
         out += std::string("sourceKind=") + (g_src ? g_src->kind() : "") + "\n";
-        out += std::string("sourceLost=") + (g_src && g_src->lost() ? "1" : "0") + "\n";
+        out += std::string("sourceLost=") + (g_src && g_src->lost() ? (g_src->stalled() ? "2" : "1") : "0") + "\n";
     }
     out += std::string("hdStereo=") + (sp.stereoFrames >= STEREO_FRAMES ? "1" : "0") + "\n";
     {   // Build 9: the HD search on a station without HD (hdsearch.hpp): on / rest / look,

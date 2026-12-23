@@ -319,6 +319,13 @@ server: each gives its own reason. A link at 85 % of the needed rate: no errors,
 waits. tcptest under the thread sanitizer: 10 checks, no reports. And the USB path is bit for
 bit build 23 (KRTH Auto, KKGO with auto-gain and sub-channels, KMZT, KBRT on a V3).
 
+## rtl_tcp server gone silent (1.5.2): stalltest.sh, rtltcp_stall.py
+
+`rtltcp_stall.py` is a stand-in server that stops sending but keeps the connection open (or pauses,
+drips, closes, refuses, never greets - one step per connection). `sh stalltest.sh` runs
+`iq::TcpSource` against six of them at once under the thread sanitizer (~20 s): 5 s of nothing while
+streaming = stalled; pauses of 1-3 s, one byte a second, or silence while nobody streams are not.
+
 ## Analog AM (build 18): amtest, and AM in apptest
 
 Build 18 gives the AM band its analog side (`amdemod.hpp`: synchronous detector, C-QUAM

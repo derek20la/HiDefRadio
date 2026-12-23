@@ -124,11 +124,12 @@ JNI_FN(jstring, stringFromJNI)(JNIEnv *env, jobject) { return plainText(env, hid
 JNI_FN(jstring, openDongleNative)(JNIEnv *env, jobject, jint fd) {
     return plainText(env, hidef_open_usb_fd((int)fd));
 }
-JNI_FN(jstring, openTcpNative)(JNIEnv *env, jobject, jstring host, jint port) {
+JNI_FN(jstring, openTcpNative)(JNIEnv *env, jobject, jstring host, jint port, jint turn) {
     std::string h;                                       // stays "" if there was no host
     fromJString(env, host, &h);
-    return plainText(env, hidef_open_tcp(h.c_str(), (int)port));
+    return plainText(env, hidef_open_tcp(h.c_str(), (int)port, (int)turn));
 }
+JNI_FN(jint, cancelOpenNative)(JNIEnv *, jobject) { return hidef_cancel_open(); }
 JNI_FN(void, closeDongleNative)(JNIEnv *, jobject) { hidef_close_dongle(); }
 JNI_FN(jboolean, isDongleOpenNative)(JNIEnv *, jobject) { return toJBool(hidef_is_dongle_open()); }
 

@@ -750,7 +750,11 @@ class MainActivity : AppCompatActivity() {
             else -> 0
         }
         if (reason == 0) {
-            hint.visibility = View.GONE
+            // 1.5.2: the rtl_tcp server went silent - say so until its samples are back.
+            val reconnecting = service.reconnectingText()
+            hint.text = reconnecting ?: ""
+            if (reconnecting != null) hint.setTextColor(color(R.color.signal_holding))
+            hint.visibility = if (reconnecting != null) View.VISIBLE else View.GONE
             return
         }
         var text = getString(reason)
