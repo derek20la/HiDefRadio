@@ -206,7 +206,7 @@ int main() {
     {
         const auto tr = runAm(t29, makeScan(364, 297, 496, /*knee=*/280), [](int g, int) {
             if (g >= 364) return amP(0.115f, 0.85f, 12.0f);
-            if (g >= 280) return amP(0.062f, 0.96f, 15.0f);
+            if (g >= 280) return amP(0.062f, 0.96f, 14.5f);
             return amP(0.041f, 0.995f, 17.0f);
         });
         check("am_a1_intermod_knee1_knee2",
@@ -217,10 +217,10 @@ int main() {
     // 11. AM A1 knee loses -> walk back; sanity cap blocks > 15 dB knee drop.
     {
         const auto tr1 = runAm(t29, makeScan(364, 297, 364, /*knee=*/280), [](int g, int) {
-            return (g >= 364) ? amP(0.052f, 0.97f, 15.5f) : amP(0.068f, 0.94f, 14.0f);
+            return (g >= 364) ? amP(0.090f, 0.97f, 14.5f) : amP(0.110f, 0.94f, 13.0f);
         });
         const auto tr2 = runAm(t29, makeScan(364, 297, 364, /*knee=*/37), [](int g, int) {
-            return (g >= 364) ? amP(0.052f, 0.97f, 15.5f) : amP(0.068f, 0.94f, 14.0f);
+            return (g >= 364) ? amP(0.090f, 0.97f, 14.5f) : amP(0.110f, 0.94f, 13.0f);
         });
         bool hit37 = false;
         for (int g : tr2.sets) if (g == 37) hit37 = true;

@@ -93,6 +93,7 @@ static constexpr int    TRIM_STEP_TENTHS    = 30;   // +-3.0 dB trim stride
 static constexpr int    AM_KNEE_MAX_DROP    = 150;  // 15.0 dB sanity cap on single A1 knee jump
 static constexpr int    AM_KNEE2_DROP       = 45;   // -4.5 dB follow-up AM knee drop
 static constexpr int    AM_KNEE2_MIN_DROP   = 20;   // >= 2.0 dB drop required for knee2
+static constexpr int    AM_HIGH_GAIN_TENTHS = 400;  // 40.0 dB: saturated top AM region for down-only checks
 static constexpr float  FM_CAR_INVALID      = -90.0f;
 static constexpr float  MER_CAP_DB          = 40.0f;
 
@@ -169,15 +170,19 @@ struct WindowStats {
     float p1Mer      = -99.0f;
     bool  hasSecMer  = false;
     float secMer     = -99.0f;
+    bool  hasTerMer  = false;
+    float terMer     = -99.0f;
     bool  p3Present  = false;
+    bool  p3Decoded  = false;
 };
 
 inline bool amP1Better(const WindowStats &c, const WindowStats &r) {
     if (!c.hasData || c.lostSync || c.clipMax >= CLIP_LIMIT) return false;
     if (!r.hasData || r.lostSync) return true;
+    // P1 BER lags by ~4.5-6 s (diversity + frame pipeline); decide short AM probes on zero-lag MER.
+    if (c.hasP1Mer && r.hasP1Mer) return c.p1Mer >= r.p1Mer + 0.8f;
     if (c.p1Ber <= r.p1Ber - 0.010f) return true;
     if (c.hasP1Pkt && r.hasP1Pkt && c.p1Crc >= r.p1Crc + 0.020f && c.p1Ber <= r.p1Ber + 0.005f) return true;
-    if (c.hasP1Mer && r.hasP1Mer && c.p1Mer >= r.p1Mer + 0.8f   && c.p1Ber <= r.p1Ber + 0.005f) return true;
     return false;
 }
 
@@ -304,12 +309,14 @@ private:
     bool seenP3_ = false;
     bool amTrimP1Clean_ = false;
     int amTrimDir_ = 30;
+    int amTrimAllowedDir_ = 0;         // 0 = both, +1 = up only (below-knee P3), -1 = down only (>=40 dB P3)
     int fmDirs_[2] = { 30, -30 };
     int fmDirIdx_ = 0;
 
     // Active / queued probe
     ProbeKind probeKind_ = PK_NONE;
     int probeGain_ = -1;
+    int probeSkipLeft_ = 0;
     ProbeKind nextProbeKind_ = PK_NONE;
     int nextProbeGain_ = -1;
     Reason nextProbeReason_ = TRIM;
@@ -414,7 +421,10 @@ private:
             st.hasP1Mer  = detail::merFromSums(dPlCnt + dPuCnt, dPlErr + dPuErr, st.p1Mer);
             st.hasSecMer = detail::merFromSums(a.merCount[2] - b.merCount[2],
                                                a.merErr[2] - b.merErr[2], st.secMer);
-            st.p3Present = seenP3_ || dP3Frames > 0 || dPkt1 > 0 || dP3Bits > 0.0;
+            st.hasTerMer = detail::merFromSums(a.merCount[3] - b.merCount[3],
+                                               a.merErr[3] - b.merErr[3], st.terMer);
+            st.p3Decoded = (dPkt1 > 0);
+            st.p3Present = seenP3_ || dP3Frames > 0 || st.p3Decoded || dP3Bits > 0.0;
             st.hasData   = hasP1Bits && !st.lostSync;
         }
         return st;
@@ -482,6 +492,7 @@ private:
     Action startProbe(ProbeKind pk, int gTry, Reason rsn, const char *metrics, const char *line) {
         probeKind_ = pk;
         probeGain_ = gTry;
+        probeSkipLeft_ = am_ ? 2 : 1;  // AM frames are 1.49 s: 2 ticks clears any mixed-gain frame
         probes_++;
         triedGains_.push_back(gTry);
         state_ = PROBE_SKIP;
@@ -546,6 +557,7 @@ private:
         }
         settleLeft_--;
         if (settleLeft_ <= 0) {
+            // AM: snapshot before the first post-diversity frame arrives so Frame 1 is included in base.
             beginWindow(k);
             state_ = MEASURE_BASE;
         }
@@ -556,10 +568,18 @@ private:
         if (!accumulateTick(k)) {
             return finishNow("stage 2: counter reset in base");
         }
-        if (winTicks_ < winDur_) return Action{};
+        if (am_) {
+            const int dFrames = k.am.frames - winStart_.am.frames;
+            if (winTicks_ < 4) return Action{};
+            if (dFrames < 3 && winTicks_ < 8 && (k.am.frames > 0 || k.am.p1Bits <= winStart_.am.p1Bits))
+                return Action{};
+        } else {
+            if (winTicks_ < winDur_) return Action{};
+        }
 
         base_ = finalizeWindow(k, /*decideFmMode=*/!am_);
-        const bool amAboveKnee = am_ && r_.hasKnee() && baseG_ > r_.knee + detail::MIN_STEP_TENTHS;
+        const bool amAboveKnee = am_ && (r_.hasKnee() ? baseG_ > r_.knee + detail::MIN_STEP_TENTHS
+                                                      : baseG_ >= detail::AM_HIGH_GAIN_TENTHS);
 
         if (!base_.hasData && !amAboveKnee) {
             return finishNow("stage 2: no decoded data in base");
@@ -571,8 +591,12 @@ private:
 
     Action decideAfterAmBase() {
         // A1: AM knee down-check when picked > 1.5 dB above AM carrier knee and P1 is not already clean.
-        if (!amIsP1Clean(base_) && r_.hasKnee() && baseG_ > r_.knee + detail::MIN_STEP_TENTHS) {
-            const int gKnee = gaintable::nearest(t_, r_.knee);
+        const bool topShelf = baseG_ >= detail::AM_HIGH_GAIN_TENTHS;
+        if (!amIsP1Clean(base_) &&
+            (r_.hasKnee() ? baseG_ > r_.knee + detail::MIN_STEP_TENTHS : topShelf)) {
+            int gKnee = r_.hasKnee() ? gaintable::nearest(t_, r_.knee) : t_.gMin;
+            if (baseG_ - gKnee > detail::AM_KNEE_MAX_DROP && baseG_ >= detail::AM_HIGH_GAIN_TENTHS)
+                gKnee = gaintable::nextStepAtLeast(t_, baseG_ - detail::AM_KNEE_MAX_DROP);
             if (baseG_ - gKnee >= detail::MIN_STEP_TENTHS &&
                 baseG_ - gKnee <= detail::AM_KNEE_MAX_DROP && !wasTried(gKnee)) {
                 char met[64], ln[160];
@@ -586,17 +610,52 @@ private:
         return decideAmTrim(/*initDir=*/false);
     }
 
-    bool amIsP1Clean(const detail::WindowStats &st) const {
-        return st.hasData && st.hasP1Pkt && st.p1Crc >= 0.99f &&
-               st.p1Ber < 0.045f && st.clipMax < detail::CLIP_LIMIT;
+    bool amIsP1Clean(const detail::WindowStats &st, bool settled = true) const {
+        if (!st.hasData || st.clipMax >= detail::CLIP_LIMIT) return false;
+        if (!settled && st.hasP1Mer) return st.p1Mer >= 15.5f;
+        if (st.hasP1Pkt && st.p1Crc < 0.99f) return false;
+        if (st.hasP1Mer) return st.p1Mer >= 15.5f && st.p1Ber < 0.075f;
+        return st.hasP1Pkt && st.p1Ber < 0.075f;
     }
 
-    bool amIsAllClean(const detail::WindowStats &st) const {
-        return amIsP1Clean(st) && (!st.p3Present || (st.hasSecMer && st.secMer >= 12.5f));
+    bool amIsAllClean(const detail::WindowStats &st, bool settled = true) const {
+        if (!amIsP1Clean(st, settled)) return false;
+        if (!st.p3Present) return true;
+        if (st.hasSecMer && st.secMer >= 12.5f) return true;
+        // Skip P3-only trims when tertiary is deep below threshold and no P3 decodes,
+        // unless below the knee (allow up-only) or in the saturated >=40 dB region (allow 1 down-only).
+        if (!st.p3Decoded && st.hasTerMer && st.terMer < -1.0f &&
+            r_.hasKnee() && baseG_ >= r_.knee && baseG_ < detail::AM_HIGH_GAIN_TENTHS)
+            return true;
+        return false;
+    }
+
+    int computeAmTrimAllowedDir(const detail::WindowStats &st, bool settled = true) const {
+        if (!amIsP1Clean(st, settled) || !st.p3Present || st.p3Decoded ||
+            !st.hasTerMer || st.terMer >= -1.0f)
+            return 0;
+        if (baseG_ >= detail::AM_HIGH_GAIN_TENTHS) return -1;   // top shelf: down, knee known or not
+        return (r_.hasKnee() && baseG_ >= r_.knee) ? -1 : +1;
     }
 
     bool pickNextAmTrimTarget(int &gOut) {
         if (probes_ >= detail::MAX_PROBES) return false;
+        if (amTrimAllowedDir_ < 0) {
+            const int gFloor = gaintable::nextStepAtLeast(t_, std::max(t_.gMin, baseG_ - detail::AM_KNEE_MAX_DROP));
+            const int gCeil  = gaintable::prevStepAtMost(t_, baseG_ - detail::TRIM_STEP_TENTHS);
+            if (gCeil < t_.gMin || gFloor > gCeil) return false;
+            const int target = r_.hasKnee() ? std::clamp(r_.knee, gFloor, gCeil) : gFloor;
+            const int g = gaintable::nearest(t_, target);
+            if (g < t_.gMin || baseG_ - g < detail::MIN_STEP_TENTHS || wasTried(g)) return false;
+            gOut = g;
+            return true;
+        }
+        if (amTrimAllowedDir_ > 0) {
+            amTrimDir_ = detail::TRIM_STEP_TENTHS;
+            int g = findWindowStep(baseG_, amTrimDir_);
+            if (g >= 0) { gOut = g; return true; }
+            return false;
+        }
         int g = findWindowStep(baseG_, amTrimDir_);
         if (g >= 0) { gOut = g; return true; }
         amTrimDir_ = -amTrimDir_;
@@ -613,6 +672,7 @@ private:
             return finishNow(ln);
         }
         amTrimP1Clean_ = amIsP1Clean(base_);
+        amTrimAllowedDir_ = computeAmTrimAllowedDir(base_);
         if (!initDir) {
             amTrimDir_ = (baseG_ < winHi_ - detail::MIN_STEP_TENTHS)
                              ? detail::TRIM_STEP_TENTHS : -detail::TRIM_STEP_TENTHS;
@@ -678,7 +738,11 @@ private:
     }
 
     Action handleProbeSkip(const Tick &k) {
-        // Drop first tick after SET (>= 0.5 s settle; covers 0.40 s network lag, C20e).
+        // Drop 1 tick FM / 2 ticks AM after SET (covers lag + AM 1.49 s frame boundary).
+        if (probeSkipLeft_ > 1) {
+            probeSkipLeft_--;
+            return Action{};
+        }
         beginWindow(k);
         state_ = PROBE_MEASURE;
         return Action{};
@@ -695,7 +759,19 @@ private:
             detail::WindowStats st = finalizeWindow(k, /*decideFmMode=*/false);
             return evaluateProbe(st, "clip");
         }
-        if (winTicks_ < winDur_) return Action{};
+        if (am_) {
+            const int dFrames = k.am.frames - winStart_.am.frames;
+            const bool needP3 = (probeKind_ == PK_AM_TRIM && amTrimP1Clean_);
+            const int minTicks  = needP3 ? 4 : 3;
+            const int maxTicks  = needP3 ? 5 : 4;
+            const int minFrames = needP3 ? 3 : 2;
+            if (winTicks_ < minTicks) return Action{};
+            if (dFrames < minFrames && winTicks_ < maxTicks &&
+                (k.am.frames > 0 || k.am.p1Bits <= winStart_.am.p1Bits))
+                return Action{};
+        } else {
+            if (winTicks_ < winDur_) return Action{};
+        }
 
         detail::WindowStats st = finalizeWindow(k, /*decideFmMode=*/false);
         return evaluateProbe(st, nullptr);
@@ -726,11 +802,12 @@ private:
                 base_ = st;
                 baseG_ = probeGain_;
 
-                // A1 follow-up step down if knee won and P1 BER is still > 5.0%.
+                // A1 follow-up step down if knee won and P1 MER is still below clean (avoid lagged BER).
+                const bool stillWeak = base_.hasP1Mer ? (base_.p1Mer < 15.5f) : (base_.p1Ber >= 0.075f);
                 const int gDn = gaintable::prevStepAtMost(t_, baseG_ - detail::AM_KNEE2_DROP);
                 if (probes_ < detail::MAX_PROBES && gDn >= t_.gMin &&
                     baseG_ - gDn >= detail::AM_KNEE2_MIN_DROP &&
-                    base_.p1Ber > 0.050f && !wasTried(gDn)) {
+                    stillWeak && !wasTried(gDn)) {
                     char met[64], ln[160];
                     std::snprintf(met, sizeof(met), "ber=%.1f%%->%.1f%% mer=%.1f->%.1f",
                                   oldBer * 100.0f, base_.p1Ber * 100.0f, oldMer, base_.p1Mer);
@@ -753,6 +830,7 @@ private:
 
             if (!amIsAllClean(base_) && probes_ < detail::MAX_PROBES) {
                 amTrimP1Clean_ = amIsP1Clean(base_);
+                amTrimAllowedDir_ = computeAmTrimAllowedDir(base_);
                 amTrimDir_ = (baseG_ < winHi_ - detail::MIN_STEP_TENTHS)
                                  ? detail::TRIM_STEP_TENTHS : -detail::TRIM_STEP_TENTHS;
                 int gNext = -1;
@@ -798,10 +876,11 @@ private:
             if (!amTrimP1Clean_) {
                 win = detail::amP1Better(st, base_);
             } else {
+                const bool p1Held = (st.hasP1Mer && base_.hasP1Mer)
+                                        ? (st.p1Mer >= base_.p1Mer - 1.0f)
+                                        : (st.p1Ber <= base_.p1Ber + 0.010f);
                 win = st.hasSecMer && base_.hasSecMer &&
-                      st.secMer >= base_.secMer + 1.0f &&
-                      (!st.hasP1Mer || !base_.hasP1Mer || st.p1Mer >= base_.p1Mer - 1.0f) &&
-                      st.p1Ber <= base_.p1Ber + 0.010f;
+                      st.secMer >= base_.secMer + 1.0f && p1Held;
             }
         }
         if (win) {
@@ -809,8 +888,9 @@ private:
             const float oldMs  = base_.secMer;
             base_ = st;
             baseG_ = probeGain_;
-            if (probes_ < detail::MAX_PROBES && !amIsAllClean(base_)) {
-                amTrimP1Clean_ = amIsP1Clean(base_);
+            if (probes_ < detail::MAX_PROBES && !amIsAllClean(base_, /*settled=*/false)) {
+                amTrimP1Clean_ = amIsP1Clean(base_, /*settled=*/false);
+                amTrimAllowedDir_ = computeAmTrimAllowedDir(base_, /*settled=*/false);
                 int gNext = -1;
                 if (pickNextAmTrimTarget(gNext)) {
                     char met[64], ln[160];
@@ -840,15 +920,17 @@ private:
         std::snprintf(ln, sizeof(ln), "stage 2: trim %.1f lost (%s), back to %.1f",
                       probeGain_ * 0.1f, met, baseG_ * 0.1f);
 
-        amTrimDir_ = -amTrimDir_;
-        int gNext = -1;
-        if (probes_ < detail::MAX_PROBES && pickNextAmTrimTarget(gNext)) {
-            char nMet[64], nLn[160];
-            std::snprintf(nMet, sizeof(nMet), "base ber=%.1f%% mer=%.1f",
-                          base_.p1Ber * 100.0f, base_.p1Mer);
-            std::snprintf(nLn, sizeof(nLn), "stage 2: try trim %.1f (from %.1f)",
-                          gNext * 0.1f, baseG_ * 0.1f);
-            return walkBack(met, ln, true, PK_AM_TRIM, gNext, TRIM, nMet, nLn);
+        if (amTrimAllowedDir_ == 0) {
+            amTrimDir_ = -amTrimDir_;
+            int gNext = -1;
+            if (probes_ < detail::MAX_PROBES && pickNextAmTrimTarget(gNext)) {
+                char nMet[64], nLn[160];
+                std::snprintf(nMet, sizeof(nMet), "base ber=%.1f%% mer=%.1f",
+                              base_.p1Ber * 100.0f, base_.p1Mer);
+                std::snprintf(nLn, sizeof(nLn), "stage 2: try trim %.1f (from %.1f)",
+                              gNext * 0.1f, baseG_ * 0.1f);
+                return walkBack(met, ln, true, PK_AM_TRIM, gNext, TRIM, nMet, nLn);
+            }
         }
         return walkBack(met, ln, false);
     }

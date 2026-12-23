@@ -68,6 +68,7 @@ static constexpr int    STEP_6DB            = 60;
 static constexpr int    W5_MIN_START_GAIN   = 77;    // 7.7 dB
 static constexpr int    W5_FLOOR_GAIN       = 24;    // 2.4 dB floor (never below)
 static constexpr int    AM_KNEE_MAX_DROP    = 150;   // 15.0 dB sanity cap on knee jump
+static constexpr int    AM_HIGH_GAIN_TENTHS = 400;   // 40.0 dB: saturated top AM region for down-only P3 try
 static constexpr int    W4_PERMANENT_OFF    = 999999;
 static constexpr int    W4_STAGE2_BACKOFF_S = 180;   // initial W4 back-off when Stage 2 already probed
 static constexpr float  FM_W4_MIN_MER_DB    = 1.0f;  // lower FM MER floor for W4 (block dropout noise)
@@ -134,9 +135,10 @@ struct SecSample {
 
     // Per-second AM decoded deltas
     double    amP1Bits = 0.0, amP1Err = 0.0;
-    long long amPkt0 = 0, amPktOk0 = 0;
+    long long amPkt0 = 0, amPktOk0 = 0, amPkt1 = 0;
     double    amMerCntP = 0.0, amMerErrP = 0.0;
     double    amMerCntS = 0.0, amMerErrS = 0.0;
+    double    amMerCntT = 0.0, amMerErrT = 0.0;
 };
 
 struct WindowStats {
@@ -166,20 +168,25 @@ struct WindowStats {
     bool  hasP1Pkt  = false; float p1Crc  = 0.0f;
     bool  hasP1Mer  = false; float p1Mer  = -99.0f;
     bool  hasSecMer = false; float secMer = -99.0f;
+    bool  hasTerMer = false; float terMer = -99.0f;
+    bool  p3Decoded = false;
 };
 
 inline bool amP1Better(const WindowStats &c, const WindowStats &r) {
     if (!c.hasData || c.lostSync || c.clipMax >= CLIP_LIMIT) return false;
     if (!r.hasData || r.lostSync) return true;
+    // Decide short AM probes on zero-lag P1 MER (P1 BER lags ~4.5-6 s).
+    if (c.hasP1Mer && r.hasP1Mer) return c.p1Mer >= r.p1Mer + 0.8f;
     if (c.p1Ber <= r.p1Ber - 0.010f) return true;
     if (c.hasP1Pkt && r.hasP1Pkt && c.p1Crc >= r.p1Crc + 0.020f && c.p1Ber <= r.p1Ber + 0.005f) return true;
-    if (c.hasP1Mer && r.hasP1Mer && c.p1Mer >= r.p1Mer + 0.8f   && c.p1Ber <= r.p1Ber + 0.005f) return true;
     return false;
 }
 
 inline bool amP1Clean(const WindowStats &st) {
-    return st.hasData && st.hasP1Pkt && st.p1Crc >= 0.99f &&
-           st.p1Ber < 0.045f && st.clipMax < CLIP_LIMIT;
+    if (!st.hasData || st.clipMax >= CLIP_LIMIT) return false;
+    if (st.hasP1Pkt && st.p1Crc < 0.99f) return false;
+    if (st.hasP1Mer) return st.p1Mer >= 15.5f && st.p1Ber < 0.075f;
+    return st.hasP1Pkt && st.p1Ber < 0.075f;
 }
 
 inline float clampPrintDb(float v) {
@@ -267,7 +274,13 @@ public:
 
         rmsAtCeil_ = hasRmsBase_ ? rmsBase_ : -20.0f;
         w4Dir_ = (curGain_ < gCeilDyn_ - detail::MIN_STEP_TENTHS) ? detail::STEP_3DB : -detail::STEP_3DB;
-        if (stage2Probes > 0) w4Backoff_ = detail::W4_STAGE2_BACKOFF_S;
+        if (stage2Probes > 0) {
+            w4Backoff_ = detail::W4_STAGE2_BACKOFF_S;
+            if (am_) {
+                amBerHold_ = 11;
+                pendingAmBerBase_ = true;
+            }
+        }
     }
 
     Action tick(const Tick &k) {
@@ -352,6 +365,17 @@ public:
             if (w5.hasData) captureBaselineFromStats(w5, /*wantHd=*/true);
         }
 
+        // Refresh AM BER/CRC baseline once lagged BER from a prior gain change has drained.
+        if (am_ && pendingAmBerBase_ && amBerHold_ == 0 && hasHdBase_ &&
+            k.synced && syncStreak_ >= 5 && (int)hist_.size() >= 5) {
+            const detail::WindowStats w5 = summarizeHistory(5);
+            if (w5.hasP1Bits) {
+                p1BerBase_ = w5.p1Ber;
+                if (w5.hasP1Pkt) p1CrcBase_ = w5.p1Crc;
+                pendingAmBerBase_ = false;
+            }
+        }
+
         // Reset W2 / W4 failure counters if |rms_3s - rms_base| >= 6 dB for 15 s (2.4).
         if ((int)hist_.size() >= 3 && hasRmsBase_) {
             const detail::WindowStats w3 = summarizeHistory(3);
@@ -360,6 +384,7 @@ public:
                 if (rmsShiftStreak_ >= 15) {
                     w2Fails_ = 0; w2Cooldown_ = 0;
                     w4Fails_ = 0; w4Backoff_  = 0;
+                    amDeepP3Tried_ = false;
                     rmsShiftStreak_ = 0;
                 }
             } else {
@@ -428,11 +453,15 @@ private:
 
     // Anti-hunting timers & counters
     int postChangeHold_ = 0;
+    int amBerHold_ = 0;
+    bool pendingAmBerBase_ = false;
     int secsSinceW3_ = 9999;
     int w2Fails_ = 0, w2Cooldown_ = 0;
     int w3Fails_ = 0, w3Lockout_  = 0;
     int w4Fails_ = 0, w4Backoff_  = 0;
     int w4Dir_ = detail::STEP_3DB;
+    bool amDeepP3Tried_ = false;
+    bool probeW4DeepP3_ = false;
     int rmsShiftStreak_ = 0;
     bool everSynced_ = false;
     bool w5LatchedOff_ = false;
@@ -463,6 +492,7 @@ private:
     Tick probePrevTick_{};
     bool hasProbeWinStart_ = false;
     int  probeTicks_ = 0;
+    int  probeSkipLeft_ = 0;
     int  probeResets_ = 0;
     std::vector<detail::SecSample> probeSamples_;
 
@@ -475,6 +505,7 @@ private:
         if (w2Cooldown_ > 0) w2Cooldown_--;
         if (w3Lockout_  > 0) w3Lockout_--;
         if (w4Backoff_  > 0 && w4Backoff_ < detail::W4_PERMANENT_OFF) w4Backoff_--;
+        if (amBerHold_  > 0) amBerHold_--;
     }
 
     void clearHistory() {
@@ -522,12 +553,15 @@ private:
             const auto &a = k.am, &b = prevTick_.am;
             s.amP1Bits  = std::max(0.0, a.p1Bits - b.p1Bits);
             s.amP1Err   = std::max(0.0, a.p1Errors - b.p1Errors);
-            s.amPkt0    = std::max(0LL, a.pkt[0] - b.pkt[0]);
-            s.amPktOk0  = std::max(0LL, a.pktOk[0] - b.pktOk[0]);
-            s.amMerCntP = std::max(0.0, (a.merCount[0] - b.merCount[0]) + (a.merCount[1] - b.merCount[1]));
-            s.amMerErrP = std::max(0.0, (a.merErr[0] - b.merErr[0]) + (a.merErr[1] - b.merErr[1]));
-            s.amMerCntS = std::max(0.0, a.merCount[2] - b.merCount[2]);
-            s.amMerErrS = std::max(0.0, a.merErr[2] - b.merErr[2]);
+            s.amPkt0     = std::max(0LL, a.pkt[0] - b.pkt[0]);
+            s.amPktOk0   = std::max(0LL, a.pktOk[0] - b.pktOk[0]);
+            s.amPkt1     = std::max(0LL, a.pkt[1] - b.pkt[1]);
+            s.amMerCntP  = std::max(0.0, (a.merCount[0] - b.merCount[0]) + (a.merCount[1] - b.merCount[1]));
+            s.amMerErrP  = std::max(0.0, (a.merErr[0] - b.merErr[0]) + (a.merErr[1] - b.merErr[1]));
+            s.amMerCntS  = std::max(0.0, a.merCount[2] - b.merCount[2]);
+            s.amMerErrS  = std::max(0.0, a.merErr[2] - b.merErr[2]);
+            s.amMerCntT  = std::max(0.0, a.merCount[3] - b.merCount[3]);
+            s.amMerErrT  = std::max(0.0, a.merErr[3] - b.merErr[3]);
         }
         return s;
     }
@@ -559,6 +593,7 @@ private:
         long long pkt0 = 0, pktOk0 = 0;
         double merCntP = 0.0, merErrP = 0.0;
         double merCntS = 0.0, merErrS = 0.0;
+        long long pkt1 = 0; double merCntT = 0.0, merErrT = 0.0;
 
         for (int i = startIdx; i < startIdx + count; i++) {
             const auto &s = seq[(size_t)i];
@@ -590,6 +625,9 @@ private:
                 merErrP += s.amMerErrP;
                 merCntS += s.amMerCntS;
                 merErrS += s.amMerErrS;
+                pkt1     += s.amPkt1;
+                merCntT  += s.amMerCntT;
+                merErrT  += s.amMerErrT;
             }
         }
 
@@ -626,6 +664,8 @@ private:
             }
             st.hasP1Mer  = detail::merFromSums(merCntP, merErrP, st.p1Mer);
             st.hasSecMer = detail::merFromSums(merCntS, merErrS, st.secMer);
+            st.hasTerMer = detail::merFromSums(merCntT, merErrT, st.terMer);
+            st.p3Decoded = (pkt1 > 0);
             st.hasData   = st.hasP1Bits && !st.lostSync;
         }
         return st;
@@ -700,6 +740,13 @@ private:
         stableSecs_ = 0;
         if (holdAfter) {
             postChangeHold_ = 1;
+            if (am_) {
+                amBerHold_ = 11;
+                if (rsn == CLIP) {
+                    pendingAmBerBase_ = true;
+                    amDeepP3Tried_ = false;
+                }
+            }
             clearHistory();
         }
         Action a;
@@ -715,6 +762,7 @@ private:
                       const detail::WindowStats &oldSt, const char *metrics, const char *line) {
         probeKind_  = pk;
         probeDur_   = dur;
+        probeSkipLeft_ = (am_ && (pk == PK_W2_AM || pk == PK_W3 || pk == PK_W4_AM)) ? 2 : 1;
         probeOldG_  = curGain_;
         probeTryG_  = gTry;
         probeOld_   = oldSt;
@@ -797,7 +845,7 @@ private:
                 relDegraded = merDrop || berRise;
             } else if ((int)hist_.size() >= 5) {
                 merDrop = w5.hasP1Mer && hasP1MerBase_ && (w5.p1Mer <= p1MerBase_ - 1.5f);
-                berRise = w5.hasP1Bits &&
+                berRise = (amBerHold_ == 0 && !pendingAmBerBase_) && w5.hasP1Bits &&
                           (w5.p1Ber >= p1BerBase_ + 0.025f && w5.p1Ber >= 1.5f * p1BerBase_);
                 relDegraded = merDrop || berRise;
             }
@@ -830,7 +878,7 @@ private:
         if (aboveAmKnee && !wasWeakFade) {
             if (hdLocked && (int)hist_.size() >= 5) {
                 const bool kMerDrop = w5.hasP1Mer && hasP1MerBase_ && (w5.p1Mer <= p1MerBase_ - 1.5f);
-                const bool kBerRise = w5.hasP1Bits &&
+                const bool kBerRise = (amBerHold_ == 0 && !pendingAmBerBase_) && w5.hasP1Bits &&
                                       (w5.p1Ber >= p1BerBase_ + 0.025f && w5.p1Ber >= 1.5f * p1BerBase_);
                 if (kMerDrop) merDrop = true;
                 if (kBerRise) berRise = true;
@@ -918,7 +966,7 @@ private:
                               curGain_ * 0.1f, target * 0.1f, deg, hot,
                               rCur, rBase, cCur, cBase, nCur, nBase, xCur, xBase);
             }
-            return startProbe(PK_W2_AM, 5, target, OVERLOAD, w5, met, ln);
+            return startProbe(PK_W2_AM, 3, target, OVERLOAD, w5, met, ln);
         }
 
         if (hdLocked || w3.hasMer) {
@@ -1020,6 +1068,7 @@ private:
 
         const detail::WindowStats w10 = summarizeHistory(10);
         bool marginal = false;
+        int forcedDir = 0;             // 0 = normal alternating, +1 = up only, -1 = down only
         if (!am_) {
             if (!w10.hasMer || w10.eEff < detail::FM_W4_MIN_MER_DB) return Action{};
             const bool lowMer  = w10.eEff < 9.5f;
@@ -1027,14 +1076,22 @@ private:
             const bool hasCrc  = w10.crcErr > 0;
             marginal = lowMer || highBer || hasCrc;
         } else {
-            const bool badBer = w10.hasP1Bits && w10.p1Ber > 0.05f;
+            const bool lowMer = w10.hasP1Mer  && w10.p1Mer < 14.5f;
+            const bool badBer = w10.hasP1Bits && w10.p1Ber > 0.080f;
             const bool badCrc = w10.hasP1Pkt  && w10.p1Crc < 0.98f;
-            const bool lowP3  = p3Present_ && w10.hasSecMer && w10.secMer < 11.5f;
-            marginal = badBer || badCrc || lowP3;
+            const bool deepBadT = !w10.p3Decoded && w10.hasTerMer && w10.terMer < -1.0f;
+            const bool aboveKnee = (gAmKnee_ != gainscan::NO_KNEE && curGain_ >= gAmKnee_) ||
+                                   curGain_ >= detail::AM_HIGH_GAIN_TENTHS;
+            const bool p3Reachable = !deepBadT ||
+                                     (!amDeepP3Tried_ && (!aboveKnee || curGain_ >= detail::AM_HIGH_GAIN_TENTHS));
+            const bool lowP3  = p3Present_ && p3Reachable && w10.hasSecMer && w10.secMer < 11.5f;
+            marginal = lowMer || badBer || badCrc || lowP3;
+            if (!lowMer && !badBer && !badCrc && lowP3 && deepBadT)
+                forcedDir = aboveKnee ? -1 : +1;
         }
         if (!marginal) return Action{};
 
-        const int gTry = pickW4Target();
+        const int gTry = pickW4Target(forcedDir);
         if (gTry < 0) return Action{};
 
         if (!am_) {
@@ -1053,11 +1110,12 @@ private:
             std::snprintf(met, sizeof(met), "ber=%.1f%% ms=%.1f", w5.p1Ber * 100.0f, w5.secMer);
             std::snprintf(ln, sizeof(ln), "watch: W4 try %.1f -> %.1f (ber %.3f)",
                           curGain_ * 0.1f, gTry * 0.1f, w5.p1Ber);
+            probeW4DeepP3_ = (forcedDir != 0);
             return startProbe(PK_W4_AM, 5, gTry, TRY, w5, met, ln);
         }
     }
 
-    int pickW4Target() const {
+    int pickW4Target(int forcedDir = 0) const {
         auto stepIn = [&](int dir) -> int {
             int g = (dir > 0)
                         ? gaintable::nextStepAtLeast(t_, curGain_ + detail::STEP_3DB)
@@ -1068,6 +1126,7 @@ private:
             if (std::abs(g - curGain_) < detail::MIN_STEP_TENTHS) return -1;
             return g;
         };
+        if (forcedDir != 0) return stepIn(forcedDir > 0 ? detail::STEP_3DB : -detail::STEP_3DB);
         int g = stepIn(w4Dir_);
         if (g >= 0) return g;
         return stepIn(-w4Dir_);
@@ -1088,7 +1147,11 @@ private:
         }
 
         if (state_ == PROBE_SKIP) {
-            // Drop the first tick after SET (>= 0.5 s settle; covers 0.40 s rtl_tcp lag, C20e).
+            // Drop 1 tick FM/W5 or 2 ticks AM decoded probe (clears 1.49 s AM frame boundary).
+            if (probeSkipLeft_ > 1) {
+                probeSkipLeft_--;
+                return Action{};
+            }
             probeWinStart_ = k;
             probePrevTick_ = k;
             hasProbeWinStart_ = true;
@@ -1152,6 +1215,12 @@ private:
         }
 
         if (probeTicks_ < probeDur_) return Action{};
+        if (am_ && (probeKind_ == PK_W2_AM || probeKind_ == PK_W3) && probeOld_.synced &&
+            probeTicks_ < probeDur_ + 1 &&
+            (k.am.frames - probeWinStart_.am.frames) < 2 &&
+            (k.am.frames > 0 || k.am.p1Bits <= probeWinStart_.am.p1Bits)) {
+            return Action{};
+        }
 
         const detail::WindowStats st = summarizeRange(probeSamples_, 0, (int)probeSamples_.size());
         return finishProbe(k, st, nullptr);
@@ -1224,8 +1293,10 @@ private:
         const bool lostOldSync  = probeOld_.synced && (m.lostSync || !m.hasData);
         const bool regainedSync = !probeOld_.synced && m.synced && m.hasData;
         const bool p1Win        = detail::amP1Better(m, probeOld_);
-        const bool carRose      = m.hasCar && probeOld_.hasCar && (m.carMean >= probeOld_.carMean + 1.0f) &&
-                                  (!m.hasData || !probeOld_.hasData || m.p1Ber <= probeOld_.p1Ber + 0.005f);
+        const bool p1Held       = (m.hasP1Mer && probeOld_.hasP1Mer)
+                                      ? (m.p1Mer >= probeOld_.p1Mer - 0.5f)
+                                      : (!m.hasData || !probeOld_.hasData || m.p1Ber <= probeOld_.p1Ber + 0.005f);
+        const bool carRose      = m.hasCar && probeOld_.hasCar && (m.carMean >= probeOld_.carMean + 1.0f) && p1Held;
         const bool analogCnWin  = !probeOld_.synced && !m.everSync && m.hasCn && probeOld_.hasCn &&
                                   (m.cnMean >= probeOld_.cnMean + 1.5f);
         const bool keep = !lostOldSync && (p1Win || regainedSync || carRose || analogCnWin);
@@ -1236,6 +1307,9 @@ private:
             lastWasTry_ = true;
             captureBaselineFromStats(m, /*wantHd=*/m.synced);
             seedHistoryFromProbe();
+            amBerHold_ = 7;
+            pendingAmBerBase_ = m.synced;
+            amDeepP3Tried_ = false;
             Action a;
             std::snprintf(a.line, sizeof(a.line), "watch: W2 keep %.1f (ber %.3f->%.3f)",
                           probeTryG_ * 0.1f, probeOld_.p1Ber, m.p1Ber);
@@ -1268,11 +1342,11 @@ private:
             }
         } else {
             if (probeOld_.synced && st.hasData) {
+                const bool useMer = st.hasP1Mer && probeOld_.hasP1Mer;
                 qUp   = detail::amP1Better(st, probeOld_) ||
-                        (st.hasP1Mer && probeOld_.hasP1Mer && st.p1Mer >= probeOld_.p1Mer + 0.5f &&
-                         st.p1Ber <= probeOld_.p1Ber + 0.005f);
-                qHeld = (!st.hasP1Mer || !probeOld_.hasP1Mer || st.p1Mer >= probeOld_.p1Mer - 0.3f) &&
-                        st.p1Ber <= probeOld_.p1Ber + 0.005f;
+                        (useMer && st.p1Mer >= probeOld_.p1Mer + 0.5f);
+                qHeld = useMer ? (st.p1Mer >= probeOld_.p1Mer - 0.3f)
+                               : (st.p1Ber <= probeOld_.p1Ber + 0.005f);
             } else if (!probeOld_.synced && st.hasCn && probeOld_.hasCn) {
                 qUp   = (st.cnMean >= probeOld_.cnMean + 0.5f);
                 qHeld = (st.cnMean >= probeOld_.cnMean - 0.3f);
@@ -1290,6 +1364,11 @@ private:
             lastWasTry_ = true;
             captureBaselineFromStats(st, /*wantHd=*/st.synced);
             seedHistoryFromProbe();
+            if (am_) {
+                amBerHold_ = 7;
+                pendingAmBerBase_ = st.synced;
+                amDeepP3Tried_ = false;
+            }
             Action a;
             std::snprintf(a.line, sizeof(a.line), "watch: W3 keep %.1f (car %.1f)",
                           probeTryG_ * 0.1f, st.carMean);
@@ -1351,11 +1430,12 @@ private:
     Action decideW4Am(const detail::WindowStats &st, const char *early) {
         const bool clipOk = (st.clipMax < detail::CLIP_LIMIT) && (!early || std::strcmp(early, "clip") != 0);
         const bool p1Win  = detail::amP1Better(st, probeOld_);
+        const bool p1Held = (st.hasP1Mer && probeOld_.hasP1Mer)
+                                ? (st.p1Mer >= probeOld_.p1Mer - 0.8f)
+                                : (st.p1Ber <= probeOld_.p1Ber + 0.010f);
         const bool p3Win  = detail::amP1Clean(probeOld_) && p3Present_ &&
                             st.hasSecMer && probeOld_.hasSecMer &&
-                            (st.secMer >= probeOld_.secMer + 1.2f) &&
-                            (!st.hasP1Mer || !probeOld_.hasP1Mer || st.p1Mer >= probeOld_.p1Mer - 0.8f) &&
-                            (st.p1Ber <= probeOld_.p1Ber + 0.010f);
+                            (st.secMer >= probeOld_.secMer + 1.2f) && p1Held;
         const bool keep = st.hasData && !st.lostSync && clipOk && (p1Win || p3Win);
 
         if (keep) {
@@ -1364,12 +1444,20 @@ private:
             lastWasTry_ = true;
             captureBaselineFromStats(st, /*wantHd=*/true);
             seedHistoryFromProbe();
+            amBerHold_ = 5;
+            pendingAmBerBase_ = true;
+            amDeepP3Tried_ = false;
+            probeW4DeepP3_ = false;
             Action a;
             std::snprintf(a.line, sizeof(a.line), "watch: W4 keep %.1f (ber %.3f->%.3f ms %.1f)",
                           probeTryG_ * 0.1f, probeOld_.p1Ber, st.p1Ber, st.secMer);
             return a;
         }
         counts_.back++;
+        if (probeW4DeepP3_) {
+            amDeepP3Tried_ = true;
+            probeW4DeepP3_ = false;
+        }
         w4Fails_++;
         w4Dir_ = -w4Dir_;
         w4Backoff_ = (w4Fails_ == 1) ? 180 : (w4Fails_ == 2) ? 600 : detail::W4_PERMANENT_OFF;
