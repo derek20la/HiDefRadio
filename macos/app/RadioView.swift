@@ -157,14 +157,18 @@ struct RadioPane: View {
             // in the first, so only the rest decides.)
             ViewThatFits(in: .vertical) {
                 below(scrolls: false)
-                ScrollView(.vertical) { below(scrolls: true) }
+                // 1.5.2: out to the pane's edges, the content in by as much - so this ScrollView
+                // doesn't cut off the favorites' arrows, which are in the pane's margin.
+                ScrollView(.vertical) { below(scrolls: true).padding(.horizontal, RadioPane.margin) }
+                    .padding(.horizontal, -RadioPane.margin)
             }
             Text(footer)
+                .accessibilityHidden(footer == " ")
                 .font(.caption)
                 .foregroundStyle(.tertiary)
                 .lineLimit(1)
         }
-        .padding(16)
+        .padding(RadioPane.margin)
         .sheet(item: $renaming) { request in                    // 2e-1 / 68: Rename…
             RenameSheet(request: request) { name in
                 if let name {
@@ -187,9 +191,11 @@ struct RadioPane: View {
             Spacer(minLength: 0)
             Button { radio.step(-1) } label: { Image(systemName: "chevron.left") }
                 .help("One channel down")
+                .accessibilityLabel("Frequency down one channel")   // 1.5.2: VoiceOver said "Back"
             vfdButton
             Button { radio.step(+1) } label: { Image(systemName: "chevron.right") }
                 .help("One channel up")
+                .accessibilityLabel("Frequency up one channel")     // ("Forward")
             Spacer(minLength: 0)
             // 2e-3: ⏸ / ▶ (Android 9h: in the VFD row) - ⏸ while the sound plays, ▶ while paused
             // or off (▶ then starts the radio). Pause keeps the station running; Stop lets go.
@@ -203,6 +209,7 @@ struct RadioPane: View {
                         .frame(width: RadioPane.narrowButton)
                 }
                 .help(playing ? "Pause" : "Play")
+                .accessibilityLabel(playing ? "Pause the radio" : "Play the radio")
                 // Build 75 (Derek: "as is standard for all computers"): Space = play / pause, as in
                 // Music, QuickTime and the Mac's other media apps - it was Start / Stop (on the
                 // button below), which let go of the dongle. Space while off starts the radio, as
@@ -216,6 +223,7 @@ struct RadioPane: View {
                     Text(radio.isOn ? "Stop" : "Start")
                         .frame(width: RadioPane.wideButton)
                 }
+                .accessibilityLabel(radio.isOn ? "Stop the radio" : "Start the radio")
             }
         }
         .controlSize(.large)
@@ -226,6 +234,8 @@ struct RadioPane: View {
     static let narrowButton: CGFloat = 20
     static let wideButton: CGFloat = 36
     static let buttonGap: CGFloat = 8
+    /// The room round the pane's content; the favorites' arrows are in it (FavoritesStrip).
+    static let margin: CGFloat = 16
 
     /// Build 68: the VFD is how you type a station - Android's "tap the frequency display to type
     /// in a station" (the field row under it is gone: ~40 pt more for the album art at the smallest
@@ -244,7 +254,7 @@ struct RadioPane: View {
                 if inside { NSCursor.pointingHand.push() } else { NSCursor.pop() }
             }
             .help("Click to type a station (⌘L)")
-            .accessibilityLabel("\(Radio.frequencyText(radio.displayFreqHz)). Click to type a station.")
+            .accessibilityLabel("Station frequency, \(Radio.frequencyText(radio.displayFreqHz))")   // (the tooltip says what it does)
             .popover(isPresented: Binding(get: { radio.stationEntry != nil },
                                           set: { if !$0 { radio.stationEntry = nil } }),
                      arrowEdge: .bottom) {
@@ -335,6 +345,7 @@ struct RadioPane: View {
                         .frame(width: RadioPane.wideButton)
                 }
                 .help("Settings")
+                .accessibilityLabel("Settings")                 // 1.5.2: VoiceOver said "Gear Shape"
             }
             .controlSize(.large)
         }
@@ -361,6 +372,9 @@ struct RadioPane: View {
                 }
                 .buttonStyle(ProgramButtonStyle(selected: p.number == radio.program))
                 .help(labels[i].isEmpty ? "HD\(p.number + 1)" : "HD\(p.number + 1) · \(labels[i])")
+                // 1.5.2: which one plays was only its colour; and the name also when it isn't shown.
+                .accessibilityLabel(labels[i].isEmpty ? "HD\(p.number + 1)" : "HD\(p.number + 1), \(labels[i])")
+                .accessibilityAddTraits(p.number == radio.program ? .isSelected : [])
                 .contextMenu {
                     Button("Rename…") {
                         renaming = .program(radio.freqHz, p, current: labels[i])
@@ -388,6 +402,7 @@ struct RadioPane: View {
                     .frame(width: RadioPane.narrowButton)
             }
             .help(recorder.recording ? "Stop recording" : "Record")
+            .accessibilityLabel(recorder.recording ? "Stop recording" : "Record")   // 1.5.2: not just "Stop"
         }
     }
 
@@ -402,6 +417,7 @@ struct RadioPane: View {
                 Text(recorder.iqOnly && limit > 0 ? "\(elapsed) / \(Recorder.clock(Int64(limit)))" : elapsed)
                     .font(.callout.monospacedDigit())
                     .foregroundStyle(.red)
+                    .accessibilityLabel("Recording time \(elapsed)")
             }
         }
     }
@@ -415,56 +431,32 @@ struct RadioPane: View {
     /// 2e-1: the favorites strip (MainActivity.updatePresets, the tablet's preset_scroll): one tile
     /// per favorite in a row that scrolls sideways - click = tune (frequency AND program), drag a
     /// tile onto another's place = move it there (13a), right-click = Rename… / Delete (Android's
-    /// hold menu). No favorites yet: the hint instead.
+    /// hold menu) - FavoritesStrip. No favorites yet: the hint instead.
     @ViewBuilder private var favoritesRow: some View {
         if radio.favorites.isEmpty {
             Text("No favorites yet. Click ☆ next to the station name to add one.")
                 .font(.body)                                    // build 77: 13 pt, as the other lines (was 12)
                 .foregroundStyle(.secondary)
         } else {
-            let playing = currentFavorite
-            ScrollViewReader { scroller in
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        ForEach(Array(radio.favorites.enumerated()), id: \.element.key) { i, f in
-                            FavoriteTile(favorite: f, logo: radio.favoriteLogos[f.key], playing: i == playing)
-                                .id(f.key)
-                                .onTapGesture { radio.tuneFavorite(f) }
-                                .help("\(f.freqText) · \(f.title)")
-                                .contextMenu { favoriteMenu(i, f) }
-                                .draggable(f.key)
-                                .dropDestination(for: String.self) { keys, _ in
-                                    guard let key = keys.first,
-                                          let from = radio.favorites.firstIndex(where: { $0.key == key }) else { return false }
-                                    radio.moveFavorite(from: from, to: i)
-                                    return true
-                                }
-                        }
-                    }
-                    .padding(2)                                 // room for the playing tile's 2 pt edge
-                }
-                // When you switch to another favorite, make sure its tile can be seen - but only
-                // then, so you can still scroll freely (MainActivity's scrolledToIndex).
-                .onChange(of: playing >= 0 ? radio.favorites[playing].key : nil) { _, key in
-                    if let key { withAnimation { scroller.scrollTo(key, anchor: .center) } }
-                }
-                .onAppear {
-                    if playing >= 0 { scroller.scrollTo(radio.favorites[playing].key, anchor: .center) }
-                }
-            }
+            FavoritesStrip(radio: radio, playing: currentFavorite, menu: favoriteMenu)
         }
     }
 
     /// Right-click on a tile: MainActivity.showPresetMenu - its title, Rename / Delete, and (with
     /// more than one favorite) the tip that the order can be changed (13a step 2: shown every time,
-    /// so it can't be missed).
-    @ViewBuilder private func favoriteMenu(_ index: Int, _ f: Favorite) -> some View {
+    /// so it can't be missed). 1.5.2: Move Left / Move Right too - without the mouse (move(+1) = one
+    /// place to the right; FavoritesStrip).
+    @ViewBuilder private func favoriteMenu(_ index: Int, _ f: Favorite, move: @escaping (Int) -> Void) -> some View {
         Text("\(f.freqText) · \(f.title)")
         Divider()
         Button("Rename…") { renaming = .favorite(index, f) }
         Button("Delete") { radio.removeFavorite(at: index) }
         if radio.favorites.count > 1 {
             Divider()
+            Button("Move Left") { move(-1) }
+                .disabled(index == 0)
+            Button("Move Right") { move(+1) }
+                .disabled(index == radio.favorites.count - 1)
             Text("To change the order, drag a tile.")
         }
     }
@@ -521,6 +513,8 @@ struct RadioPane: View {
                 .resizable()
                 .interpolation(.high)
                 .scaledToFit()
+                // (the small logo is there only while the big picture is album art)
+                .accessibilityLabel(radio.smallLogo != nil ? "Album art" : "Station picture")
             if scrolls {
                 shown.frame(maxWidth: .infinity).frame(height: 320)
             } else {
@@ -540,6 +534,7 @@ struct RadioPane: View {
                         .interpolation(.high)
                         .scaledToFit()
                         .frame(width: 44, height: 44)
+                        .accessibilityLabel("Station logo")
                 }
                 Text(stationName.isEmpty ? " " : stationName).font(.title.bold())
                 Spacer()
@@ -553,11 +548,12 @@ struct RadioPane: View {
                 }
                 .buttonStyle(.plain)
                 .help(isFavorite ? "Remove from favorites" : "Add to favorites")
+                .accessibilityLabel(isFavorite ? "Remove from favorites" : "Add to favorites")   // 1.5.2: not "black star"
             }
             // 2e-3: why it's silent, under the station name (Android 9h's status hint,
             // hint_paused) - only while paused.
             if radio.paused {
-                Text("⏸ Paused").foregroundStyle(.secondary)
+                Text("⏸ Paused").foregroundStyle(.secondary).accessibilityLabel("Paused")
                 // Build 75 (gap 7; Android 9h: hint_stops_in under hint_paused): how long until
                 // Settings' "Stop the radio after pausing for" stops it - in whole minutes, rounded
                 // up, never "0 min" (as MainActivity). Counted down once a second (TimelineView:
@@ -569,9 +565,13 @@ struct RadioPane: View {
                     }
                 }
             }
+            // (an empty line only keeps its place - VoiceOver skips it)
             Text(programLine.isEmpty ? " " : programLine).foregroundStyle(.secondary)
+                .accessibilityHidden(programLine.isEmpty)
             Text(song.title.isEmpty ? " " : song.title).font(.title3)
+                .accessibilityHidden(song.title.isEmpty)
             Text(song.artist.isEmpty ? " " : song.artist).foregroundStyle(.secondary)
+                .accessibilityHidden(song.artist.isEmpty)
         }
     }
 
@@ -584,6 +584,7 @@ struct RadioPane: View {
         return Button { withAnimation { detailsOpen.toggle() } } label: {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text("●").foregroundStyle(RadioPane.color(line.tone))
+                    .accessibilityHidden(true)                  // 1.5.2: the line says it in words
                 // Build 77 (Derek: the smaller lines all one size): 13 pt, as the program line,
                 // the artist, "⏸ Paused" and the red line - it was 12 (.callout). The digits
                 // stay fixed-width, so the numbers don't jiggle as they change.
@@ -605,6 +606,7 @@ struct RadioPane: View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             Image(systemName: "exclamationmark.triangle.fill")
                 .foregroundStyle(RadioPane.color(.holding))
+                .accessibilityLabel("Warning")
             Text(notice.text)
             Button(notice.button) { radio.listenToOtherStation() }
                 .controlSize(.small)
@@ -738,6 +740,8 @@ struct StationEntry: View {
     let radio: Radio
     @FocusState private var focused: Bool
     @State private var text = ""
+    /// 1.5.2: the popup's own window, once it is in one (ready()).
+    @State private var window: NSWindow?
     /// Build 74: why the last try wasn't a station of the region (Android's bad_frequency Toast).
     @State private var problem: String?
 
@@ -747,6 +751,7 @@ struct StationEntry: View {
                 TextField("95.5 or 1260", text: $text)
                     .frame(width: 140)
                     .focused($focused)
+                    .accessibilityLabel("FM in MHz or AM in kHz")   // (the popup is "Station frequency": ready())
                     .onSubmit(tune)                 // Return (not also a default button: it would tune twice)
                     .onChange(of: text) { problem = nil }
                 Button("Tune", action: tune)
@@ -762,21 +767,42 @@ struct StationEntry: View {
         .padding(12)
         .onAppear {
             text = radio.stationEntry ?? ""         // "" - or the digit typed into the window
-            focused = true
-            // Focusing selects the whole text; put the cursor at its end instead (a moment later,
-            // once the field editor has it).
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
-                if let editor = NSApp.keyWindow?.firstResponder as? NSTextView {
-                    editor.setSelectedRange(NSRange(location: editor.string.utf16.count, length: 0))
-                }
-            }
+        }
+        .background(WindowReader { found in
+            guard let found, found !== window else { return }
+            Task { await ready(found) }                 // (not during the view update)
+        })
+    }
+
+    /// 1.5.2: the keyboard goes to the field once the popup's window is on the screen. Asked for in
+    /// onAppear - before that - it was sometimes lost: the radio window kept the keyboard, and
+    /// VoiceOver found nothing to type into (mostly after another window had been used).
+    private func ready(_ popup: NSWindow) async {
+        window = popup
+        // What VoiceOver says first: "In Station frequency popover" - without a name of its own the
+        // popup went by the field's gray example, "In 95.5 or 1260 popover".
+        popup.setAccessibilityLabel("Station frequency")
+        popup.setAccessibilityTitle("Station frequency")
+        for _ in 0..<50 where !popup.isVisible {
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        guard popup.isVisible else { return }           // (closed again already)
+        popup.makeKey()
+        focused = true
+        // Focusing selects the whole text; put the cursor at its end instead (a moment later, once
+        // the field editor has it) - in this window, never in another one's field.
+        try? await Task.sleep(for: .milliseconds(50))
+        if let editor = popup.firstResponder as? NSTextView {
+            editor.setSelectedRange(NSRange(location: editor.string.utf16.count, length: 0))
         }
     }
 
     private func tune() {
         guard let hz = Radio.parseFrequency(text) else {
             NSSound.beep()
-            problem = FmBand.current().badFrequencyText       // "Enter FM 87.75–107.9 MHz, or AM ..."
+            let why = FmBand.current().badFrequencyText       // "Enter FM 87.75–107.9 MHz, or AM ..."
+            problem = why
+            AccessibilityNotification.Announcement(why).post()  // 1.5.2: VoiceOver reads it too
             return
         }
         radio.stationEntry = nil                    // closes the popup
@@ -959,6 +985,7 @@ struct WindowReader: NSViewRepresentable {
 /// Build 68 (Derek: the album art looked small next to the favorites in the smallest window):
 /// ~20 % smaller than Android's - 80 wide, the picture 40 tall, the letters a point smaller.
 struct FavoriteTile: View {
+    static let width: CGFloat = 80
     let favorite: Favorite
     let logo: NSImage?
     let playing: Bool
@@ -992,11 +1019,140 @@ struct FavoriteTile: View {
                 .opacity(0.7)
         }
         .padding(6)
-        .frame(width: 80)
+        .frame(width: FavoriteTile.width)
         .background(RoundedRectangle(cornerRadius: 10).fill(Color.primary.opacity(0.04)))
         .overlay(RoundedRectangle(cornerRadius: 10)
             .strokeBorder(playing ? RadioPane.tileCurrent : RadioPane.tileEdge, lineWidth: playing ? 2 : 1))
         .contentShape(RoundedRectangle(cornerRadius: 10))      // the whole tile takes the click
+    }
+}
+
+/// 1.5.2: the favorites' row, whole tiles only - as many as fit (6 at the pane's least width, 7 at
+/// its largest); a tile is never cut off at the edge. Scrolling stops at a tile. More favorites
+/// than fit: a slim arrow in the pane's margin on the side where there are more; a click moves the
+/// row by as many tiles as are showing. All fit: no arrows, nothing to scroll.
+struct FavoritesStrip<Menu: View>: View {
+    let radio: Radio
+    /// The favorite playing - its place in the list, -1 = none.
+    let playing: Int
+    /// A tile's right-click menu: its place, the favorite, and what moves it by so many places.
+    @ViewBuilder let menu: (Int, Favorite, @escaping (Int) -> Void) -> Menu
+    private static var gap: CGFloat { 8 }
+    /// The room there is for the row (0 = not measured yet).
+    @State private var room: CGFloat = 0
+    /// The first tile showing - the ScrollView keeps it up to date; setting it scrolls there.
+    @State private var firstKey: String?
+    /// The tile Move Left / Right just moved, until it is made sure that it shows.
+    @State private var movedKey: String?
+
+    /// How many whole tiles fit.
+    private var fit: Int { max(1, Int((room + Self.gap) / (FavoriteTile.width + Self.gap))) }
+    /// The first tile's place when the row is scrolled all the way (0 = all fit).
+    private var last: Int { room > 0 ? max(0, radio.favorites.count - fit) : 0 }
+    /// The first tile showing - its place in the list.
+    private var first: Int { min(last, radio.favorites.firstIndex { $0.key == firstKey } ?? 0) }
+
+    var body: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: Self.gap) {
+                ForEach(Array(radio.favorites.enumerated()), id: \.element.key) { i, f in
+                    FavoriteTile(favorite: f, logo: radio.favoriteLogos[f.key], playing: i == playing)
+                        .onTapGesture { radio.tuneFavorite(f) }
+                        .help("\(f.freqText) · \(f.title)")
+                        // For VoiceOver a tile is one button, "its name, 101.1 HD1" - it was three
+                        // texts, and nothing said that it can be pressed or which one is playing.
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel("\(f.title), \(f.freqText)")
+                        .accessibilityAddTraits(i == playing ? [.isButton, .isSelected] : .isButton)
+                        .accessibilityAction { radio.tuneFavorite(f) }
+                        // ... and VoiceOver's own list of actions has the two moves.
+                        .accessibilityActions {
+                            if i > 0 { Button("Move left") { move(i, by: -1) } }
+                            if i < radio.favorites.count - 1 { Button("Move right") { move(i, by: +1) } }
+                        }
+                        .contextMenu { menu(i, f) { move(i, by: $0) } }
+                        .draggable(f.key)
+                        .dropDestination(for: String.self) { keys, _ in
+                            guard let key = keys.first,
+                                  let from = radio.favorites.firstIndex(where: { $0.key == key }) else { return false }
+                            radio.moveFavorite(from: from, to: i)
+                            return true
+                        }
+                }
+            }
+            .scrollTargetLayout()
+        }
+        .scrollTargetBehavior(.viewAligned)
+        .scrollPosition(id: $firstKey, anchor: .leading)       // (without the anchor: only until it can be seen)
+        // Exactly the whole tiles; the room left over stays at the right.
+        .frame(width: last > 0 ? CGFloat(fit) * (FavoriteTile.width + Self.gap) - Self.gap : nil)
+        .overlay(alignment: .leading) {
+            if first > 0 { arrow("chevron.compact.left", "Previous favorites", by: -fit).offset(x: -RadioPane.margin) }
+        }
+        .overlay(alignment: .trailing) {
+            if first < last { arrow("chevron.compact.right", "More favorites", by: fit).offset(x: RadioPane.margin) }
+        }
+        // (minWidth 0: a pane that gets narrower is measured as such, not as wide as the tiles were.)
+        .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+        .background(WidthReader { width in
+            let opening = room == 0
+            room = width
+            if opening { show(playing) }
+        })
+        // When you switch to another favorite, make sure its tile can be seen - but only then, so
+        // you can still scroll freely (MainActivity's scrolledToIndex).
+        .onChange(of: playing >= 0 ? radio.favorites[playing].key : nil) { _, key in
+            if key != nil { withAnimation { show(playing) } }
+        }
+        .onChange(of: radio.favorites.map(\.key)) { old, new in
+            // The first tile showing was deleted, or the order changed: the one now in its place is
+            // the first, so the row stays where it is.
+            if let key = firstKey, !new.isEmpty, let place = old.firstIndex(of: key),
+               !new.contains(key) || old.count == new.count {
+                firstKey = new[min(place, last)]
+            }
+            if let key = movedKey, let place = new.firstIndex(of: key) {
+                withAnimation { show(place) }
+            }
+            movedKey = nil
+        }
+    }
+
+    /// Move Left / Move Right: one place on, still in sight; VoiceOver says where it is now.
+    private func move(_ i: Int, by places: Int) {
+        let to = i + places
+        guard radio.favorites.indices.contains(i), radio.favorites.indices.contains(to) else { return }
+        movedKey = radio.favorites[i].key
+        radio.moveFavorite(from: i, to: to)
+        AccessibilityNotification.Announcement("Moved, now \(to + 1) of \(radio.favorites.count)").post()
+    }
+
+    /// Scrolls just far enough that the tile shows - as the first or the last one; not at all if it
+    /// shows already.
+    private func show(_ i: Int) {
+        guard i >= 0, last > 0 else { return }
+        if i < first {
+            firstKey = radio.favorites[i].key
+        } else if i >= first + fit {
+            firstKey = radio.favorites[i - fit + 1].key
+        }
+    }
+
+    /// An arrow: as wide as the margin, as tall as a tile.
+    private func arrow(_ symbol: String, _ name: String, by tiles: Int) -> some View {
+        Button {
+            withAnimation { firstKey = radio.favorites[max(0, min(last, first + tiles))].key }
+        } label: {
+            Image(systemName: symbol)
+                .font(.system(size: 22))
+                .foregroundStyle(.secondary)
+                .frame(width: RadioPane.margin)
+                .frame(maxHeight: .infinity)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(name)
+        .accessibilityLabel(name)
     }
 }
 
@@ -1055,6 +1211,7 @@ struct RenameSheet: View {
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             TextField(request.placeholder, text: $text)
+                .accessibilityLabel("Name")
                 .onSubmit { done(text) }
                 .onChange(of: text) { _, t in
                     if t.count > ProgramNames.maxLength { text = String(t.prefix(ProgramNames.maxLength)) }
@@ -1085,13 +1242,15 @@ struct DetailsPane: View {
                                 soundMs: radio.soundMs, watch: radio.gainWatch, nowMs: Radio.nowMs(), rbds: radio.rbds)
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
-                Text("Signal details").font(.headline)
+                Text("Signal details").font(.headline).accessibilityAddTraits(.isHeader)
                 Grid(alignment: .topLeading, horizontalSpacing: 16, verticalSpacing: 4) {
                     ForEach(rows.indices, id: \.self) { i in
                         GridRow {
                             Text(rows[i].name)
                                 .foregroundStyle(.secondary)
+                                .accessibilityHidden(true)      // (read with its value)
                             Text(rows[i].value)
+                                .accessibilityLabel("\(rows[i].name), \(rows[i].value)")
                                 .foregroundStyle(rows[i].warning ? Color.red : Color.primary)
                                 .fixedSize(horizontal: false, vertical: true)
                                 .textSelection(.enabled)
