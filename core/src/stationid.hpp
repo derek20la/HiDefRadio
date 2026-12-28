@@ -252,6 +252,12 @@ public:
 
     const Status &status() const { return out_; }
 
+    // 1.5.2: does SAME_YES rest on what is on the air right now? The verdict by the calls is kept when
+    // the code is gone; this one isn't, and another station's code doesn't count.
+    bool sameNow() const {
+        return out_.same == SAME_YES && piOk_ && air_.cur >= 1 && air_.ageCur <= PI_FRESH_S && (ownPi_ < 0 || (int)pi_ == ownPi_);
+    }
+
 private:
     bool licensedHere(const std::string &call) const {
         return std::find(calls_.begin(), calls_.end(), call) != calls_.end();

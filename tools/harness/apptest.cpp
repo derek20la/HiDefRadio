@@ -27,6 +27,7 @@
 //           "t:gain:N" = the manual gain setting -> N tenths of a dB (setGainNative);
 //           "t:again:N" = the gain watchdog moves the auto gain to N (setAutoGainNative)   (build 17)
 //           "t:rec:N" = start an IQ recording into $IQREC (default iqrec.cu8), N s limit (0 = none);
+//           "t:analog:1" = tap the analog's own button (hidef_select_analog, 1.5.2); "t:prog:0" goes back
 //           "t:recstop:0" = stop it (startIqRecordNative / stopIqRecordNative, 1.3)
 // Prints one line per 0.25 s with the keys of interest from getSignalNative(), and at the end
 // what the run cost: the two loads the app shows in its signal details (demod, HD decode),
@@ -145,6 +146,7 @@ int main(int argc, char **argv) {
         for (Ev &e : *events) if (!e.done && t >= e.t) {
             e.done = true;
             if (e.what == "prog") hidef_set_program(e.n);
+            else if (e.what == "analog") printf("        the analog's button -> %d\n", hidef_select_analog() ? 1 : 0);   // 1.5.2
             else if (e.what == "gain") printf("        manual gain -> %d\n", hidef_set_gain(e.n));      // build 17
             else if (e.what == "again") printf("        watchdog gain -> %d\n", hidef_set_auto_gain(e.n));
             else if (e.what == "rec") {               // 1.3: "t:rec:N" = start an IQ recording into $IQREC, N s limit (0 = none)
@@ -212,7 +214,7 @@ int main(int argc, char **argv) {
             if (getenv("SIGDUMP") && !dumped && t >= atof(getenv("SIGDUMP"))) { dumped = true; printf("---- getSignalNative at %.2f s ----\n%s----\n", t, sig.c_str()); }
             std::map<std::string, std::string> kv; std::stringstream ss(sig); std::string line;
             while (getline(ss, line)) { size_t eq = line.find('='); if (eq != std::string::npos) kv[line.substr(0, eq)] = line.substr(eq + 1); }
-            printf("%7.2f  prog %d  synced %s  hd %-4s %2s%% demod %2s%%  align %-9s %7s ms %s fr r %s n=%s/%s  blend %-8s toHd %s toAnalog %s dips %s  '%s'  clock %s ppm (%s, in use %s, err %s fr, tuning says %s%s%s%s, scatter x%s) carrier %s Hz  rds %s '%s'%s%s same %s '%s' contest %s own %s%s\n", t, hidef_get_program(),
+            printf("%7.2f  prog %d  synced %s  hd %-4s %2s%% demod %2s%%  align %-9s %7s ms %s fr r %s n=%s/%s  blend %-8s toHd %s toAnalog %s dips %s  '%s'  clock %s ppm (%s, in use %s, err %s fr, tuning says %s%s%s%s, scatter x%s) carrier %s Hz  rds %s '%s'%s%s same %s '%s' contest %s own %s%s%s\n", t, hidef_get_program(),
                    kv["synced"].c_str(), kv["hdSearch"].c_str(), kv["hdLoadPct"].c_str(), kv["fmLoadPct"].c_str(),
                    kv["alignState"].c_str(), kv["alignMs"].c_str(), kv["alignFrames"].c_str(), kv["alignCorr"].c_str(), kv["alignCount"].c_str(), kv["alignTries"].c_str(),
                    kv["blendState"].c_str(), kv["blendToHd"].c_str(), kv["blendToAnalog"].c_str(), kv["blendDips"].c_str(), kv["blendReason"].c_str(),
@@ -221,7 +223,8 @@ int main(int argc, char **argv) {
                    kv["clockScatter"].c_str(), kv["fmOffsetHz"].c_str(),
                    kv["rdsPi"].c_str(), kv["rdsCall"].c_str(), kv["rdsCallMaybe"].empty() ? "" : " maybe ", kv["rdsCallMaybe"].c_str(),
                    kv["hdSame"].c_str(), kv["hdSameCall"].c_str(), kv["hdContest"].c_str(), kv["hdOwnPi"].empty() ? "-" : kv["hdOwnPi"].c_str(),
-                   kv["blendSilent"] == "1" ? ("  SILENT " + kv["blendSilentSecs"] + " s").c_str() : "");
+                   kv["blendSilent"] == "1" ? ("  SILENT " + kv["blendSilentSecs"] + " s").c_str() : "",
+                   kv["analogProgram"] != "1" ? "" : kv["analogSelected"] == "1" ? "  [ANALOG]" : "  [analog]");   // 1.5.2: its button
             if (kv["am"] == "1")       // AM: the HD figures, and (build 18) the analog AM demodulator's
                 printf("        AM  mode %s  ber %s  kbps %s  gain %s dB (auto %s)  direct sampling %s  peak %s dBFS  '%s'  | analog: locked %s carrier %s dBFS C/N %s dB offset %s Hz pilot %s (%s %%) stereo %s %% bw %s\n",
                        kv["mode"].c_str(), kv["ber"].c_str(), kv["kbps"].c_str(), kv["gainDb"].c_str(), kv["gainAuto"].c_str(), kv["direct"].c_str(), kv["peakDbfs"].c_str(), kv["station"].c_str(),

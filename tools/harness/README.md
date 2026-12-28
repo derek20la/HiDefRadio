@@ -105,6 +105,10 @@ vendored copies (`core/external`), so the harness runs exactly the decoder the a
 ships, HiDef Radio's nrsc5 patches included (until build 26 it downloaded them from GitHub).
 `NRSC5_SRC=<dir>` builds another nrsc5 tree instead - see "The faster HD search" below.
 
+`mismatchtest` (1.5.2) tests `mismatch.hpp` alone: when the analog gets a button of its own. In `apptest`,
+the event `t:analog:1` taps that button and `t:prog:0` goes back to HD1; the status line ends in `[analog]`
+while the button is there and `[ANALOG]` while it is selected.
+
 `blendtest` (`build/blendtest`) tests `blend.hpp` alone with made-up audio.
 
 `softllrtest` (`build/softllrtest`, 2026-12-17) checks the AM soft decisions in nrsc5's `sync.c` on their

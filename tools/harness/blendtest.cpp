@@ -2,6 +2,7 @@
 //   analog frame f  -> L = R = 1000 (constant)          HD frame h -> L = (h % 20000) - 10000 (never 1000 +- 0 for long), R = -L
 // so the output tells exactly which stream (and which HD frame) is playing.
 #include <cstdio>
+#include <cstdlib>
 #include "blend.hpp"
 using namespace blend;
 static Blender b;
@@ -132,12 +133,12 @@ int main() {
     check("... counted as a silence, not as a fade to analog", b.status().silences == 1 && b.status().toAnalog == 0);
     h = hear(1.5);
     check("the HD back: HD again within a second, no waiting time", b.status().state == HD && !b.status().silent && h.analog == 0 && b.status().toHd == 1);
-    // a 13 s dropout: after 10 s of silence the analog is given back; the HD returns after 5 s good
-    hear(1.0); dropFrom = aW; dropTo = aW + 13 * RATE;
-    h = hear(9.0);
-    check("9 s without HD: still silence", b.status().silent && h.analog == 0);
+    // a 68 s dropout: after 65 s of silence the analog is given back (1.5.2; it was 10 s); the HD returns after 5 s good
+    hear(1.0); dropFrom = aW; dropTo = aW + 68 * RATE;
+    h = hear(64.0);
+    check("64 s without HD: still silence", b.status().silent && h.analog == 0);
     h = hear(3.5);
-    check("10 s without HD: the other station's analog is given back (safety net)", !b.status().silent && !b.status().alone && h.analog > 0 && b.status().toAnalog == 1 && b.status().state == ANALOG);
+    check("65 s without HD: the other station's analog is given back (safety net)", !b.status().silent && !b.status().alone && h.analog > 0 && b.status().toAnalog == 1 && b.status().state == ANALOG);
     h = hear(4.0);                                 // the HD has been back for ~3.5 s now
     check("... the HD good for 3.5 s: not yet (5 s needed after the net)", b.status().state == ANALOG && h.hd == 0);
     hear(3.0);
@@ -164,7 +165,7 @@ int main() {
     h = hear(4.0);
     // (The aligned HD plays 2.5 s behind live. When its dropout comes up, the HD at the live
     //  position is already good again - so the silence is a moment, and the HD goes on from
-    //  there, unaligned. Third silence of this test: 3 s, 13 s, and this one.)
+    //  there, unaligned. Third silence of this test: 3 s, 68 s, and this one.)
     check("... and its dropout is a moment of silence, then the live HD - never the analog",
           h.analog == 0 && h.silent > 100 && b.status().silences == 3 && b.status().state == HD && !b.status().aligned);
     // the HD decoder is switched off for 6 s (Analog only and back): no stale HD from the ring
@@ -175,10 +176,137 @@ int main() {
       long long stale = 0; size_t got;
       for (int k = 0; k < 10; k++) { b.pushAnalog(an.data(), 2048); aW += 2048; got = b.read(out.data(), 2048, 0, al);
           for (size_t i = 0; i < got; i++) if (out[2 * i] != 0 && out[2 * i] != 1000) stale++; }
-      check("the HD decoder off for 6 s: nothing old is played from the ring (silence)", stale == 0 && b.status().silent); }
-    h = hear(1.5);
-    check("... and the HD is back as soon as it really arrives again", b.status().state == HD && b.status().alone && h.analog == 0);
+      // (1.5.2: the analog, which was playing already, goes on until the HD has synced. Before: silence.)
+      check("the HD decoder off for 6 s: nothing old is played from the ring (the analog)", stale == 0 && !b.status().silent); }
+    hear(3.0); h = hear(1.0);
+    check("... and the HD is back once it really arrives again", b.status().state == HD && b.status().alone && h.analog == 0);
     b.setAnalogForeign(false); b.setUnmatchedPlaysHd(false);
+
+    // ================= 1.5.2: the other station's analog has a button of its own =================
+    {
+        // steps = jumps of more than 50 from one output frame to the next. The made-up HD jumps by itself
+        // once in 20,000 frames, the analog and the silence never.
+        int steps = 0; int16_t last = 0; bool haveLast = false;
+        auto heard = [&](double secs) {
+            Heard h; steps = 0;
+            for (long long done = 0; done < (long long)(secs * RATE); done += 2048) {
+                pushSecond(2048.0 / RATE);
+                size_t got = b.read(out.data(), 2048, 0, al);
+                for (size_t i = 0; i < got; i++) {
+                    int16_t l = out[2 * i], r = out[2 * i + 1];
+                    if (haveLast && std::abs(l - last) > 50) steps++;
+                    last = l; haveLast = true;
+                    if (l == 1000 && r == 1000) h.analog++; else if (l == 0 && r == 0) h.silent++;
+                    else if (l == (int16_t)-r) h.hd++; else h.mixed++;
+                }
+            }
+            return h;
+        };
+        // A tune with the HD playing alone.
+        auto alone = [&](bool playHd = true) {
+            b.reset(); aW = 0; dropFrom = dropTo = -1; al = align::Status(); al.state = 3; haveLast = false;
+            b.setAnalogForeign(false); b.setUnmatchedPlaysHd(playHd); b.setAnalogForeign(true); heard(5.0);
+        };
+        auto on = [&](State s) { return b.status().state == s; };
+        Heard h;
+
+        alone(); b.setAnalogForeign(false);
+        check("no other station: the analog can't be selected", !b.setAnalogPinned(true) && !b.analogPinned());
+
+        alone(); check("(the HD alone plays)", on(HD) && b.status().alone);
+        b.setAnalogPinned(true); h = heard(1.0);
+        check("selected from the HD: a 0.5 s crossfade to the analog", on(ANALOG) && h.mixed > 20000 && h.mixed < 23000 && h.silent < 5);
+        check("... without a jump", steps <= 3);
+        h = heard(30.0); check("... and it stays there", h.analog > 29 * RATE && h.hd == 0 && steps == 0);
+        dropFrom = aW; dropTo = aW + 100 * RATE; h = heard(100.0);
+        check("... also for 100 s without HD", h.analog > 99 * RATE && steps == 0);
+        heard(3.0); b.setAnalogPinned(false); h = heard(1.0);
+        check("HD1 tapped, the HD ready: a crossfade back, no silence", on(HD) && h.silent < 5 && h.mixed > 20000 && steps <= 3);
+        h = heard(2.0); check("... and the HD plays alone again", h.analog == 0 && b.status().alone);
+
+        alone(); b.setAnalogPinned(true); heard(2.0); dropFrom = aW; dropTo = aW + 20 * RATE; heard(3.0);
+        b.setAnalogPinned(false); h = heard(1.0);
+        check("HD1 tapped without HD: the analog fades out, no jump", h.hd == 0 && steps == 0 && b.status().silent);
+        h = heard(10.0); check("... silence, not the other station", h.analog == 0 && b.status().silent);
+        heard(6.5); h = heard(1.5); check("... and the HD as soon as it is back", on(HD) && h.analog == 0);
+
+        // The silence before the analog was selected doesn't count afterwards.
+        alone(); dropFrom = aW; dropTo = aW + 200 * RATE; heard(50.0); check("(50 s of silence)", b.status().silent);
+        b.setAnalogPinned(true); h = heard(1.0); check("selected from the silence: fades in, no jump", steps == 0 && h.analog > 20000);
+        heard(5.0); b.setAnalogPinned(false); heard(1.0); h = heard(55.0);
+        check("... HD1 again: the silence is counted from the start", h.analog == 0 && b.status().silent);
+
+        alone(); dropFrom = aW + RATE / 4; dropTo = dropFrom + 5 * RATE;
+        while (!on(TO_ANALOG)) heard(2048.0 / RATE);
+        b.setAnalogPinned(true); h = heard(2.0); check("selected during the fade to silence: the analog, no jump", h.analog > RATE && steps <= 1);
+
+        alone(); dropFrom = aW; dropTo = aW + 2 * RATE; heard(1.8);
+        while (!on(TO_HD)) heard(2048.0 / RATE);
+        b.setAnalogPinned(true); h = heard(2.0); check("selected while the HD comes back: the analog, no jump", h.analog > RATE && steps <= 1 && on(ANALOG));
+
+        alone(); b.setAnalogPinned(true); heard(0.2); check("(halfway to the analog)", on(TO_ANALOG));
+        b.setAnalogPinned(false); h = heard(1.0); check("HD1 tapped during the fade: it turns round", on(HD) && h.silent < 5 && h.analog == 0 && steps <= 3);
+        alone(); b.setAnalogPinned(true); b.setAnalogPinned(false); h = heard(1.0); check("both taps between two reads: the HD plays on", on(HD) && h.mixed == 0);
+
+        alone(false); check("'stay on the analog': the analog is selected by itself", b.analogPinned() && on(ANALOG));
+        b.setAnalogPinned(false); h = heard(1.5); check("... HD1 tapped: the HD plays", on(HD) && b.status().alone);
+        b.setUnmatchedPlaysHd(false); heard(1.0); check("... the setting set to what it was: nothing changes", on(HD));
+        b.setUnmatchedPlaysHd(true); b.setUnmatchedPlaysHd(false); heard(1.0); check("... changed: it decides again", b.analogPinned() && on(ANALOG));
+
+        // HD1 tapped, and a dropout while the fade is still running: silence, not back to the other station.
+        alone(); dropFrom = aW; dropTo = aW + 6 * RATE; b.setAnalogPinned(true); heard(0.2); b.setAnalogPinned(false); heard(0.05);
+        check("(turned round, on the way to the HD)", on(TO_HD));
+        heard(0.7); h = heard(3.0); check("a dropout while it turns round: silence", h.analog == 0 && h.mixed == 0 && h.hd == 0 && b.status().silent);
+        alone(); b.setAnalogPinned(true); heard(3.0); dropFrom = aW + 3000; dropTo = aW + 6 * RATE; b.setAnalogPinned(false); heard(0.2);
+        check("(HD1 tapped, the crossfade runs)", on(TO_HD));
+        heard(1.0); h = heard(3.0); check("a dropout during the crossfade to HD1: silence", h.analog == 0 && h.mixed == 0 && h.hd == 0 && b.status().silent);
+
+        // The setting changed to "play the HD" while there is none.
+        alone(false); dropFrom = aW; dropTo = aW + 10 * RATE; heard(3.0); check("('stay on the analog', the HD gone)", on(ANALOG) && !b.status().silent);
+        b.setUnmatchedPlaysHd(true); h = heard(1.0); check("the setting changed to 'play the HD' without HD: the analog fades out, no jump", steps == 0 && b.status().silent);
+        h = heard(3.0); check("... silence", h.analog == 0 && b.status().silent);
+
+        // Auto (the HD alone) -> Analog only -> Auto: nobody reads the blender in between.
+        for (int again = 0; again < 2; again++) {
+            alone(); b.setAnalogForeign(false); dropFrom = aW; dropTo = aW + 1000LL * RATE; pushSecond(6.0);
+            if (again) b.setAnalogForeign(true);
+            b.restart(); h = heard(1.0); if (!again) b.setAnalogForeign(true);
+            Heard h2 = heard(4.0);
+            check(again ? "... also when the mismatch is found before the first read" : "Auto, Analog only, Auto: the analog until the HD is there",
+                  h.silent == 0 && h.mixed == 0 && h2.silent == 0 && h2.analog > 3 * RATE);
+        }
+
+        // From HD2 (nobody reads the blender meanwhile).
+        b.reset(); aW = 0; dropFrom = dropTo = -1; al = align::Status(); al.state = 3; haveLast = false;
+        b.setAnalogForeign(false); b.setUnmatchedPlaysHd(true); heard(2.0);
+        pushSecond(30.0); b.setAnalogForeign(true); b.restart(true); h = heard(1.0);
+        check("found while HD2 played, back to HD1: at once the HD, not one frame of the analog", on(HD) && h.analog == 0 && h.mixed == 0);
+        b.setAnalogPinned(true); heard(2.0); b.setAnalogPinned(false); pushSecond(5.0); b.restart(true); h = heard(1.0);
+        check("analog, HD2, HD1: the same", on(HD) && h.analog == 0 && h.mixed == 0);
+        pushSecond(5.0); b.setAnalogPinned(true); b.restart(true); h = heard(1.5);
+        check("HD2, then the analog: the analog, no HD", on(ANALOG) && h.hd == 0 && h.analog > RATE / 2);
+        b.setAnalogPinned(false); dropFrom = aW; dropTo = aW + 8 * RATE; pushSecond(3.0); b.restart(true); h = heard(2.0);
+        check("back to HD1 while it has a dropout: silence", h.analog == 0 && h.hd == 0 && b.status().silent);
+
+        // Analog only -> Auto: the HD has to sync first, the analog plays meanwhile.
+        b.reset(); aW = 0; dropFrom = 0; dropTo = 1000LL * RATE; haveLast = false; b.restart(); h = heard(5.0);
+        check("the source set to Auto: the analog until the HD is there", h.analog > 4 * RATE && h.silent == 0);
+
+        // A match while the analog is selected: the ordinary blend.
+        alone(); b.setAnalogPinned(true); heard(2.0);
+        al.state = 2; al.offsetFrames = OFF; al.accepted = 9; al.gainDb = 0; b.setAnalogForeign(false);
+        check("a match: nothing is selected any more", !b.analogPinned());
+        h = heard(5.0); printf("     (%lld zero frames, %d steps)\n", h.silent, steps);
+        check("... and the ordinary aligned blend, no silence", on(HD) && b.status().aligned && h.silent < 5 * RATE / 20000 + 2 && steps <= 12);
+
+        // The 20 s rule has the HD on already when the mismatch is found.
+        b.reset(); aW = 0; dropFrom = dropTo = -1; al = align::Status(); al.state = 3; haveLast = false;
+        b.setAnalogForeign(false); b.setUnmatchedPlaysHd(true); heard(40.0); check("(no match for 20 s: the HD plays anyway)", on(HD) && !b.status().alone);
+        b.setAnalogForeign(true); h = heard(1.0); check("found at 40 s: the HD plays on", on(HD) && b.status().alone && h.mixed == 0);
+        dropFrom = aW; dropTo = aW + 3 * RATE; h = heard(3.0); check("... and a dropout is silence", h.analog == 0 && h.silent > 2 * RATE);
+        check("hdGoodNow: not in a dropout", !b.hdGoodNow()); heard(2.0); check("... and again after a second of HD", b.hdGoodNow());
+        b.setAnalogForeign(false); b.setUnmatchedPlaysHd(false); dropFrom = dropTo = -1;
+    }
 
     // --- build 18, AM: the HD IN STEP with the analog (offset ~0), the blend 3 s behind live ---
     // On FM the HD runs 2.5 s ahead, so a 0.3 s latency leaves 2 s of look-ahead. On AM there

@@ -217,6 +217,17 @@ int main(int argc, char **argv) {
     air(15, 0);
     check("65 s after: over", st().contest == CONTEST_NONE);
 
+    // ---- 15. (1.5.2) "the same station" from memory, or from what is on the air right now?
+    tune(91.1); j.onHdName("KDSC", now);
+    rdsNow(0x19C2, "", 0, ""); air(3, 20);
+    check("the station's own code on the air: the same station, now", st().same == SAME_YES && j.sameNow());
+    rdsNow(0xF000, "", 0, ""); air(3, 20);
+    check("another station's code: not now", st().same == SAME_NO && !j.sameNow());
+    air(65, 0);
+    check("that one faded away: the old verdict is back, but not 'now'", st().contest == CONTEST_NONE && st().same == SAME_YES && !j.sameNow());
+    rdsNow(0x19C2, "", 0, ""); air(3, 20);
+    check("the own code again: now", j.sameNow());
+
     printf(fails ? "%d of %d FAILED\n" : "all %d passed\n", fails ? fails : checks, checks);
     return fails;
 }

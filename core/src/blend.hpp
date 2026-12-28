@@ -212,7 +212,9 @@ static const long long SHORT_AHEAD_SPARE = RATE / 10;     // ask for what lies a
 static const long long SHORT_AHEAD_MIN = RATE;            // ... but never for less than 1 s
 // "The HD plays alone" (see the top of the file):
 static const long long ALONE_FIRST_GOOD = RATE * 2;       // the HD must have been good this long before it comes in
-static const long long ALONE_NET_FRAMES = RATE * 10;      // this much silence -> the other station's analog is given back
+static const long long ALONE_NET_FRAMES = RATE * 65;      // this much silence -> the other station's analog is given back
+                                                          // (1.5.2: only a backstop; it was 10 s. After 60 s without
+                                                          // usable HD mismatch.hpp ends this mode altogether)
 static const long long ALONE_NET_GOOD = RATE * 5;         // ... and the HD must then be good this long to return
 static const long long ALONE_LATENCY = RATE * 6 / 10;      // the HD alone plays this far behind live. More than the 0.3 s
                                                           // of UNALIGNED_LATENCY: nrsc5 hands its audio over in steps
@@ -257,7 +259,7 @@ public:
         hd_.assign(HD_RING * 2, 0);
         hdGood_.assign(HD_RING, 0);
         aWritten_ = 0; hdFrontier_ = 0; hdOldest_ = 0;
-        play_ = 0; restart_ = true;
+        play_ = 0; restart_ = true; fromProgram_ = false; unpinned_ = hd1Tapped_ = false;
         hdSign_ = 1.0f;
         state_ = ANALOG; ramp_ = 0; offset_ = 0; aligned_ = false;
         returns_ = 0; dwellUntil_ = 0; hdStreak_ = 0;
@@ -272,6 +274,7 @@ public:
     // The "unmatched HD" setting: play the HD even when it doesn't match the analog.
     void setUnmatchedPlaysHd(bool yes) {
         std::lock_guard<std::mutex> lock(m_);
+        if (foreign_ && yes != unmatchedPlaysHd_) pin(!yes);         // 1.5.2: the setting changed: it decides again
         unmatchedPlaysHd_ = yes;
     }
 
@@ -291,7 +294,28 @@ public:
     // Not cleared by reset() - engine.cpp sets it on every tune, like setSameStation.
     void setAnalogForeign(bool yes) {
         std::lock_guard<std::mutex> lock(m_);
+        // 1.5.2: with "stay on the analog" the analog starts out selected; HD1 can still be tapped.
+        if (yes != foreign_) { pinned_ = yes && !unmatchedPlaysHd_; unpinned_ = hd1Tapped_ = false; }
         foreign_ = yes;
+    }
+
+    // 1.5.2, the analog's own button: play the other station's analog (true), or the HD again (false:
+    // HD1 was tapped). Exists only while the analog is another station's; returns false when it isn't.
+    bool setAnalogPinned(bool yes) {
+        std::lock_guard<std::mutex> lock(m_);
+        if (!foreign_) return false;
+        pin(yes);
+        return true;
+    }
+    bool analogPinned() const {
+        std::lock_guard<std::mutex> lock(m_);
+        return pinned_;
+    }
+
+    // 1.5.2: is usable HD1 audio arriving - a second of it without a hole, and up to now?
+    bool hdGoodNow() const {
+        std::lock_guard<std::mutex> lock(m_);
+        return hdGoodRun_ >= RATE && hdFrontier_ >= aWritten_ - RATE;
     }
 
     // How far behind the newest analog the blend plays after a (re)start. FM: 0.3 s
@@ -388,14 +412,16 @@ public:
             size_t slot = (size_t)(f % (long long)ANALOG_RING);
             analog_[slot * 2] = 0; analog_[slot * 2 + 1] = 0;
         }
-        aWritten_ = frame; restart_ = true;
+        aWritten_ = frame; restart_ = true; fromProgram_ = false;
     }
 
     // The next read() starts afresh near the newest analog (after a program
     // switch back to HD1, or a change of the audio-source setting).
-    void restart() {
+    // fromProgram (1.5.2) = the listener was on another HD program: while the analog is another
+    // station's, HD1 then starts from silence and not from that station.
+    void restart(bool fromProgram = false) {
         std::lock_guard<std::mutex> lock(m_);
-        restart_ = true;
+        restart_ = true; fromProgram_ = fromProgram;
     }
 
     // Analog frames ready to play (for the audio player's pre-buffer).
@@ -779,6 +805,13 @@ private:
         return b0 - h > DIP_LEAD + reading ? GAP_NOT_YET : GAP_DIP_NOW;
     }
 
+    // 1.5.2: the analog selected (true), or HD1 again. Called with m_ held.
+    void pin(bool yes) {
+        if (yes) unpinned_ = hd1Tapped_ = false;
+        else if (pinned_) unpinned_ = hd1Tapped_ = true;
+        pinned_ = yes;
+    }
+
     // The decisions while the analog on this frequency is another station's
     // ("the HD plays alone", top of the file). Called with m_ held, once per read().
     // heardAnalog_ says what fills the place of the HD when it is not there: the other
@@ -791,19 +824,39 @@ private:
             dwellUntil_ = 0; returns_ = 0;
             dip_ = false;                                 // (build 43: a quick dip doesn't carry over into these rules)
         }
+        if (resume && !fromProgram_) {                    // 1.5.2: the source is Auto again: the analog until the HD has synced
+            heardAnalog_ = true; aGain_ = 1.0f; silentFrames_ = 0; needGood_ = ALONE_FIRST_GOOD; unpinned_ = hd1Tapped_ = false;
+        }
+        if (resume && fromProgram_ && foreign_ && !pinned_) {   // 1.5.2: back on HD1 from HD2...: not one frame of the other station
+            heardAnalog_ = false; aGain_ = 0.0f; silentFrames_ = 0; unpinned_ = false;
+        }
         const bool onHd = state_ == HD || state_ == TO_HD;
-        if (!foreign_ || !unmatchedPlaysHd_) {
-            // The contest is over - or the setting says "stay on analog": the analog plays.
+        if (!foreign_ || pinned_) {
+            // The contest is over - or the analog is selected (its button, or the setting "stay on
+            // the analog"): the analog plays.
             heardAnalog_ = true; rampStep_ = 1;
             if (state_ == HD) aGain_ = 1.0f;              // inaudible here (the HD has all the weight)
             if (onHd) {
-                startFade(TO_ANALOG, aligned_, offset_, foreign_ ? "the analog here is another station - staying on the analog"
+                startFade(TO_ANALOG, aligned_, offset_, foreign_ ? "the analog (another station) is selected"
                                                                    : "the analog is this station's again");
                 reversible_ = false;
             }
             // Back to the ordinary blend once the analog is fully there.
             if (!foreign_ && state_ == ANALOG && aGain_ == 1.0f) { alone_ = false; needGood_ = ALONE_FIRST_GOOD; }
             return;
+        }
+        if (unpinned_) {                                  // 1.5.2: HD1 was tapped while the analog was selected
+            unpinned_ = false;
+            if (!onHd) {
+                needGood_ = ALONE_FIRST_GOOD; silentFrames_ = 0;
+                if (state_ == TO_ANALOG && hdClean(play_ - offset_, UNALIGNED_CLEAN)) {
+                    state_ = TO_HD; st_.reason = "HD1 selected";   // tapped during the fade: it turns round
+                    return;
+                }
+                // The HD ready: a crossfade, below. Not ready: the analog fades out and the silence waits for
+                // it - the wrong station must not play on under HD1's name.
+                if (state_ != ANALOG || hdGoodRun_ < needGood_ || hdFrontier_ < aWritten_ - RATE) heardAnalog_ = false;
+            }
         }
         if (state_ == HD && heardAnalog_) {               // the crossfade from the other station is done:
             heardAnalog_ = false; aGain_ = 0.0f;          // from here the HD stands alone (inaudible switch, see above)
@@ -812,6 +865,7 @@ private:
             // A dropout ahead? The fast fade needs 0.125 s; we look 0.2 s ahead.
             if (!hdClean(play_ - offset_, UNALIGNED_CLEAN)) {
                 state_ = TO_ANALOG; reversible_ = false;
+                if (hd1Tapped_) heardAnalog_ = false;     // 1.5.2: the listener chose HD1: not back to the other station
                 if (heardAnalog_) { rampStep_ = 1; st_.toAnalog++; st_.reason = "dropout ahead"; }   // still coming from the other station
                 else { rampStep_ = ALONE_FAST; st_.silences++; st_.reason = "HD dropout - silence (the analog here is another station)"; }
             }
@@ -822,7 +876,7 @@ private:
         if (!heardAnalog_ && silentFrames_ >= ALONE_NET_FRAMES) {
             heardAnalog_ = true; needGood_ = ALONE_NET_GOOD;   // the safety net: aGain_ comes up over 0.5 s
             st_.toAnalog++;
-            st_.reason = "no HD for 10 s - back to the analog (another station)";
+            st_.reason = "no HD for a minute - back to the analog (another station)";
             return;
         }
         // The HD (again)? Only if it is arriving NOW: while the HD decoder is off ("Analog only",
@@ -861,6 +915,10 @@ private:
     int sameStation_ = SAME_UNKNOWN;                      // setSameStation
     // "The HD plays alone"
     bool foreign_ = false;                                // the analog is another station's (setAnalogForeign)
+    bool pinned_ = false;                                 // ... and it is selected (setAnalogPinned; only while foreign_)
+    bool unpinned_ = false;                               // ... HD1 was tapped: decideAlone() hasn't seen it yet
+    bool hd1Tapped_ = false;                              // ... and the fade to the HD may not turn back to the analog
+    bool fromProgram_ = false;                            // restart(): from another HD program
     float hdSign_ = 1.0f;                                 // 1.5.1: -1 = play the HD inverted (aligner: Status::inverted)
     bool alone_ = false;                                  // ... and decideAlone() is in charge
     bool heardAnalog_ = true;                             // what stands in for the HD: the analog (true) or silence

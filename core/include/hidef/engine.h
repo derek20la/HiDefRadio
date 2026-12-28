@@ -115,6 +115,10 @@ char *hidef_get_signal(void);
 // ---- programs, audio and the blend --------------------------------------------------------------
 
 void hidef_set_program(int program);        // 0 = HD1 ... 7 = HD8; fades over smoothly
+// 1.5.2: play the analog as a station of its own. Only while getSignal says analogProgram=1 (the analog on
+// this frequency is another station than the HD) and the source is Auto; else it returns false and changes
+// nothing. analogSelected=1 while it plays; hidef_set_program() goes back to an HD program (HD1 too).
+bool hidef_select_analog(void);
 int hidef_get_program(void);                // back to 0 on every tune
 
 // Copies up to `capacity` audio values (16-bit, stereo L R pairs, 44.1 kHz) into `out`. If

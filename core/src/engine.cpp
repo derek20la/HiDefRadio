@@ -33,6 +33,7 @@
 #include "drift.hpp"            // build 6: the dongle's clock vs the station's (clock correction)
 #include "hdsearch.hpp"         // build 9: the HD search rests on a station without HD
 #include "stationid.hpp"        // build 10: whose station is this? (RDS codes, call letters, the audio)
+#include "mismatch.hpp"         // 1.5.2: when does the analog get a button of its own?
 #include "iqrecord.hpp"         // 1.3 (build 34): IQ recording - the samples, as they come, into a file
 #include "gainscan.hpp"         // 1.5.2 S2: the auto-gain at tune (gainburst.hpp, gaintable.hpp)
 #include "gainstage2.hpp"       // 1.5.2 S3: stage 2, one decoded check after the lock
@@ -618,6 +619,9 @@ static std::atomic<int> g_sameStation{blend::SAME_UNKNOWN};
 static ident::Judge g_ident;
 static std::atomic<int> g_contest{ident::CONTEST_NONE};
 static std::atomic<bool> g_foreign{false};
+// 1.5.2 (mismatch.hpp): the same without RDS, from the aligner's attempts alone, and when a mismatch ends.
+// Under g_rdsMutex, like g_ident.
+static mismatch::Detector g_mismatch;
 
 static std::atomic<int> g_fmLoadPct{0};                   // demodulator: processor time, % of real time
 static std::atomic<int> g_hdLoadPct{0};                   // 11d: nrsc5's own decode, the same measure (for comparison)
@@ -793,7 +797,11 @@ static blend::Blender g_blend;
 // Called on the streaming thread (every block, and on the HD station-name event) and on the
 // engine thread (after an alignment attempt). Needs g_rdsMutex FREE: it takes it, then the
 // aligner's and the blend's locks one at a time - all three are leaf locks.
+// 1.5.2: g_applyMutex lets one thread at a time through, so an older answer can't reach the blend after
+// a newer one. It is taken before those three and never while holding one of them, or g_audioMutex.
+static std::mutex g_applyMutex;
 static void applyIdentity() {
+    std::lock_guard<std::mutex> one(g_applyMutex);
     ident::Status id;
     {
         std::lock_guard<std::mutex> lock(g_rdsMutex);
@@ -803,8 +811,16 @@ static void applyIdentity() {
     // "Another station" changes what is HEARD only when it is confirmed - or, by the rule
     // since M12, when two different sure calls stand against each other and the aligner
     // has given up finding a match.
-    const bool foreign = id.contest == ident::CONTEST_CONFIRMED
+    const bool byRds = id.contest == ident::CONTEST_CONFIRMED
                       || (id.contest != ident::CONTEST_NONE && id.strong && g_align.status().state == 3);
+    // 1.5.2: ... or, with no RDS at all, when the aligner has found nothing alike for long enough.
+    const bool selected = g_program.load() == 0 && g_blend.analogPinned();
+    bool foreign;
+    {
+        std::lock_guard<std::mutex> lock(g_rdsMutex);
+        foreign = g_mismatch.decide(byRds, g_ident.sameNow(), selected);
+    }
+    if (g_audioSource.load() != SOURCE_AUTO) foreign = false;   // 1.5.2: the blend and the button are Auto's
     if (g_sameStation.exchange(id.same) != id.same) {
         g_blend.setSameStation(id.same);
         LOGI("Same station? %s", id.same == blend::SAME_YES ? "yes" : id.same == blend::SAME_NO ? "NO - the analog is another station's" : "can't tell");
@@ -814,7 +830,7 @@ static void applyIdentity() {
              id.otherName.empty() ? "" : ": ", id.otherName.c_str());
     if (g_foreign.exchange(foreign) != foreign) {
         g_blend.setAnalogForeign(foreign);
-        LOGI("Blend: %s", foreign ? "the analog here is another station - the HD plays alone" : "the analog is this station's - the ordinary blend");
+        LOGI("Blend: %s", foreign ? "the analog here is another station - the HD plays alone" : "no other station's analog (any more) - the ordinary blend");
     }
 }
 
@@ -1018,6 +1034,7 @@ static void demodAnalog(const unsigned char *buf, uint32_t len) {
     // Its clock is the samples' own time, so a recording gives the same answers every run.
     {
         const double tNow = (double)g_iqBlockStart / SAMPLE_RATE;
+        const bool hdGood = g_blend.hdGoodNow();         // 1.5.2 (its own lock: before ours)
         std::lock_guard<std::mutex> lock(g_rdsMutex);
         if (g_fm.rds().serial() != g_rdsSerial) {
             g_rdsSerial = g_fm.rds().serial();
@@ -1028,6 +1045,7 @@ static void demodAnalog(const unsigned char *buf, uint32_t len) {
             g_rds = now;
         }
         g_ident.tick(tNow, g_fm.rds().lately());
+        g_mismatch.tick(tNow, g_rds.piOk, hdGood);
     }
     applyIdentity();                                  // (outside g_rdsMutex)
     if (g_audioSource.load() == SOURCE_ANALOG) g_audioCv.notify_one();
@@ -2665,6 +2683,7 @@ char *hidef_start_stream(int freqHz, int gainTenthsDb, const hidef_gain_record *
     {   // M12: no RDS of the old station; step 2: no "same station?" verdict either
         std::lock_guard<std::mutex> lock(g_rdsMutex);
         g_rds = rds::Status(); g_hdCall.clear(); g_sameCall.clear();
+        g_mismatch.newTune();                // 1.5.2
         g_ident.newTune();                   // build 10 (keeps the FCC list and the logo's owner, both set before the tune)
     }
     g_sameStation = blend::SAME_UNKNOWN;
@@ -2982,8 +3001,7 @@ char *hidef_get_status(void) {
 // still waiting in the ring plays to the end, fading out over its last 20 ms;
 // the new program's audio is added right after it, fading in (see pushAudio).
 // No gap, no click.
-void hidef_set_program(int program) {
-    if (program < 0 || program >= MAX_PROGRAMS) return;
+static void switchProgram(int program) {
     std::lock_guard<std::mutex> lock(g_audioMutex);   // same lock pushAudio checks under
     if (program == g_program) return;
 
@@ -3005,10 +3023,26 @@ void hidef_set_program(int program) {
     // (its play position is stale) and fades in; off to HD2+ -> the HD ring is
     // empty (pushAudio skipped HD1) and fills with the new program at once.
     if (g_audioSource.load() == SOURCE_AUTO) {
-        if (program == 0) { g_blend.restart(); g_sourceFadeLeft = FADE_VALUES; }
+        if (program == 0) { g_blend.restart(true); g_sourceFadeLeft = FADE_VALUES; }
         else g_ringRead = g_ringWrite = g_ringCount = 0;
     }
     LOGI("Selected program %s (faded %zu values)", hdName(program).c_str(), n);
+}
+
+void hidef_set_program(int program) {
+    if (program < 0 || program >= MAX_PROGRAMS) return;
+    // 1.5.2: any HD program ends "the analog is selected". Before the switch: with the analog selected
+    // g_program is 0 already, so a tap on HD1 changes nothing there.
+    if (g_blend.analogPinned() && g_blend.setAnalogPinned(false)) LOGI("The analog is no longer selected");
+    switchProgram(program);
+}
+
+// 1.5.2: the analog's own button. It plays through the blend, in place of HD1, and the HD goes on decoding.
+bool hidef_select_analog(void) {
+    if (g_audioSource.load() != SOURCE_AUTO || !g_blend.setAnalogPinned(true)) return false;
+    LOGI("Selected the analog (another station)");
+    switchProgram(0);
+    return true;
 }
 
 // Kotlin (RadioEngine): external fun getProgramNative(): Int - the program being played
@@ -3241,6 +3275,13 @@ char *hidef_get_signal(void) {
         ident::Status id;
         { std::lock_guard<std::mutex> lock(g_rdsMutex); sameCall = g_sameCall; hdName = g_hdCall; id = g_ident.status(); }
         const bool fm = g_mode == NRSC5_MODE_FM;
+        // 1.5.2: analogProgram = the analog here is another station with a button of its own (Auto only);
+        // analogSelected = and it is what plays.
+        bool hdSeen;
+        { std::lock_guard<std::mutex> lock(g_rdsMutex); hdSeen = g_mismatch.hdSeen(); }
+        const bool button = fm && src == SOURCE_AUTO && hdSeen && g_foreign.load();
+        out += std::string("analogProgram=") + (button ? "1" : "0") + "\n";
+        out += std::string("analogSelected=") + (button && g_program.load() == 0 && g_blend.analogPinned() ? "1" : "0") + "\n";
         out += "hdSame=" + std::to_string(fm ? g_sameStation.load() : 0) + "\n";
         out += "hdSameCall=" + clean(sameCall) + "\n";
         out += "hdOtherName=" + clean(hdName) + "\n";
@@ -3737,7 +3778,11 @@ void hidef_set_audio_source(int source) {
         g_align.skipAnalogTo(frame);
         g_blend.skipAnalogTo(frame);
     }
-    if (wanted == SOURCE_AUTO) g_blend.restart();        // play from the newest analog, blend afresh
+    if (wanted == SOURCE_AUTO) {
+        { std::lock_guard<std::mutex> lock(g_rdsMutex); g_mismatch.enterAuto(); }   // 1.5.2
+        g_blend.restart();                               // play from the newest analog, blend afresh
+    }
+    {
     std::lock_guard<std::mutex> lock(g_audioMutex);
     g_audioSource = wanted;
     g_fmRingRead = g_fmRingWrite = g_fmRingCount = 0;    // both rings start fresh: no stale audio
@@ -3749,6 +3794,14 @@ void hidef_set_audio_source(int source) {
         g_fmQuietDb = -99.0f;                            // 9k
         g_fmPilot = 0; g_fmPilotLevel = 0.0f; g_fmStereo = 0.0f;   // 11b
         g_amLocked = 0; g_amCarrierDb = -99.0f; g_amSnrDb = -99.0f; g_amPilot = 0; g_amStereo = 0.0f;   // build 18
+    }
+    }
+    // 1.5.2: the analog's button is Auto's. After g_audioSource is set: from then on applyIdentity() can't
+    // bring it back (a contest by RDS is there again as soon as the source is Auto).
+    if (before == SOURCE_AUTO) {
+        std::lock_guard<std::mutex> one(g_applyMutex);
+        { std::lock_guard<std::mutex> lock(g_rdsMutex); g_mismatch.leaveAuto(); }
+        g_foreign = false; g_blend.setAnalogForeign(false);
     }
     LOGI("Audio source: %s", wanted == SOURCE_ANALOG ? "analog" : wanted == SOURCE_AUTO ? "auto (blend)" : "HD");
 }
@@ -3862,7 +3915,14 @@ int hidef_measure_alignment(void) {
     if (g_mode == NRSC5_MODE_FM) {   // Build 10: every attempt, accepted or not, is evidence for "is this the HD's own analog?"
         {
             std::lock_guard<std::mutex> lock(g_rdsMutex);
-            g_ident.onAlign(r.accepted, r.corr, r.hdCover, (double)g_iqPos.load() / SAMPLE_RATE);
+            const double t = (double)g_iqPos.load() / SAMPLE_RATE;
+            g_ident.onAlign(r.accepted, r.corr, r.hdCover, t);
+            if (g_audioSource.load() == SOURCE_AUTO) {   // 1.5.2
+                mismatch::Try x;
+                x.t = t; x.accepted = r.accepted; x.fullSearch = !r.usedHint; x.corr = r.corr; x.hdCover = r.hdCover;
+                x.quietDb = g_fmQuietDb.load(); x.analogDb = r.analogDb; x.hdDb = r.hdDb; x.peakDb = g_peakDbfs.load();
+                g_mismatch.onTry(x);
+            }
         }
         applyIdentity();
     }

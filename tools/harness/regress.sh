@@ -100,6 +100,7 @@ run drifttest  "$B/drifttest"
 run amtest     "$B/amtest"
 run identtest  "$B/identtest" "$HERE/../../app/src/main/assets/stations/fm.txt"
 run pstest     "$B/pstest"
+run mismatchtest "$B/mismatchtest"
 run gaintest   "$B/gaintest" "$KMZT" "$XEKA" "$KKLQ" "$KOST" "$Z90"
 # gaintest's AM twin (build 42): the AM auto-gain's HD figure over each AM recording.
 run amgaintest "$B/amgaintest" "$KMZT" "$XEKA" "$XEKA1410" "$KBRT"

@@ -250,6 +250,8 @@ struct Result {
                                   // (0 ... 1; the rest was missing or zero-filled by nrsc5). A failed
                                   // attempt only says "these are two different programmes" when the HD
                                   // was really there - stationid.hpp looks at this before it believes one.
+    float analogDb = -99, hdDb = -99;   // 1.5.2: the loudness of the compared analog and of the searched HD
+                                  // (its real audio), dBFS; set on failed attempts too (mismatch.hpp)
     bool  weak = false;           // r was below ACCEPT_CORR (a candidate; see ACCEPT_WEAK). With
                                   // `accepted` it was accepted as part of a cluster of `cluster` results.
     int   cluster = 0;            // candidates in one place at this measurement (0 = not looked at)
@@ -449,6 +451,14 @@ public:
     // Background thread: try a measurement if it's time and there is enough audio.
     // Returns true when a measurement was made (accepted or not) -> caller may log it.
     bool measure(Result &out) {
+        float analogDb = -99, hdDb = -99;
+        if (!attempt(out, analogDb, hdDb)) return false;
+        out.analogDb = analogDb; out.hdDb = hdDb;
+        return true;
+    }
+
+private:
+    bool attempt(Result &out, float &analogDb, float &hdDb) {
         std::vector<float> tmpl, region, envA, envH;
         long long a0, s0, corr;
         bool usedHint = false;
@@ -485,8 +495,13 @@ public:
             // How much of the HD stretch [v0, v1) is real audio? (10 ms pieces whose
             // energy is exactly zero are ones nrsc5 filled in, or that never came.)
             long long bins = 0, live = 0;
+            double sumA = 0, sumH = 0; long long binsA = 0;     // 1.5.2: the levels, before any match is looked for
             for (long long f = v0 / ENV_FRAMES * ENV_FRAMES; f + ENV_FRAMES <= v1; f += ENV_FRAMES, bins++)
-                if (envH_[(size_t)(f / ENV_FRAMES) % envLen_] > 0.f) live++;
+                if (const float e = envH_[(size_t)(f / ENV_FRAMES) % envLen_]; e > 0.f) { live++; sumH += e; }
+            for (long long f = a0; f + ENV_FRAMES <= a0 + La; f += ENV_FRAMES, binsA++)
+                sumA += envA_[(size_t)(f / ENV_FRAMES) % envLen_];
+            if (sumA > 0) analogDb = (float)(10.0 * std::log10(sumA / (double)binsA));
+            if (sumH > 0) hdDb = (float)(10.0 * std::log10(sumH / (double)live));
             cover = bins > 0 ? (float)live / (float)bins : 0.f;
         }
         // ---- 1. coarse: 2,756 Hz, FFT cross-correlation, normalised ----
@@ -545,7 +560,6 @@ public:
         return finish(out, offsetFrames, offsetFine, a0, rFine, corr, accepted, usedHint, gainDb, cover, weak, sign);
     }
 
-private:
     static std::vector<float> histTaps() { return fm::designLowpass(FRAME_RATE, 4200, 5400, 45); }
 
     // Estimated error of the HD anchor (frames): true run start = anchor + correction.
