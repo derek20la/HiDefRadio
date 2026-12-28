@@ -158,6 +158,8 @@ RECENT_CALLS = [
     # spells KLXM, which the app called "unconfirmed" because the list still said KRCD.
     (10390, "KRCD", "KLXM", "2026-08", "Barrett Media 2026-08-04"),
     (9830,  "KRCV", "KLXO", "2026-08", "Barrett Media 2026-08-04"),
+    # Changed 2026-10-30 and back within days; the FCC page still shows the short-lived call.
+    (1260,  "KKAR", "KMZT", "2026-11", "heard on the air"),
 ]
 
 def apply_recent_calls(rows):
@@ -185,6 +187,7 @@ def main():
     os.makedirs(out_dir, exist_ok=True)
     fm, am = build_fm(fm_in), build_am(am_in)
     apply_recent_calls(fm)
+    apply_recent_calls(am)
     head = "# HiDef Radio station list - source: FCC %s Query (public domain) - date %s - stations %d\n"
     write(fm, os.path.join(out_dir, "fm.txt"), head % ("FM", day, len(fm)) +
           "# @frequency in 10 kHz, then call|service|class|H=HD|city|state|country|lat|lon|ERP kW|HAAT m\n",
