@@ -163,6 +163,7 @@ struct RadioPane: View {
                     .padding(.horizontal, -RadioPane.margin)
             }
             Text(footer)
+                .accessibilityHidden(footer == " ")
                 .font(.caption)
                 .foregroundStyle(.tertiary)
                 .lineLimit(1)
@@ -190,9 +191,11 @@ struct RadioPane: View {
             Spacer(minLength: 0)
             Button { radio.step(-1) } label: { Image(systemName: "chevron.left") }
                 .help("One channel down")
+                .accessibilityLabel("Frequency down one channel")   // 1.5.2: VoiceOver said "Back"
             vfdButton
             Button { radio.step(+1) } label: { Image(systemName: "chevron.right") }
                 .help("One channel up")
+                .accessibilityLabel("Frequency up one channel")     // ("Forward")
             Spacer(minLength: 0)
             // 2e-3: ⏸ / ▶ (Android 9h: in the VFD row) - ⏸ while the sound plays, ▶ while paused
             // or off (▶ then starts the radio). Pause keeps the station running; Stop lets go.
@@ -206,6 +209,7 @@ struct RadioPane: View {
                         .frame(width: RadioPane.narrowButton)
                 }
                 .help(playing ? "Pause" : "Play")
+                .accessibilityLabel(playing ? "Pause the radio" : "Play the radio")
                 // Build 75 (Derek: "as is standard for all computers"): Space = play / pause, as in
                 // Music, QuickTime and the Mac's other media apps - it was Start / Stop (on the
                 // button below), which let go of the dongle. Space while off starts the radio, as
@@ -219,6 +223,7 @@ struct RadioPane: View {
                     Text(radio.isOn ? "Stop" : "Start")
                         .frame(width: RadioPane.wideButton)
                 }
+                .accessibilityLabel(radio.isOn ? "Stop the radio" : "Start the radio")
             }
         }
         .controlSize(.large)
@@ -249,7 +254,7 @@ struct RadioPane: View {
                 if inside { NSCursor.pointingHand.push() } else { NSCursor.pop() }
             }
             .help("Click to type a station (⌘L)")
-            .accessibilityLabel("\(Radio.frequencyText(radio.displayFreqHz)). Click to type a station.")
+            .accessibilityLabel("Station frequency, \(Radio.frequencyText(radio.displayFreqHz))")   // (the tooltip says what it does)
             .popover(isPresented: Binding(get: { radio.stationEntry != nil },
                                           set: { if !$0 { radio.stationEntry = nil } }),
                      arrowEdge: .bottom) {
@@ -340,6 +345,7 @@ struct RadioPane: View {
                         .frame(width: RadioPane.wideButton)
                 }
                 .help("Settings")
+                .accessibilityLabel("Settings")                 // 1.5.2: VoiceOver said "Gear Shape"
             }
             .controlSize(.large)
         }
@@ -366,6 +372,9 @@ struct RadioPane: View {
                 }
                 .buttonStyle(ProgramButtonStyle(selected: p.number == radio.program))
                 .help(labels[i].isEmpty ? "HD\(p.number + 1)" : "HD\(p.number + 1) · \(labels[i])")
+                // 1.5.2: which one plays was only its colour; and the name also when it isn't shown.
+                .accessibilityLabel(labels[i].isEmpty ? "HD\(p.number + 1)" : "HD\(p.number + 1), \(labels[i])")
+                .accessibilityAddTraits(p.number == radio.program ? .isSelected : [])
                 .contextMenu {
                     Button("Rename…") {
                         renaming = .program(radio.freqHz, p, current: labels[i])
@@ -393,6 +402,7 @@ struct RadioPane: View {
                     .frame(width: RadioPane.narrowButton)
             }
             .help(recorder.recording ? "Stop recording" : "Record")
+            .accessibilityLabel(recorder.recording ? "Stop recording" : "Record")   // 1.5.2: not just "Stop"
         }
     }
 
@@ -407,6 +417,7 @@ struct RadioPane: View {
                 Text(recorder.iqOnly && limit > 0 ? "\(elapsed) / \(Recorder.clock(Int64(limit)))" : elapsed)
                     .font(.callout.monospacedDigit())
                     .foregroundStyle(.red)
+                    .accessibilityLabel("Recording time \(elapsed)")
             }
         }
     }
@@ -497,6 +508,8 @@ struct RadioPane: View {
                 .resizable()
                 .interpolation(.high)
                 .scaledToFit()
+                // (the small logo is there only while the big picture is album art)
+                .accessibilityLabel(radio.smallLogo != nil ? "Album art" : "Station picture")
             if scrolls {
                 shown.frame(maxWidth: .infinity).frame(height: 320)
             } else {
@@ -516,6 +529,7 @@ struct RadioPane: View {
                         .interpolation(.high)
                         .scaledToFit()
                         .frame(width: 44, height: 44)
+                        .accessibilityLabel("Station logo")
                 }
                 Text(stationName.isEmpty ? " " : stationName).font(.title.bold())
                 Spacer()
@@ -529,11 +543,12 @@ struct RadioPane: View {
                 }
                 .buttonStyle(.plain)
                 .help(isFavorite ? "Remove from favorites" : "Add to favorites")
+                .accessibilityLabel(isFavorite ? "Remove from favorites" : "Add to favorites")   // 1.5.2: not "black star"
             }
             // 2e-3: why it's silent, under the station name (Android 9h's status hint,
             // hint_paused) - only while paused.
             if radio.paused {
-                Text("⏸ Paused").foregroundStyle(.secondary)
+                Text("⏸ Paused").foregroundStyle(.secondary).accessibilityLabel("Paused")
                 // Build 75 (gap 7; Android 9h: hint_stops_in under hint_paused): how long until
                 // Settings' "Stop the radio after pausing for" stops it - in whole minutes, rounded
                 // up, never "0 min" (as MainActivity). Counted down once a second (TimelineView:
@@ -545,9 +560,13 @@ struct RadioPane: View {
                     }
                 }
             }
+            // (an empty line only keeps its place - VoiceOver skips it)
             Text(programLine.isEmpty ? " " : programLine).foregroundStyle(.secondary)
+                .accessibilityHidden(programLine.isEmpty)
             Text(song.title.isEmpty ? " " : song.title).font(.title3)
+                .accessibilityHidden(song.title.isEmpty)
             Text(song.artist.isEmpty ? " " : song.artist).foregroundStyle(.secondary)
+                .accessibilityHidden(song.artist.isEmpty)
         }
     }
 
@@ -560,6 +579,7 @@ struct RadioPane: View {
         return Button { withAnimation { detailsOpen.toggle() } } label: {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text("●").foregroundStyle(RadioPane.color(line.tone))
+                    .accessibilityHidden(true)                  // 1.5.2: the line says it in words
                 // Build 77 (Derek: the smaller lines all one size): 13 pt, as the program line,
                 // the artist, "⏸ Paused" and the red line - it was 12 (.callout). The digits
                 // stay fixed-width, so the numbers don't jiggle as they change.
@@ -581,6 +601,7 @@ struct RadioPane: View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             Image(systemName: "exclamationmark.triangle.fill")
                 .foregroundStyle(RadioPane.color(.holding))
+                .accessibilityLabel("Warning")
             Text(notice.text)
             Button(notice.button) { radio.listenToOtherStation() }
                 .controlSize(.small)
@@ -714,6 +735,8 @@ struct StationEntry: View {
     let radio: Radio
     @FocusState private var focused: Bool
     @State private var text = ""
+    /// 1.5.2: the popup's own window, once it is in one (ready()).
+    @State private var window: NSWindow?
     /// Build 74: why the last try wasn't a station of the region (Android's bad_frequency Toast).
     @State private var problem: String?
 
@@ -723,6 +746,7 @@ struct StationEntry: View {
                 TextField("95.5 or 1260", text: $text)
                     .frame(width: 140)
                     .focused($focused)
+                    .accessibilityLabel("FM in MHz or AM in kHz")   // (the popup is "Station frequency": ready())
                     .onSubmit(tune)                 // Return (not also a default button: it would tune twice)
                     .onChange(of: text) { problem = nil }
                 Button("Tune", action: tune)
@@ -738,21 +762,42 @@ struct StationEntry: View {
         .padding(12)
         .onAppear {
             text = radio.stationEntry ?? ""         // "" - or the digit typed into the window
-            focused = true
-            // Focusing selects the whole text; put the cursor at its end instead (a moment later,
-            // once the field editor has it).
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
-                if let editor = NSApp.keyWindow?.firstResponder as? NSTextView {
-                    editor.setSelectedRange(NSRange(location: editor.string.utf16.count, length: 0))
-                }
-            }
+        }
+        .background(WindowReader { found in
+            guard let found, found !== window else { return }
+            Task { await ready(found) }                 // (not during the view update)
+        })
+    }
+
+    /// 1.5.2: the keyboard goes to the field once the popup's window is on the screen. Asked for in
+    /// onAppear - before that - it was sometimes lost: the radio window kept the keyboard, and
+    /// VoiceOver found nothing to type into (mostly after another window had been used).
+    private func ready(_ popup: NSWindow) async {
+        window = popup
+        // What VoiceOver says first: "In Station frequency popover" - without a name of its own the
+        // popup went by the field's gray example, "In 95.5 or 1260 popover".
+        popup.setAccessibilityLabel("Station frequency")
+        popup.setAccessibilityTitle("Station frequency")
+        for _ in 0..<50 where !popup.isVisible {
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        guard popup.isVisible else { return }           // (closed again already)
+        popup.makeKey()
+        focused = true
+        // Focusing selects the whole text; put the cursor at its end instead (a moment later, once
+        // the field editor has it) - in this window, never in another one's field.
+        try? await Task.sleep(for: .milliseconds(50))
+        if let editor = popup.firstResponder as? NSTextView {
+            editor.setSelectedRange(NSRange(location: editor.string.utf16.count, length: 0))
         }
     }
 
     private func tune() {
         guard let hz = Radio.parseFrequency(text) else {
             NSSound.beep()
-            problem = FmBand.current().badFrequencyText       // "Enter FM 87.75–107.9 MHz, or AM ..."
+            let why = FmBand.current().badFrequencyText       // "Enter FM 87.75–107.9 MHz, or AM ..."
+            problem = why
+            AccessibilityNotification.Announcement(why).post()  // 1.5.2: VoiceOver reads it too
             return
         }
         radio.stationEntry = nil                    // closes the popup
@@ -1006,6 +1051,12 @@ struct FavoritesStrip<Menu: View>: View {
                     FavoriteTile(favorite: f, logo: radio.favoriteLogos[f.key], playing: i == playing)
                         .onTapGesture { radio.tuneFavorite(f) }
                         .help("\(f.freqText) · \(f.title)")
+                        // For VoiceOver a tile is one button, "its name, 101.1 HD1" - it was three
+                        // texts, and nothing said that it can be pressed or which one is playing.
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel("\(f.title), \(f.freqText)")
+                        .accessibilityAddTraits(i == playing ? [.isButton, .isSelected] : .isButton)
+                        .accessibilityAction { radio.tuneFavorite(f) }
                         .contextMenu { menu(i, f) }
                         .draggable(f.key)
                         .dropDestination(for: String.self) { keys, _ in
@@ -1132,6 +1183,7 @@ struct RenameSheet: View {
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             TextField(request.placeholder, text: $text)
+                .accessibilityLabel("Name")
                 .onSubmit { done(text) }
                 .onChange(of: text) { _, t in
                     if t.count > ProgramNames.maxLength { text = String(t.prefix(ProgramNames.maxLength)) }
@@ -1162,13 +1214,15 @@ struct DetailsPane: View {
                                 soundMs: radio.soundMs, watch: radio.gainWatch, nowMs: Radio.nowMs(), rbds: radio.rbds)
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
-                Text("Signal details").font(.headline)
+                Text("Signal details").font(.headline).accessibilityAddTraits(.isHeader)
                 Grid(alignment: .topLeading, horizontalSpacing: 16, verticalSpacing: 4) {
                     ForEach(rows.indices, id: \.self) { i in
                         GridRow {
                             Text(rows[i].name)
                                 .foregroundStyle(.secondary)
+                                .accessibilityHidden(true)      // (read with its value)
                             Text(rows[i].value)
+                                .accessibilityLabel("\(rows[i].name), \(rows[i].value)")
                                 .foregroundStyle(rows[i].warning ? Color.red : Color.primary)
                                 .fixedSize(horizontal: false, vertical: true)
                                 .textSelection(.enabled)

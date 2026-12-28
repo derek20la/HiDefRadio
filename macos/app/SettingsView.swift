@@ -172,6 +172,7 @@ struct SettingsView: View {
                         }
                     }
                     Button("Look again") { Task { await look() } }
+                        .accessibilityLabel("Look again for dongles")
                 } else {
                     TextField("Server", text: $tcpServer, prompt: Text("192.168.1.20:1234"))
                     recentServerList                    // build 94: always there
@@ -223,8 +224,10 @@ struct SettingsView: View {
                         .pickerStyle(.menu)
                         ControlGroup {
                             Button { moveGain(-1) } label: { Image(systemName: "minus") }
+                                .accessibilityLabel("Gain one step down")      // 1.5.2: VoiceOver said "Remove"
                                 .disabled(stepIndex <= 0)
                             Button { moveGain(+1) } label: { Image(systemName: "plus") }
+                                .accessibilityLabel("Gain one step up")        // ("Add")
                                 .disabled(stepIndex >= steps.count - 1)
                         }
                         .fixedSize()
@@ -399,6 +402,7 @@ struct SettingsView: View {
                     Text("IQ (the raw samples from the tuner)").tag(Recorder.What.iq.rawValue)
                     Text("Audio and IQ").tag(Recorder.What.both.rawValue)
                 }
+                .accessibilityLabel("The Record button records")
                 LabeledContent("Recordings folder") {
                     Text(folderText)
                         .lineLimit(1)
@@ -407,7 +411,9 @@ struct SettingsView: View {
                 }
                 HStack {
                     Button("Choose…") { chooseRecordingsFolder() }
+                        .accessibilityLabel("Choose the recordings folder")
                     Button("Show in Finder") { showRecordingsFolder() }
+                        .accessibilityLabel("Show the recordings folder in Finder")
                     if !recFolder.isEmpty {
                         Button("Use ~/Music/HiDef Radio") { recFolder = "" }
                     }
@@ -500,12 +506,14 @@ struct SettingsView: View {
                 }
                 LabeledContent("Open-source licenses") {
                     Button("Show…") { aboutPage = .licenses }
+                        .accessibilityLabel("Show the open-source licenses")
                 }
                 Text("nrsc5, librtlsdr, libusb, FFTW, FAAD2, DSEG font")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 LabeledContent("Privacy policy") {
                     Button("Show…") { aboutPage = .privacy }
+                        .accessibilityLabel("Show the privacy policy")
                 }
                 Text("Collects nothing.")
                     .font(.caption)

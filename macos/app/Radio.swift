@@ -304,6 +304,7 @@ final class Radio {
         isOn = false
         retuning = false
         problem = text
+        AccessibilityNotification.Announcement(text).post()     // 1.5.2: VoiceOver says why it didn't start
         stopTimer()
         log.error("\(text, privacy: .public)")
     }
