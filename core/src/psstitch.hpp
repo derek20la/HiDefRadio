@@ -42,6 +42,10 @@
 //     Some stations now and then start a message, stop after two frames and start it over: a
 //     pair of frames straight after the same pair is kept once.
 //     (Left as it is: an ad after EVERY round of the song can't be told from one message.)
+//  8. A station may break off a round early, and when that is the first round heard, the line
+//     lacks its end. With one frame missing the line would stay like that (one miss, then a hit,
+//     every round). So: a frame that is not in the message, twice at the same place and followed
+//     by the frame that was due there, is put in. (With two or more missing, step 5 starts again.)
 //
 // What it cannot know: whether two 8-character pieces with no space between them belong to
 // one word. "Bell Biv" + "Devoe ON" are two words, "99.3 EXI" + "TOS TODO" is one ("EXITOS").
@@ -111,6 +115,21 @@ private:
         if ((int)kept_.size() > MAX_KEPT) kept_.pop_front();
         if (!cycle_.empty()) {
             const int n = (int)cycle_.size(), next = (pos_ + 1) % n;
+            // Step 8: the last frame was a miss, and now comes the one that was due in its place. So
+            // the last one didn't replace it, it is an extra frame - after the second time it goes in.
+            if (misses_ == 1 && cycle_[pos_] == f) {
+                const Frame x = kept_[kept_.size() - 2];
+                if (n < MAX_CYCLE && votesFor(pos_, x) >= 2) {
+                    for (auto &v : votes_[pos_]) if (v.first == x) { v.second = 0; break; }
+                    // before the first frame = after the last one: put it there, the start stays
+                    const int slot = pos_ == 0 ? n : pos_;
+                    cycle_.insert(cycle_.begin() + slot, x);
+                    votes_.insert(votes_.begin() + slot, {{x, 2}});
+                    if (slot == pos_) pos_++;
+                    makeText();
+                }
+                vote(pos_, f); misses_ = 0; return;
+            }
             int at = cycle_[next] == f ? next : -1;                    // where we are in the message
             for (int k = 0; k < n && at < 0; k++) if (cycle_[k] == f) at = k;
             if (at >= 0) { pos_ = at; vote(at, f); misses_ = 0; return; }
