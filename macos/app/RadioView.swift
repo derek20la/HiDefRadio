@@ -157,14 +157,17 @@ struct RadioPane: View {
             // in the first, so only the rest decides.)
             ViewThatFits(in: .vertical) {
                 below(scrolls: false)
-                ScrollView(.vertical) { below(scrolls: true) }
+                // 1.5.2: out to the pane's edges, the content in by as much - so this ScrollView
+                // doesn't cut off the favorites' arrows, which are in the pane's margin.
+                ScrollView(.vertical) { below(scrolls: true).padding(.horizontal, RadioPane.margin) }
+                    .padding(.horizontal, -RadioPane.margin)
             }
             Text(footer)
                 .font(.caption)
                 .foregroundStyle(.tertiary)
                 .lineLimit(1)
         }
-        .padding(16)
+        .padding(RadioPane.margin)
         .sheet(item: $renaming) { request in                    // 2e-1 / 68: Rename…
             RenameSheet(request: request) { name in
                 if let name {
@@ -226,6 +229,8 @@ struct RadioPane: View {
     static let narrowButton: CGFloat = 20
     static let wideButton: CGFloat = 36
     static let buttonGap: CGFloat = 8
+    /// The room round the pane's content; the favorites' arrows are in it (FavoritesStrip).
+    static let margin: CGFloat = 16
 
     /// Build 68: the VFD is how you type a station - Android's "tap the frequency display to type
     /// in a station" (the field row under it is gone: ~40 pt more for the album art at the smallest
@@ -415,43 +420,14 @@ struct RadioPane: View {
     /// 2e-1: the favorites strip (MainActivity.updatePresets, the tablet's preset_scroll): one tile
     /// per favorite in a row that scrolls sideways - click = tune (frequency AND program), drag a
     /// tile onto another's place = move it there (13a), right-click = Rename… / Delete (Android's
-    /// hold menu). No favorites yet: the hint instead.
+    /// hold menu) - FavoritesStrip. No favorites yet: the hint instead.
     @ViewBuilder private var favoritesRow: some View {
         if radio.favorites.isEmpty {
             Text("No favorites yet. Click ☆ next to the station name to add one.")
                 .font(.body)                                    // build 77: 13 pt, as the other lines (was 12)
                 .foregroundStyle(.secondary)
         } else {
-            let playing = currentFavorite
-            ScrollViewReader { scroller in
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        ForEach(Array(radio.favorites.enumerated()), id: \.element.key) { i, f in
-                            FavoriteTile(favorite: f, logo: radio.favoriteLogos[f.key], playing: i == playing)
-                                .id(f.key)
-                                .onTapGesture { radio.tuneFavorite(f) }
-                                .help("\(f.freqText) · \(f.title)")
-                                .contextMenu { favoriteMenu(i, f) }
-                                .draggable(f.key)
-                                .dropDestination(for: String.self) { keys, _ in
-                                    guard let key = keys.first,
-                                          let from = radio.favorites.firstIndex(where: { $0.key == key }) else { return false }
-                                    radio.moveFavorite(from: from, to: i)
-                                    return true
-                                }
-                        }
-                    }
-                    .padding(2)                                 // room for the playing tile's 2 pt edge
-                }
-                // When you switch to another favorite, make sure its tile can be seen - but only
-                // then, so you can still scroll freely (MainActivity's scrolledToIndex).
-                .onChange(of: playing >= 0 ? radio.favorites[playing].key : nil) { _, key in
-                    if let key { withAnimation { scroller.scrollTo(key, anchor: .center) } }
-                }
-                .onAppear {
-                    if playing >= 0 { scroller.scrollTo(radio.favorites[playing].key, anchor: .center) }
-                }
-            }
+            FavoritesStrip(radio: radio, playing: currentFavorite, menu: favoriteMenu)
         }
     }
 
@@ -959,6 +935,7 @@ struct WindowReader: NSViewRepresentable {
 /// Build 68 (Derek: the album art looked small next to the favorites in the smallest window):
 /// ~20 % smaller than Android's - 80 wide, the picture 40 tall, the letters a point smaller.
 struct FavoriteTile: View {
+    static let width: CGFloat = 80
     let favorite: Favorite
     let logo: NSImage?
     let playing: Bool
@@ -992,11 +969,111 @@ struct FavoriteTile: View {
                 .opacity(0.7)
         }
         .padding(6)
-        .frame(width: 80)
+        .frame(width: FavoriteTile.width)
         .background(RoundedRectangle(cornerRadius: 10).fill(Color.primary.opacity(0.04)))
         .overlay(RoundedRectangle(cornerRadius: 10)
             .strokeBorder(playing ? RadioPane.tileCurrent : RadioPane.tileEdge, lineWidth: playing ? 2 : 1))
         .contentShape(RoundedRectangle(cornerRadius: 10))      // the whole tile takes the click
+    }
+}
+
+/// 1.5.2: the favorites' row, whole tiles only - as many as fit (6 at the pane's least width, 7 at
+/// its largest); a tile is never cut off at the edge. Scrolling stops at a tile. More favorites
+/// than fit: a slim arrow in the pane's margin on the side where there are more; a click moves the
+/// row by as many tiles as are showing. All fit: no arrows, nothing to scroll.
+struct FavoritesStrip<Menu: View>: View {
+    let radio: Radio
+    /// The favorite playing - its place in the list, -1 = none.
+    let playing: Int
+    @ViewBuilder let menu: (Int, Favorite) -> Menu
+    private static var gap: CGFloat { 8 }
+    /// The room there is for the row (0 = not measured yet).
+    @State private var room: CGFloat = 0
+    /// The first tile showing - the ScrollView keeps it up to date; setting it scrolls there.
+    @State private var firstKey: String?
+
+    /// How many whole tiles fit.
+    private var fit: Int { max(1, Int((room + Self.gap) / (FavoriteTile.width + Self.gap))) }
+    /// The first tile's place when the row is scrolled all the way (0 = all fit).
+    private var last: Int { room > 0 ? max(0, radio.favorites.count - fit) : 0 }
+    /// The first tile showing - its place in the list.
+    private var first: Int { min(last, radio.favorites.firstIndex { $0.key == firstKey } ?? 0) }
+
+    var body: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: Self.gap) {
+                ForEach(Array(radio.favorites.enumerated()), id: \.element.key) { i, f in
+                    FavoriteTile(favorite: f, logo: radio.favoriteLogos[f.key], playing: i == playing)
+                        .onTapGesture { radio.tuneFavorite(f) }
+                        .help("\(f.freqText) · \(f.title)")
+                        .contextMenu { menu(i, f) }
+                        .draggable(f.key)
+                        .dropDestination(for: String.self) { keys, _ in
+                            guard let key = keys.first,
+                                  let from = radio.favorites.firstIndex(where: { $0.key == key }) else { return false }
+                            radio.moveFavorite(from: from, to: i)
+                            return true
+                        }
+                }
+            }
+            .scrollTargetLayout()
+        }
+        .scrollTargetBehavior(.viewAligned)
+        .scrollPosition(id: $firstKey, anchor: .leading)       // (without the anchor: only until it can be seen)
+        // Exactly the whole tiles; the room left over stays at the right.
+        .frame(width: last > 0 ? CGFloat(fit) * (FavoriteTile.width + Self.gap) - Self.gap : nil)
+        .overlay(alignment: .leading) {
+            if first > 0 { arrow("chevron.compact.left", "Previous favorites", by: -fit).offset(x: -RadioPane.margin) }
+        }
+        .overlay(alignment: .trailing) {
+            if first < last { arrow("chevron.compact.right", "More favorites", by: fit).offset(x: RadioPane.margin) }
+        }
+        // (minWidth 0: a pane that gets narrower is measured as such, not as wide as the tiles were.)
+        .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+        .background(WidthReader { width in
+            let opening = room == 0
+            room = width
+            if opening { show(playing) }
+        })
+        // When you switch to another favorite, make sure its tile can be seen - but only then, so
+        // you can still scroll freely (MainActivity's scrolledToIndex).
+        .onChange(of: playing >= 0 ? radio.favorites[playing].key : nil) { _, key in
+            if key != nil { withAnimation { show(playing) } }
+        }
+        // The first tile showing was deleted: the one now in its place is the first.
+        .onChange(of: radio.favorites.map(\.key)) { old, new in
+            if let key = firstKey, !new.isEmpty, !new.contains(key), let place = old.firstIndex(of: key) {
+                firstKey = new[min(place, last)]
+            }
+        }
+    }
+
+    /// Scrolls just far enough that the tile shows - as the first or the last one; not at all if it
+    /// shows already.
+    private func show(_ i: Int) {
+        guard i >= 0, last > 0 else { return }
+        if i < first {
+            firstKey = radio.favorites[i].key
+        } else if i >= first + fit {
+            firstKey = radio.favorites[i - fit + 1].key
+        }
+    }
+
+    /// An arrow: as wide as the margin, as tall as a tile.
+    private func arrow(_ symbol: String, _ name: String, by tiles: Int) -> some View {
+        Button {
+            withAnimation { firstKey = radio.favorites[max(0, min(last, first + tiles))].key }
+        } label: {
+            Image(systemName: symbol)
+                .font(.system(size: 22))
+                .foregroundStyle(.secondary)
+                .frame(width: RadioPane.margin)
+                .frame(maxHeight: .infinity)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(name)
+        .accessibilityLabel(name)
     }
 }
 
