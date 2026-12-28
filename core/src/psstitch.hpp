@@ -33,6 +33,13 @@
 //     line is forgotten until the new message has gone round.
 //  6. Each place in the message counts the frames seen there: one that got in garbled is
 //     replaced by the right one once that has been seen there more often.
+//  7. What is not ONE message is refused (1.5.2). A station that scrolls an ad between songs
+//     repeats three frames when the ad comes back - and everything since the last ad, the song
+//     many times over, looked like one message of hundreds of characters. So: a loop that
+//     repeats itself inside is several rounds, and one longer than MAX_CYCLE frames is a
+//     garbled mess. And when step 5 forgets a line, the frames before it are forgotten too, so
+//     that one ad in the middle of a song isn't joined to the song.
+//     (Left as it is: an ad after EVERY round of the song can't be told from one message.)
 //
 // What it cannot know: whether two 8-character pieces with no space between them belong to
 // one word. "Bell Biv" + "Devoe ON" are two words, "99.3 EXI" + "TOS TODO" is one ("EXITOS").
@@ -54,6 +61,7 @@ class PsStitch {
 public:
     static constexpr double MIN_HOLD_S = 0.8;   // a frame shown for less than this is a changeover, not text
     static constexpr int MAX_KEPT = 48;         // frames remembered (91X goes round in 6, Magic in 8)
+    static constexpr int MAX_CYCLE = 16;        // step 7: a longer loop is not one message (real ones: 2 to 8 frames)
     static constexpr int RT_KEPT = 4;           // RadioText messages remembered (91X rotates 3)
 
     // The station's frequency, for step 4 ("which frame is the station's name?"). kHz: 91100.
@@ -111,6 +119,9 @@ private:
             // ... or the station has moved on (step 5): twice in a row -> start again.
             if (++misses_ < 2) return;
             cycle_.clear(); votes_.clear(); text_.clear(); rtOther_.clear(); misses_ = 0;
+            // Step 7: only the last frame of the old message stays (it may be the station's name,
+            // which starts the new one too) and the two new ones.
+            while ((int)kept_.size() > 3) kept_.pop_front();
         }
         findCycle();
     }
@@ -130,12 +141,15 @@ private:
 
     // Step 2: do the last three frames repeat three earlier ones? Then the frames from that
     // earlier place up to now are the message. The most recent earlier place wins (shortest
-    // loop), but a loop needs at least two frames.
+    // loop), but a loop needs at least two frames and at most MAX_CYCLE (step 7).
     void findCycle() {
         const int n = (int)kept_.size(), i = n - 3;
         if (i < 2) return;
-        for (int j = i - 2; j >= 0; j--) {
+        for (int j = i - 2; j >= 0 && i - j <= MAX_CYCLE; j--) {
             if (kept_[j] == kept_[i] && kept_[j + 1] == kept_[i + 1] && kept_[j + 2] == kept_[i + 2]) {
+                // Several rounds (step 7)? An older start would have the same repeat in it -> give up.
+                // i + 2: the loop's end runs on into its start, so look across that seam too.
+                if (repeatsInside(j, i + 2)) return;
                 cycle_.assign(kept_.begin() + j, kept_.begin() + i);
                 votes_.assign(cycle_.size(), {});
                 for (size_t k = 0; k < cycle_.size(); k++) vote((int)k, cycle_[k]);
@@ -145,6 +159,14 @@ private:
                 return;
             }
         }
+    }
+
+    // Step 7: do three frames in a row come twice within kept_[from .. to-1]?
+    bool repeatsInside(int from, int to) const {
+        for (int a = from; a + 3 < to; a++)
+            for (int b = a + 1; b + 3 <= to; b++)
+                if (kept_[a] == kept_[b] && kept_[a + 1] == kept_[b + 1] && kept_[a + 2] == kept_[b + 2]) return true;
+        return false;
     }
 
     // Steps 3 and 4.
