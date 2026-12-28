@@ -21,6 +21,7 @@ struct Feed {
         st.onFrame(f, t); t += hold;
     }
     void rt(const char *s) { std::string r(s); st.onRt((const uint8_t *)r.data(), (int)r.size()); }
+    void all(const std::vector<const char *> &m, int times = 1) { for (int k = 0; k < times; k++) for (const char *s : m) ps(s); }
     std::string text() const { return std::string(st.text().begin(), st.text().end()); }
     std::string other() const { return std::string(st.rtOther().begin(), st.rtOther().end()); }
 };
@@ -94,6 +95,62 @@ int main() {
         for (int k = 0; k < 2; k++) { f.ps("SONGS OF"); f.ps("  1991"); f.ps("by SOMEO"); f.ps("NE"); }
         f.ps("SONGS OF"); f.ps("  1991"); f.ps("by SOMEO");
         check("\"1991\" is not 99.1 (heard order kept)", f.text(), "SONGS OF 1991 by SOMEO NE");
+    }
+    // 1.5.2: a station that scrolls an ad between its songs (all names invented; the station's
+    // frame is letters only, so nothing gives the start of the message).
+    const std::vector<const char *> ad = {"QRST", "BIG SALE", "AT BOBS", "555-0100", "CALL NOW"};
+    const std::vector<const char *> songA = {"QRST THE", "PAPER", "LANTERNS", "BLUE", "HARBOR"};
+    const std::vector<const char *> songB = {"QRST", "MAPLE", "ROAD", "HOME"};
+    const std::string lineA = "QRST THE PAPER LANTERNS BLUE HARBOR", lineB = "QRST MAPLE ROAD HOME";
+    {   // Ad, song, ad, next song: never ad + the song many times over
+        Feed f(100100);
+        f.all(ad); f.all(songA, 6);
+        check("ad between songs: the song alone", f.text(), lineA);
+        f.all(ad);
+        check("  ...the ad is back: no line (not ad + 6 rounds)", f.text(), "");
+        f.all(songB, 3);
+        check("  ...then the next song alone", f.text(), lineB);
+    }
+    {   // One ad in the middle of a song is not joined to the song
+        Feed f(100100);
+        f.all(songA, 3); f.all(ad); f.all(songA, 3);
+        check("ad in the middle of a song: the song alone", f.text(), lineA);
+    }
+    {   // The repeat is only visible across the loop's end (three frames, two rounds)
+        Feed f(100100);
+        f.all({"QRST", "BIG SALE", "AT BOBS"}); f.all({"TINY", "ROBOTS", "QRST"}, 2);
+        f.all({"BIG SALE", "AT BOBS"}); f.ps("555-0100");
+        check("two rounds of a short song between ads: no line", f.text(), "");
+    }
+    {   // A two-frame song between ads
+        Feed f(100100);
+        f.all(ad); f.all({"RIVER by", "THE OAKS"}, 3); f.all(ad);
+        check("two-frame song between ads: no ad + 3 rounds", f.text(), "");
+    }
+    {   // An ad that comes twice in a row is a message of its own
+        Feed f(100100);
+        f.all(ad); f.all(songA, 2); f.all(ad, 2); f.ps("QRST"); f.ps("BIG SALE");
+        check("ad twice in a row: the ad alone", f.text(), "QRST BIG SALE AT BOBS 555-0100 CALL NOW");
+    }
+    {   // Two garbled frames in a row clear the line; the song comes back once, not doubled
+        Feed f(100100);
+        f.all(songB, 3); f.ps("QRST"); f.ps("MAPLF"); f.ps("RO4D"); f.ps("HOME"); f.all(songB, 3);
+        check("two garbled frames: the song once", f.text(), "HOME QRST MAPLE ROAD");
+    }
+    {   // The longest loop taken: 16 frames yes, 17 no
+        for (int len : {16, 17}) {
+            Feed f(100100); std::string want;
+            std::vector<std::string> w;
+            for (int i = 0; i < len; i++) w.push_back("WORD" + std::to_string(10 + i));
+            for (int k = 0; k < 2; k++) for (const std::string &s : w) f.ps(s.c_str());
+            if (len == 16) for (const std::string &s : w) want += (want.empty() ? "" : " ") + s;
+            check(len == 16 ? "16 frames: still a message" : "17 frames: not one message", f.text(), want);
+        }
+    }
+    {   // A steady name with short glitches is not a two-frame message
+        Feed f(104500);
+        for (int k = 0; k < 8; k++) { f.ps("QRST-FM"); f.ps("QRST-F?", 0.3); }
+        check("steady name with glitches: no line", f.text(), "");
     }
     std::printf("%s\n", failures ? "SOME FAILED" : "all passed");
     return failures ? 1 : 0;
