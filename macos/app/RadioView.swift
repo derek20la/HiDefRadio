@@ -444,14 +444,19 @@ struct RadioPane: View {
 
     /// Right-click on a tile: MainActivity.showPresetMenu - its title, Rename / Delete, and (with
     /// more than one favorite) the tip that the order can be changed (13a step 2: shown every time,
-    /// so it can't be missed).
-    @ViewBuilder private func favoriteMenu(_ index: Int, _ f: Favorite) -> some View {
+    /// so it can't be missed). 1.5.2: Move Left / Move Right too - without the mouse (move(+1) = one
+    /// place to the right; FavoritesStrip).
+    @ViewBuilder private func favoriteMenu(_ index: Int, _ f: Favorite, move: @escaping (Int) -> Void) -> some View {
         Text("\(f.freqText) · \(f.title)")
         Divider()
         Button("Rename…") { renaming = .favorite(index, f) }
         Button("Delete") { radio.removeFavorite(at: index) }
         if radio.favorites.count > 1 {
             Divider()
+            Button("Move Left") { move(-1) }
+                .disabled(index == 0)
+            Button("Move Right") { move(+1) }
+                .disabled(index == radio.favorites.count - 1)
             Text("To change the order, drag a tile.")
         }
     }
@@ -1030,12 +1035,15 @@ struct FavoritesStrip<Menu: View>: View {
     let radio: Radio
     /// The favorite playing - its place in the list, -1 = none.
     let playing: Int
-    @ViewBuilder let menu: (Int, Favorite) -> Menu
+    /// A tile's right-click menu: its place, the favorite, and what moves it by so many places.
+    @ViewBuilder let menu: (Int, Favorite, @escaping (Int) -> Void) -> Menu
     private static var gap: CGFloat { 8 }
     /// The room there is for the row (0 = not measured yet).
     @State private var room: CGFloat = 0
     /// The first tile showing - the ScrollView keeps it up to date; setting it scrolls there.
     @State private var firstKey: String?
+    /// The tile Move Left / Right just moved, until it is made sure that it shows.
+    @State private var movedKey: String?
 
     /// How many whole tiles fit.
     private var fit: Int { max(1, Int((room + Self.gap) / (FavoriteTile.width + Self.gap))) }
@@ -1057,7 +1065,12 @@ struct FavoritesStrip<Menu: View>: View {
                         .accessibilityLabel("\(f.title), \(f.freqText)")
                         .accessibilityAddTraits(i == playing ? [.isButton, .isSelected] : .isButton)
                         .accessibilityAction { radio.tuneFavorite(f) }
-                        .contextMenu { menu(i, f) }
+                        // ... and VoiceOver's own list of actions has the two moves.
+                        .accessibilityActions {
+                            if i > 0 { Button("Move left") { move(i, by: -1) } }
+                            if i < radio.favorites.count - 1 { Button("Move right") { move(i, by: +1) } }
+                        }
+                        .contextMenu { menu(i, f) { move(i, by: $0) } }
                         .draggable(f.key)
                         .dropDestination(for: String.self) { keys, _ in
                             guard let key = keys.first,
@@ -1091,12 +1104,27 @@ struct FavoritesStrip<Menu: View>: View {
         .onChange(of: playing >= 0 ? radio.favorites[playing].key : nil) { _, key in
             if key != nil { withAnimation { show(playing) } }
         }
-        // The first tile showing was deleted: the one now in its place is the first.
         .onChange(of: radio.favorites.map(\.key)) { old, new in
-            if let key = firstKey, !new.isEmpty, !new.contains(key), let place = old.firstIndex(of: key) {
+            // The first tile showing was deleted, or the order changed: the one now in its place is
+            // the first, so the row stays where it is.
+            if let key = firstKey, !new.isEmpty, let place = old.firstIndex(of: key),
+               !new.contains(key) || old.count == new.count {
                 firstKey = new[min(place, last)]
             }
+            if let key = movedKey, let place = new.firstIndex(of: key) {
+                withAnimation { show(place) }
+            }
+            movedKey = nil
         }
+    }
+
+    /// Move Left / Move Right: one place on, still in sight; VoiceOver says where it is now.
+    private func move(_ i: Int, by places: Int) {
+        let to = i + places
+        guard radio.favorites.indices.contains(i), radio.favorites.indices.contains(to) else { return }
+        movedKey = radio.favorites[i].key
+        radio.moveFavorite(from: i, to: to)
+        AccessibilityNotification.Announcement("Moved, now \(to + 1) of \(radio.favorites.count)").post()
     }
 
     /// Scrolls just far enough that the tile shows - as the first or the last one; not at all if it
