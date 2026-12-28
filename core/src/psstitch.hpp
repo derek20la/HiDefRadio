@@ -39,6 +39,8 @@
 //     repeats itself inside is several rounds, and one longer than MAX_CYCLE frames is a
 //     garbled mess. And when step 5 forgets a line, the frames before it are forgotten too, so
 //     that one ad in the middle of a song isn't joined to the song.
+//     Some stations now and then start a message, stop after two frames and start it over: a
+//     pair of frames straight after the same pair is kept once.
 //     (Left as it is: an ad after EVERY round of the song can't be told from one message.)
 //
 // What it cannot know: whether two 8-character pieces with no space between them belong to
@@ -47,6 +49,7 @@
 //
 // Everything here runs on the RDS decoder's thread (rds.hpp), a few times a minute at most.
 #pragma once
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <cstring>
@@ -151,9 +154,10 @@ private:
                 // i + 2: the loop's end runs on into its start, so look across that seam too.
                 if (repeatsInside(j, i + 2)) return;
                 cycle_.assign(kept_.begin() + j, kept_.begin() + i);
+                pos_ = 2 % (int)cycle_.size();                          // the newest frame = the loop's third
+                dropRestart();
                 votes_.assign(cycle_.size(), {});
                 for (size_t k = 0; k < cycle_.size(); k++) vote((int)k, cycle_[k]);
-                pos_ = 2 % (int)cycle_.size();                          // the newest frame = the loop's third
                 misses_ = 0;
                 makeText();
                 return;
@@ -167,6 +171,28 @@ private:
             for (int b = a + 1; b + 3 <= to; b++)
                 if (kept_[a] == kept_[b] && kept_[a + 1] == kept_[b + 1] && kept_[a + 2] == kept_[b + 2]) return true;
         return false;
+    }
+
+    // Step 7: the station started its message over after two frames (K M K M B ...): keep the pair
+    // once. Dropped, not refused: a message that really has a doubled pair must still show.
+    void dropRestart() {
+        const int n = (int)cycle_.size();
+        if (n < 5) return;
+        for (int p = 0; p < n; p++) {
+            const int c = (p + 2) % n, d = (p + 3) % n;                // the pair (p, p+1) and the next one (c, d)
+            if (cycle_[p] != cycle_[c] || cycle_[(p + 1) % n] != cycle_[d]) continue;
+            // Drop the later pair - or, when that one reaches round to the loop's start, the
+            // earlier one, so that the message keeps its first frame.
+            const bool wrap = d < p;
+            const int x = wrap ? p : c, y = wrap ? (p + 1) % n : d;    // the two that go ...
+            const int kx = wrap ? c : p, ky = wrap ? d : (p + 1) % n;  // ... and their twins that stay
+            const int lo = std::min(x, y), hi = std::max(x, y);
+            if (pos_ == x) pos_ = kx; else if (pos_ == y) pos_ = ky;
+            pos_ -= (lo < pos_) + (hi < pos_);
+            cycle_.erase(cycle_.begin() + hi);
+            cycle_.erase(cycle_.begin() + lo);
+            return;
+        }
     }
 
     // Steps 3 and 4.

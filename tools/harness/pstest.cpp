@@ -152,6 +152,32 @@ int main() {
         for (int k = 0; k < 8; k++) { f.ps("QRST-FM"); f.ps("QRST-F?", 0.3); }
         check("steady name with glitches: no line", f.text(), "");
     }
+    // The station starts its message over after two frames: the pair is kept once, wherever the
+    // loop happens to begin. (Every case ends with "OTHER" so that the frame before it counts.)
+    {
+        struct { const char *what; std::vector<const char *> frames; const char *want; } cases[] = {
+            {"started over at the loop's end",
+             {"QRST", "MAPLE", "ROAD", "HOME", "QRST", "MAPLE", "QRST", "MAPLE", "ROAD", "HOME", "OTHER"}, "QRST MAPLE ROAD HOME"},
+            {"started over at the loop's start",
+             {"QRST", "MAPLE", "QRST", "MAPLE", "ROAD", "HOME", "QRST", "MAPLE", "QRST", "MAPLE", "ROAD", "OTHER"}, "QRST MAPLE ROAD HOME"},
+            {"started over in the middle of the loop",
+             {"QRST FM", "GET", "THE", "GET", "THE", "FREE", "APP", "QRST FM", "GET", "THE", "GET", "OTHER"}, "QRST FM GET THE FREE APP"},
+            {"the doubled pair runs over the seam (1)",
+             {"MAPLE", "ROAD", "HOME", "QRST", "MAPLE", "QRST", "MAPLE", "ROAD", "HOME", "OTHER"}, "MAPLE ROAD HOME QRST"},
+            {"the doubled pair runs over the seam (2)",
+             {"MAPLE", "QRST", "MAPLE", "ROAD", "HOME", "QRST", "MAPLE", "QRST", "MAPLE", "OTHER"}, "QRST MAPLE ROAD HOME"},
+            {"a three-frame message started over",
+             {"ONE", "TWO", "THREE", "ONE", "TWO", "ONE", "TWO", "THREE", "OTHER"}, "ONE TWO THREE"},
+            {"a message that really has a doubled pair: once",
+             {"QRST", "LA LA LA", "HEY HEY", "LA LA LA", "HEY HEY", "GOODBYE", "QRST", "LA LA LA", "HEY HEY", "OTHER"}, "QRST LA LA LA HEY HEY GOODBYE"},
+        };
+        for (const auto &c : cases) { Feed f(100100); f.all(c.frames); check(c.what, f.text(), c.want); }
+    }
+    {   // The place in the message stays right when a word comes twice: the garbled frame is repaired
+        Feed f(100100);
+        f.all({"THE", "BAND", "THE", "S0NG", "END"}); f.all({"THE", "BAND", "THE", "SONG", "END"}, 2); f.ps("OTHER");
+        check("a word twice, a garbled frame repaired", f.text(), "THE BAND THE SONG END");
+    }
     std::printf("%s\n", failures ? "SOME FAILED" : "all passed");
     return failures ? 1 : 0;
 }
