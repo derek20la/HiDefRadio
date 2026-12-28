@@ -152,6 +152,71 @@ int main() {
         for (int k = 0; k < 8; k++) { f.ps("QRST-FM"); f.ps("QRST-F?", 0.3); }
         check("steady name with glitches: no line", f.text(), "");
     }
+    // The station starts its message over after two frames: the pair is kept once, wherever the
+    // loop happens to begin. (Every case ends with "OTHER" so that the frame before it counts.)
+    {
+        struct { const char *what; std::vector<const char *> frames; const char *want; } cases[] = {
+            {"started over at the loop's end",
+             {"QRST", "MAPLE", "ROAD", "HOME", "QRST", "MAPLE", "QRST", "MAPLE", "ROAD", "HOME", "OTHER"}, "QRST MAPLE ROAD HOME"},
+            {"started over at the loop's start",
+             {"QRST", "MAPLE", "QRST", "MAPLE", "ROAD", "HOME", "QRST", "MAPLE", "QRST", "MAPLE", "ROAD", "OTHER"}, "QRST MAPLE ROAD HOME"},
+            {"started over in the middle of the loop",
+             {"QRST FM", "GET", "THE", "GET", "THE", "FREE", "APP", "QRST FM", "GET", "THE", "GET", "OTHER"}, "QRST FM GET THE FREE APP"},
+            {"the doubled pair runs over the seam (1)",
+             {"MAPLE", "ROAD", "HOME", "QRST", "MAPLE", "QRST", "MAPLE", "ROAD", "HOME", "OTHER"}, "MAPLE ROAD HOME QRST"},
+            {"the doubled pair runs over the seam (2)",
+             {"MAPLE", "QRST", "MAPLE", "ROAD", "HOME", "QRST", "MAPLE", "QRST", "MAPLE", "OTHER"}, "QRST MAPLE ROAD HOME"},
+            {"a three-frame message started over",
+             {"ONE", "TWO", "THREE", "ONE", "TWO", "ONE", "TWO", "THREE", "OTHER"}, "ONE TWO THREE"},
+            {"a message that really has a doubled pair: once",
+             {"QRST", "LA LA LA", "HEY HEY", "LA LA LA", "HEY HEY", "GOODBYE", "QRST", "LA LA LA", "HEY HEY", "OTHER"}, "QRST LA LA LA HEY HEY GOODBYE"},
+        };
+        for (const auto &c : cases) { Feed f(100100); f.all(c.frames); check(c.what, f.text(), c.want); }
+    }
+    {   // The place in the message stays right when a word comes twice: the garbled frame is repaired
+        Feed f(100100);
+        f.all({"THE", "BAND", "THE", "S0NG", "END"}); f.all({"THE", "BAND", "THE", "SONG", "END"}, 2); f.ps("OTHER");
+        check("a word twice, a garbled frame repaired", f.text(), "THE BAND THE SONG END");
+    }
+    // The first round heard lacks one frame: it is put in after it has come twice more.
+    {
+        const std::vector<const char *> full = {"QRST", "PAPER", "BOATS", "ON THE", "RIVER", "TONIGHT"};
+        Feed f(100100);
+        f.all({"QRST", "PAPER", "BOATS", "ON THE", "RIVER"}); f.all(full, 2); f.ps("QRST");
+        check("first round cut short: the end not there yet", f.text(), "QRST PAPER BOATS ON THE RIVER");
+        f.all({"PAPER", "BOATS", "ON THE", "RIVER", "TONIGHT", "QRST", "PAPER"});
+        check("  ...a round later it is", f.text(), "QRST PAPER BOATS ON THE RIVER TONIGHT");
+        f.all({"BOATS", "ON THE", "RIVER", "TONIGHT"}); f.all(full, 3);
+        check("  ...and it stays", f.text(), "QRST PAPER BOATS ON THE RIVER TONIGHT");
+    }
+    {   // An extra frame that comes only once (a slow changeover) is not put in
+        Feed f(100100);
+        f.all(songB, 3); f.all({"QRST", "MAPLE", "GLITCH", "ROAD", "HOME"}); f.all(songB, 2);
+        check("one stray frame, once: not put in", f.text(), lineB);
+    }
+    {   // The frame after the missing one also comes earlier in the message ("THE"): "NEW" is put
+        // in before the second "THE", it doesn't push it out
+        Feed f(100100);
+        f.all({"THE", "BAND", "THE", "END"}, 2); f.all({"THE", "BAND", "NEW", "THE", "END"}, 4); f.ps("THE");
+        check("missing frame before a word that comes twice", f.text(), "THE BAND NEW THE END");
+    }
+    {   // A sliding window with one step missing: joined again once it is there
+        Feed f(98700);
+        f.all({"Alt 98.7", "Orange", "/ Blue", "Neverend", "verender"});
+        f.all({"Alt 98.7", "Orange", "/ Blue", "Lagoon -", "Neverend", "verender"}, 4);
+        check("sliding window, one step missing at first", f.text(), "Orange / Blue Lagoon - Neverender Alt 98.7");
+    }
+    {   // A two-frame loop that turns out to have three
+        Feed f(100100);
+        f.all({"ONE", "TWO"}, 2); f.all({"ONE", "TWO", "THREE"}, 2); f.all({"ONE", "TWO"});
+        check("two frames, then a third", f.text(), "ONE TWO THREE");
+    }
+    {   // Never longer than 16 frames
+        Feed f(100100); std::string want; std::vector<std::string> w;
+        for (int i = 0; i < 16; i++) { w.push_back("WORD" + std::to_string(10 + i)); want += (i ? " " : "") + w.back(); }
+        for (int k = 0; k < 6; k++) { for (const std::string &s : w) f.ps(s.c_str()); if (k > 1) f.ps("EXTRA"); }
+        check("16 frames and one more: stays at 16", f.text(), want);
+    }
     std::printf("%s\n", failures ? "SOME FAILED" : "all passed");
     return failures ? 1 : 0;
 }
