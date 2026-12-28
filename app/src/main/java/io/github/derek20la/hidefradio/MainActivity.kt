@@ -366,6 +366,7 @@ class MainActivity : AppCompatActivity() {
         welcomeDialog?.let { it.setOnDismissListener(null); it.dismiss() }
         welcomeDialog = null
         uiHandler.removeCallbacks(delayedTune)
+        binding.announcer.removeCallbacks(clearAnnouncer)       // 1.5.2
         unregisterReceiver(permissionReceiver)
         // NOTE: we do NOT stop the radio here - RadioService keeps playing.
         super.onDestroy()
@@ -606,7 +607,8 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        updateProgramButtons(programs, selected, freqHz)
+        updateProgramButtons(programs, selected, freqHz, signal)
+        if (signal.tunedMs > 0) announceAnalog(freqHz, signal)   // 1.5.2 (0 = off, or tuning)
         updatePresets(programs, if (selected >= 0) selected else RadioService.loadProgram(this), freqHz)
         updateNowPlaying(service != null, programs, selected, freqHz, signal)
         updateSignal(service != null, signal)
@@ -782,7 +784,7 @@ class MainActivity : AppCompatActivity() {
         val program = if (selected >= 0) selected else RadioService.loadProgram(this)
         // M12 step 2: hearing the analog while the HD here is ANOTHER station's -> that
         // station's logo and album art would be the wrong pictures: none.
-        val otherAnalog = service != null && shownSignal.otherHd && shownSignal.analog
+        val otherAnalog = service != null && shownSignal.hearsOther
         // Build 10: and the logo SAVED for this frequency only while nothing says it is
         // another station's (LogoCache.fits): 91X's analog played under KDSC's saved logo.
         val savedFits = service == null ||
@@ -820,13 +822,14 @@ class MainActivity : AppCompatActivity() {
         // M12 step 2: show what RDS says when there is no HD at all (an analog-only station,
         // or the HD hasn't arrived yet) - and also while you hear the analog of a frequency
         // whose HD is ANOTHER station's (the HD's name, program and song aren't this one's).
-        val otherAnalog = running && signal.otherHd && signal.analog
+        val otherAnalog = running && signal.hearsOther
         val rdsMode = running && ((signal.station.isEmpty() && programs.isEmpty()) || otherAnalog)
 
         // Station: the call sign from the station, or the frequency until it arrives.
         // M12: no HD name -> the name RDS gives.
         binding.stationName.text = if (otherAnalog) {
-            signal.rdsName.ifEmpty { signal.hdSameCall }.ifEmpty { FmBand.bandText(freqHz) }
+            (if (signal.analogSelected) signal.analogName                                // 1.5.2
+             else signal.rdsName.ifEmpty { signal.hdSameCall }).ifEmpty { FmBand.bandText(freqHz) }
         } else signal.station.ifEmpty {
             signal.rdsName.ifEmpty { FmBand.bandText(freqHz) }                           // 9c: "1260 AM"
         }
@@ -954,7 +957,9 @@ class MainActivity : AppCompatActivity() {
 
         // M12 step 2: the HD here is ANOTHER station's (RDS PI vs the HD's call sign) -
         // say so under the signal line; tap = listen to the other one (RadioService).
-        val other = running && s.otherHd
+        // 1.5.2: not in Auto - there the analog's own button says it (updateProgramButtons). Except while
+        // the HD stands alone and hasn't held for one whole second yet: no button then, only silence.
+        val other = running && s.otherHd && !s.analogProgram && (!s.auto || s.blendAlone)
         if (other) {
             binding.otherHdNotice.text = when {
                 // Build 13: the analog is the HD station's own again, but the other station was heard
@@ -1234,7 +1239,7 @@ class MainActivity : AppCompatActivity() {
         // Whose call letters? The station you HEAR: where the HD belongs to another
         // station than the analog (Signal.otherHd), the analog's while the analog plays.
         val fromRds = listOf(s.rdsCall, s.hdSameCall).filter { it.isNotBlank() }
-        val names = if (s.otherHd && s.analog) fromRds else listOf(s.station).filter { it.isNotBlank() } + fromRds
+        val names = if (s.hearsOther) fromRds else listOf(s.station).filter { it.isNotBlank() } + fromRds
         for (name in names) {
             val st = Stations.find(this, freqHz, name) ?: continue
             val facts = listOf(
@@ -1482,6 +1487,8 @@ class MainActivity : AppCompatActivity() {
             s.hdContest == Signal.HD_CONTEST_SUSPECTED && s.hdSame != Signal.HD_SAME_NO ->
                 (if (foreignCode != null) "\nRDS code $foreignCode is not $hdName's$ownCode" else "\nanother RDS code than $hdName's$ownCode was received") +
                 " - checking the audio…"
+            s.analogProgram && s.hdSame != Signal.HD_SAME_NO ->      // 1.5.2: found by the audio alone (mismatch.hpp)
+                "\nthe analog here is another station - its audio is nothing like $hdName's"
             s.hdSame == Signal.HD_SAME_YES -> "\nsame station (RDS $call = HD ${s.station})"
             s.hdSame == Signal.HD_SAME_NO -> when (s.alignState) {
                 "ok" -> "\nRDS says $call, HD says ${s.hdOtherName} - but the audio matches"
@@ -1768,10 +1775,12 @@ class MainActivity : AppCompatActivity() {
             Presets.refresh(this, freqHz, program, station, label, sure)
         }
         // M12 step 2: an analog FM preset saved before RDS had named the station.
-        if (shownSignal.station.isEmpty()) Presets.refreshAnalog(this, freqHz, shownSignal.rdsName)
+        if (shownSignal.station.isEmpty() && !shownSignal.analogProgram) Presets.refreshAnalog(this, freqHz, shownSignal.rdsName)
 
         val presets = Presets.load(this)
-        val currentIndex = presets.indexOfFirst { it.matches(freqHz, program) }
+        // 1.5.2: the analog selected = no favorite plays (the program is 0 then, but that is HD1's).
+        val onAnalog = shownSignal.analogSelected
+        val currentIndex = if (onAnalog) -1 else presets.indexOfFirst { it.matches(freqHz, program) }
 
         // The star: ★ (gold) if what you're hearing is a preset, else ☆.
         val isPreset = currentIndex >= 0
@@ -1779,7 +1788,7 @@ class MainActivity : AppCompatActivity() {
         if (isPreset) binding.presetStar.setTextColor(color(R.color.preset_star_on))
         else binding.presetStar.setTextColor(binding.stationName.currentTextColor)
         binding.presetStar.contentDescription =
-            getString(if (isPreset) R.string.preset_remove else R.string.preset_add)
+            getString(if (onAnalog) R.string.preset_not_analog_spoken else if (isPreset) R.string.preset_remove else R.string.preset_add)
 
         // 13a: not while a tile is being dragged - the rebuild would pull it out of
         // your hand. (The drop rebuilds the strip itself.)
@@ -2006,6 +2015,10 @@ class MainActivity : AppCompatActivity() {
     /** The star: save what you're hearing as a preset, or remove it if it is one. */
     private fun togglePreset() {
         val service = RadioService.instance
+        if (service?.signal()?.analogSelected == true) {        // 1.5.2: never the HD1 favorite, neither saved nor removed
+            Toast.makeText(this, R.string.preset_not_analog, Toast.LENGTH_LONG).show()
+            return
+        }
         val freqHz = service?.freqHz ?: shownFreqHz
         val selected = service?.currentProgram() ?: RadioService.loadProgram(this)
         val program = if (selected >= 0) selected else 0
@@ -2021,7 +2034,7 @@ class MainActivity : AppCompatActivity() {
             // Build 19: on AM too - "1260 AM", no name (AM sends no RDS).
             val s = shownSignal
             val analog = service != null &&
-                         ((service.programs().isEmpty() && s.station.isEmpty()) || (s.otherHd && s.analog))
+                         ((service.programs().isEmpty() && s.station.isEmpty()) || s.hearsOther)
             val preset = if (analog) Preset(freqHz, 0, station = s.rdsName.ifEmpty { s.hdSameCall }, analog = true)
                          else Preset(freqHz, program, station = station, label = label)
             Presets.add(this, preset)
@@ -2109,16 +2122,30 @@ class MainActivity : AppCompatActivity() {
 
     // ------------------------------------------------------------------ programs (9b)
 
+    /** One button of the program row. [id] says which one it stays, whatever it shows. */
+    private class ProgramChip(val id: String, val text: String, val description: String?, val selected: Boolean,
+                              val tap: () -> Unit, val hold: (() -> Unit)?)
+
+    // The buttons in the row now, by ProgramChip.id.
+    private val programButtons = HashMap<String, MaterialButton>()
+
+    // How a filled (selected) and an outlined button look; they are never shown themselves.
+    private val filledLook by lazy { MaterialButton(this, null, com.google.android.material.R.attr.materialButtonStyle) }
+    private val outlinedLook by lazy { MaterialButton(this, null, com.google.android.material.R.attr.materialButtonOutlinedStyle) }
+
     /**
      * Makes the row of program buttons match what the station has on the air.
      * The selected program gets a filled button, the others an outlined one.
+     * 1.5.2: and the analog's own button after them, when it is another station ([s]). A button
+     * stays the same one while it is there and only its text and look change: the row used to be
+     * made anew on every change, which threw TalkBack off the button it was on.
      */
-    private fun updateProgramButtons(programs: List<Program>, selected: Int, freqHz: Int) {
+    private fun updateProgramButtons(programs: List<Program>, selected: Int, freqHz: Int, s: Signal) {
         // 3b: the name on each button - yours if you renamed it, else the station's.
         val labels = programs.map { ProgramNames.label(this, freqHz, it, station) }
 
         val key = programs.indices.joinToString(";") { "${programs[it].number}=${labels[it]}" } +
-            " sel=$selected"
+            " sel=$selected" + (if (s.analogProgram) " analog=${s.analogName}/${s.analogSelected}" else "") + " $freqHz"
         if (key == shownProgramsKey) return                  // nothing changed
         shownProgramsKey = key
 
@@ -2126,38 +2153,93 @@ class MainActivity : AppCompatActivity() {
         // them 2 lines tall, so the row lines up.
         val lines = if (labels.any { it.isNotEmpty() }) 2 else 1
 
-        val row = binding.programRow
-        row.removeAllViews()
-        for ((i, program) in programs.withIndex()) {
-            val label = labels[i]
-            // Outlined style for the programs that aren't playing.
-            val style = if (program.number == selected)
-                com.google.android.material.R.attr.materialButtonStyle
-            else
-                com.google.android.material.R.attr.materialButtonOutlinedStyle
-            val button = MaterialButton(this, null, style)
-            button.isAllCaps = false                        // keep "TikTok Radio" as sent
-            // 9h: no 88 dp minimum width and less padding -> "HD1" is ~56 dp wide,
-            // so HD1-HD4 fit next to the ⚙ without being cut off.
-            button.minWidth = 0
-            button.minimumWidth = 0
-            button.setPaddingRelative(dpToPx(14), button.paddingTop, dpToPx(14), button.paddingBottom)
-            button.minLines = lines
-            // "HD2" on top, the name (if any) underneath.
-            button.text = if (label.isEmpty()) program.hdName
-                          else "${program.hdName}\n$label"
-            button.setOnClickListener { selectProgram(program.number) }
-            // 3b: long-press = rename. "true" = we handled it (no normal click after).
-            button.setOnLongClickListener {
-                showRenameDialog(freqHz, program)
-                true
-            }
-
-            val params = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-            params.marginEnd = dpToPx(6)                    // 9h: was 8
-            row.addView(button, params)
+        val chips = programs.mapIndexed { i, program ->
+            ProgramChip(
+                "hd${program.number}",
+                // "HD2" on top, the name (if any) underneath.
+                if (labels[i].isEmpty()) program.hdName else "${program.hdName}\n${labels[i]}",
+                null,
+                program.number == selected && !s.analogSelected,
+                { selectProgram(program.number) },
+                { showRenameDialog(freqHz, program) })       // 3b: long-press = rename
+        }.toMutableList()
+        if (s.analogProgram) {                               // "99.9 ABCD", or "99.9 analog"
+            val mhz = RadioService.formatMhz(freqHz)
+            val name = s.analogName
+            chips += ProgramChip(
+                "analog",
+                mhz + (if (lines == 2) "\n" else " ") + name.ifEmpty { getString(R.string.analog_button) },
+                if (name.isEmpty()) getString(R.string.analog_button_spoken_unnamed, mhz)
+                else getString(R.string.analog_button_spoken, name, mhz),
+                s.analogSelected,
+                { RadioService.instance?.selectAnalog(); refreshScreen() },
+                null)
         }
+
+        val row = binding.programRow
+        val ids = chips.map { it.id }
+        for (id in programButtons.keys.filter { it !in ids }) programButtons.remove(id)?.let { row.removeView(it) }
+        for ((i, chip) in chips.withIndex()) {
+            val isNew = chip.id !in programButtons
+            val button = programButtons.getOrPut(chip.id) { newProgramButton() }
+            if (row.indexOfChild(button) != i) {
+                row.removeView(button)
+                val params = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                params.marginEnd = dpToPx(6)                 // 9h: was 8
+                row.addView(button, i, params)
+            }
+            if (button.minLines != lines) button.minLines = lines
+            if (button.text.toString() != chip.text) button.text = chip.text
+            button.contentDescription = chip.description     // (null = TalkBack reads the text)
+            if (isNew || button.isSelected != chip.selected) {
+                val look = if (chip.selected) filledLook else outlinedLook
+                button.backgroundTintList = look.backgroundTintList
+                button.setTextColor(look.textColors)
+                button.strokeColor = look.strokeColor
+                button.strokeWidth = look.strokeWidth
+                button.rippleColor = look.rippleColor
+                button.stateListAnimator = null              // the filled button's small shadow, and none
+                button.elevation = look.elevation
+                button.translationZ = 0f
+                button.stateListAnimator = look.stateListAnimator?.clone()
+                button.isSelected = chip.selected            // TalkBack: "selected"
+            }
+            button.setOnClickListener { chip.tap() }
+            // "true" = we handled it (no normal click after).
+            button.setOnLongClickListener(chip.hold?.let { hold -> View.OnLongClickListener { hold(); true } })
+            button.isLongClickable = chip.hold != null
+        }
+    }
+
+    private fun newProgramButton(): MaterialButton {
+        val button = MaterialButton(this, null, com.google.android.material.R.attr.materialButtonOutlinedStyle)
+        button.isAllCaps = false                        // keep "TikTok Radio" as sent
+        // 9h: no 88 dp minimum width and less padding -> "HD1" is ~56 dp wide,
+        // so HD1-HD4 fit next to the ⚙ without being cut off.
+        button.minWidth = 0
+        button.minimumWidth = 0
+        button.setPaddingRelative(dpToPx(14), button.paddingTop, dpToPx(14), button.paddingBottom)
+        return button
+    }
+
+    // 1.5.2: what a screen reader is told about the analog's button (AnalogButton.kt).
+    private val analogNews = AnalogNews()
+    private val clearAnnouncer = Runnable { binding.announcer.text = "" }
+
+    private fun announceAnalog(freqHz: Int, s: Signal) {
+        val mhz = RadioService.formatMhz(freqHz)
+        val text = when (analogNews.update(freqHz, s) ?: return) {
+            AnalogNews.Event.APPEARED ->
+                if (s.analogName.isEmpty()) getString(R.string.analog_appeared_unnamed, mhz)
+                else getString(R.string.analog_appeared, s.analogName, mhz)
+            AnalogNews.Event.GONE -> getString(R.string.analog_gone)
+        }
+        // A "polite" live region: TalkBack reads its new text when it has finished speaking. Emptied
+        // again, so that swiping through the screen doesn't stop on it.
+        binding.announcer.text = text
+        binding.announcer.removeCallbacks(clearAnnouncer)
+        binding.announcer.postDelayed(clearAnnouncer, ANNOUNCER_CLEAR_MS)
     }
 
     /**
@@ -2357,6 +2439,7 @@ class MainActivity : AppCompatActivity() {
 
     companion object {
         private const val TAG = "HiDefRadio"
+        private const val ANNOUNCER_CLEAR_MS = 3_000L      // 1.5.2: how long TalkBack's announcement stays in place
         private const val ACTION_USB_PERMISSION =
             "io.github.derek20la.hidefradio.USB_PERMISSION"
 

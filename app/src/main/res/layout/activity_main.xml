@@ -213,6 +213,14 @@
             </LinearLayout>
         </LinearLayout>
 
+        <!-- 1.5.2: what TalkBack is told about the analog's button. Empty but for a few seconds; nothing to see. -->
+        <TextView
+            android:id="@+id/announcer"
+            android:layout_width="match_parent"
+            android:layout_height="1dp"
+            android:accessibilityLiveRegion="polite"
+            android:textColor="@android:color/transparent" />
+
         <!-- Milestone 9b: one button per program on the air (HD1, HD2, ...).
              MainActivity creates the buttons in code, because the number of
              programs depends on the station (1 to 8). Scrolls sideways if they

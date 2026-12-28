@@ -195,8 +195,8 @@ final class NowPlaying {
         //   Madonna · KRTH 101.1 FM                         99.5 Find Hope Here! KKLA
         // Build 19: AM too (analog AM: no RDS, so the frequency is the name - "1260 AM").
         let noHd = callSign.isEmpty && radio.programs.isEmpty
-        if noHd || (s.otherHd && s.analog) {
-            let rdsName = s.rdsName.isEmpty ? s.hdSameCall : s.rdsName
+        if noHd || radio.hearsOther {
+            let rdsName = radio.analogSelected ? s.analogName : s.rdsName.isEmpty ? s.hdSameCall : s.rdsName   // (analogSelected: 1.5.2)
             let station = [rdsName, Details.bandText(radio.freqHz)].filter { !isBlank($0) }.joined(separator: " ")
             let type = Details.ptyName(s.rdsPty, rbds: radio.rbds)
             let album = type.isEmpty ? station : "\(station) · \(type)"

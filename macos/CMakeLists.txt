@@ -147,6 +147,7 @@ add_executable(HiDefRadio MACOSX_BUNDLE
         app/HiDefRadioApp.swift
         app/Radio.swift
         app/Signal.swift
+        app/AnalogButton.swift
         app/Details.swift
         app/RadioView.swift
         app/SettingsView.swift

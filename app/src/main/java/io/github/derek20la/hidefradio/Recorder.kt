@@ -89,8 +89,9 @@ class Recorder(private val context: Context, private val player: AudioPlayer) {
      * Starts recording [what] (Settings.REC_AUDIO / REC_IQ / REC_BOTH). [hz], [station] and
      * [program] (0 = HD1) only go into the file names. Returns null when it started, else the
      * message to show (no folder, the folder is gone, the radio isn't playing yet ...).
+     * 1.5.2: [heard] = the name for the audio file, when that is another station's than the HD.
      */
-    fun start(what: String, hz: Int, station: String, program: Int): String? {
+    fun start(what: String, hz: Int, station: String, program: Int, heard: String = station): String? {
         if (recording) return null
         val folder = Recordings.folder(context) ?: return context.getString(R.string.rec_no_folder)
         // A recording that ended while nobody looked (the service stopped meanwhile): free it.
@@ -151,7 +152,7 @@ class Recorder(private val context: Context, private val player: AudioPlayer) {
         }
 
         if (wantAudio && problem == null) {
-            val name = baseName(hz, station, program, now) + ".aac"
+            val name = baseName(hz, heard, program, now) + ".aac"
             val uri = Recordings.create(context, folder, name, MIME_AUDIO)
             val stream = try {
                 uri?.let { context.contentResolver.openOutputStream(it, "w") }

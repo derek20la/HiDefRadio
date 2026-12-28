@@ -156,6 +156,7 @@ JNI_FN(jstring, getSignalNative)(JNIEnv *env, jobject) { return stationText(env,
 
 // programs, audio and the blend
 JNI_FN(void, setProgramNative)(JNIEnv *, jobject, jint program) { hidef_set_program((int)program); }
+JNI_FN(jboolean, selectAnalogNative)(JNIEnv *, jobject) { return toJBool(hidef_select_analog()); }   // 1.5.2
 JNI_FN(jint, getProgramNative)(JNIEnv *, jobject) { return (jint)hidef_get_program(); }
 
 JNI_FN(jint, readAudioNative)(JNIEnv *env, jobject, jshortArray out, jint timeoutMs) {

@@ -70,6 +70,12 @@ object RadioEngine {
     /** Play program [program] (0 = HD1 ... 7 = HD8). Fades over smoothly (9b step 3). */
     external fun setProgramNative(program: Int)
 
+    /**
+     * 1.5.2: play the analog as a station of its own. Only while Signal.analogProgram; else false
+     * and nothing changes. setProgramNative() goes back to an HD program (HD1 too).
+     */
+    external fun selectAnalogNative(): Boolean
+
     /** The program being played (0 = HD1). Goes back to 0 on every tune. */
     external fun getProgramNative(): Int
 

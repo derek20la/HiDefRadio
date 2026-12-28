@@ -134,6 +134,9 @@ data class Signal(
     // analog on 91.1, 2026-10-09.
     val hdOwnPi: String,      // the HD station's OWN RDS code, 4 hex digits ("" = not known) - saved logos are filed under it
     val hdContest: Int,       // is another station's analog on this frequency right now? HD_CONTEST_NONE / SUSPECTED / CONFIRMED
+    // 1.5.2: the analog here is a station of its own, with a button after the HD's (Auto only) ...
+    val analogProgram: Boolean,
+    val analogSelected: Boolean,    // ... and that is what plays
     // Build 18 / 19 (1.1): analog AM (amdemod.hpp). All "nothing" (0 / -99) on FM or while the
     // demodulator is off (Digital only).
     val amLocked: Boolean,    // a carrier is there and the PLL holds it
@@ -216,9 +219,11 @@ data class Signal(
      * and PIs are often out of date after a change of call letters. (12a step 4: was
      * "not ok", which showed the notice on KTWV while the aligner was still measuring.)
      * (12a step 3: also while the HD is off.)
+     * 1.5.2: or, without any RDS, once the engine is sure by the audio alone (analogProgram).
      */
     val otherHd: Boolean
-        get() = hdSame == HD_SAME_NO && (alignState == "nomatch" || hdContest == HD_CONTEST_CONFIRMED)
+        get() = analogProgram ||
+                (hdSame == HD_SAME_NO && (alignState == "nomatch" || hdContest == HD_CONTEST_CONFIRMED))
 
     /**
      * Build 13: two stations share this frequency, and the analog coming in RIGHT NOW is the HD
@@ -231,6 +236,25 @@ data class Signal(
     val ownAnalogBack: Boolean
         get() = hdContest == HD_CONTEST_CONFIRMED && hdOwnPi.isNotEmpty() &&
                 rdsPi.equals(hdOwnPi, ignoreCase = true)
+
+    /**
+     * What you hear is the analog of ANOTHER station than the HD: its name, song and pictures count,
+     * not the HD's. 1.5.2: with the analog's own button, that is the one selected - from the tap on,
+     * not only once the fade is over ([analog]).
+     */
+    val hearsOther: Boolean
+        get() = if (analogProgram) analogSelected else otherHd && analog
+
+    /**
+     * 1.5.2: the OTHER station's name, for the analog's button ("" = not known). While the HD
+     * station's own analog is back for a moment, RDS says that one's name - so not then. And
+     * hdSameCall is another station's only as long as the verdict says so.
+     */
+    val analogName: String
+        get() {
+            val call = if (hdSame == HD_SAME_NO) hdSameCall else ""
+            return if (ownAnalogBack) call else rdsName.ifEmpty { call }
+        }
 
     /** Build 10: the HD stands alone (the analog here is another station's): it plays, or the silence waits. */
     val blendAlone: Boolean
@@ -371,6 +395,8 @@ data class Signal(
                 hdOtherName = str("hdOtherName").trim(),
                 hdOwnPi = str("hdOwnPi").trim(),                       // build 10
                 hdContest = long("hdContest", 0).toInt(),
+                analogProgram = bool("analogProgram"),                 // 1.5.2
+                analogSelected = bool("analogSelected"),
                 amLocked = bool("amLocked"),                           // build 19
                 amCarrierDb = float("amCarrierDb", -99f),
                 amSnrDb = float("amSnrDb", -99f),

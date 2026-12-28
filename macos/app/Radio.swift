@@ -67,7 +67,18 @@ final class Radio {
     /// (RadioService.currentProgram()). Remembered across launches (Prefs.program).
     private(set) var program = 0
     /// The signal details, read once a second (Signal.none while off or tuning).
-    private(set) var signal = Signal.none
+    private(set) var signal = Signal.none {
+        didSet {                                                // 1.5.2 (off, tuning: false)
+            if programCalls == 0 || !signal.analogProgram { analogSelected = signal.analogSelected }
+        }
+    }
+    /// 1.5.2: the analog's own button is the one playing (`program` is 0 then, but HD1 isn't what you
+    /// hear). Set by a click at once, and by every reading (the engine can end it).
+    private(set) var analogSelected = false
+    @ObservationIgnored private var programCalls = 0            // changes of the program not done yet (callEngine)
+    /// 1.5.2: the small bubble at the star: the analog station can't be a favorite yet.
+    var starTip = false
+    @ObservationIgnored private var analogNews = AnalogNews()
     /// The programs on the air (the HD1 / HD2 ... buttons).
     private(set) var programs: [ProgramInfo] = []
     /// What opening the dongle reported, and the last tune's one-line report.
@@ -549,6 +560,7 @@ final class Radio {
     private func readSignal() {
         signal = Signal.parse(takeText(hidef_get_signal()))
         programs = ProgramInfo.parse(takeText(hidef_get_programs()))
+        announceAnalog()                                        // 1.5.2
         updatePictures()                                        // 2d (after the signal: otherHd / analog)
         refreshFavorites()                                      // 2e-1 (MainActivity.updatePresets)
         NowPlaying.shared.update(self)                          // 2e-3 (only sent when it changed)
@@ -571,11 +583,76 @@ final class Radio {
     /// beats a wanted program; 9e: remembered for next time.)
     func setProgram(_ p: Int) {
         guard isOn, !retuning else { return }
+        if paused { play() }                                    // (1.5.2, as Android: picking one = you want to hear it)
         cancelWish()
         program = p
+        analogSelected = false                                  // 1.5.2
         UserDefaults.standard.set(p, forKey: Prefs.program)
         updatePictures()                                        // 2d: that program's pictures, at once
-        engine.async { hidef_set_program(Int32(p)) }
+        callEngine { hidef_set_program(Int32(p)) }
+    }
+
+    /// 1.5.2: the analog's own button (RadioService.selectAnalog): play the other station's analog.
+    /// It goes through the blend in place of HD1; the HD goes on decoding, so HD1, HD2 ... switch back
+    /// at once. (Next launch: HD1 - the button isn't there yet then.)
+    func selectAnalog() {
+        guard isOn, !retuning, signal.analogProgram else { return }
+        if paused { play() }
+        cancelWish()                                            // a click beats a wanted program
+        program = 0
+        analogSelected = true
+        UserDefaults.standard.set(0, forKey: Prefs.program)
+        updatePictures()
+        callEngine { _ = hidef_select_analog() }                // (false = it has just ended: the reading says so)
+    }
+
+    /// 1.5.2: a change of the program, on the engine queue, and then a reading at once. Until the last
+    /// one waiting is done, a reading may still say what was selected before: it doesn't count
+    /// (analogSelected; signal's didSet).
+    private func callEngine(_ call: @escaping @Sendable () -> Void) {
+        programCalls += 1
+        engine.async {
+            call()
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    let r = Radio.shared
+                    r.programCalls -= 1
+                    if r.programCalls == 0, r.isOn, !r.retuning { r.readSignal() }
+                }
+            }
+        }
+    }
+
+    /// 1.5.2 (Signal.kt's hearsOther): what you hear is the analog of ANOTHER station than the HD: its
+    /// name, song and pictures count, not the HD's. With the analog's own button, that is the one
+    /// selected - from the click on, not only once the fade is over.
+    var hearsOther: Bool { signal.analogProgram ? analogSelected : signal.otherHd && signal.analog }
+
+    /// 1.5.2: VoiceOver is told when the analog's button appears, and when it goes while it plays
+    /// (AnalogButton.swift).
+    private func announceAnalog() {
+        // (Not while the app is in the background: VoiceOver says nothing from there. It is told after.)
+        guard isOn, !retuning, signal.tunedMs > 0, NSApp.isActive else { return }
+        let s = signal
+        guard let news = analogNews.update(freqHz: freqHz, tunedMs: s.tunedMs, auto: s.auto,
+                                           button: s.analogProgram, selected: s.analogSelected) else { return }
+        let mhz = Details.mhzText(freqHz)
+        switch news {
+        case .appeared:
+            Radio.announce(s.analogName.isEmpty
+                ? "The analog on \(mhz) is another station. It has a button after the HD buttons."
+                : "The analog here is another station, \(s.analogName), \(mhz). It has a button after the HD buttons.")
+        case .gone:
+            Radio.announce("The analog station's button is gone. HD1 is selected.")
+        }
+    }
+
+    /// VoiceOver says it when it has finished speaking (medium priority); nothing without VoiceOver.
+    static func announce(_ text: String) {
+        guard let window = TypeToTune.window ?? NSApp.mainWindow else { return }
+        NSAccessibility.post(element: window, notification: .announcementRequested,
+                             userInfo: [.announcement: text,
+                                        .priority: NSAccessibilityPriorityLevel.medium.rawValue])
     }
 
     /// What a tune hands the engine as the gain to check first (RadioService.startStream()): on
@@ -865,7 +942,7 @@ final class Radio {
         let live = isOn && !retuning
         // M12 step 2: hearing the analog while the HD here is ANOTHER station's -> that
         // station's logo and album art would be the wrong pictures: none.
-        let otherAnalog = live && signal.otherHd && signal.analog
+        let otherAnalog = live && hearsOther
         // Build 10: and the logo SAVED for this frequency only while nothing says it is
         // another station's (LogoCache.fits): 91X's analog played under KDSC's saved logo.
         let savedFits = !isOn || LogoCache.fits(freqHz, signal.station, signal.analog, signal.rdsPi)
@@ -982,10 +1059,14 @@ final class Radio {
         guard isOn else { cancelWish(); return }
         if retuning { return }                                  // M10b: the new station isn't streaming yet
         // The engine's own program and programs (any thread may read them - engine.h), fresh.
-        let playing = Int(hidef_get_program())
+        // (1.5.2: with the analog selected the engine's program is 0, but HD1 isn't what plays.)
+        let playing = analogSelected ? -1 : Int(hidef_get_program())
         let onAir = ProgramInfo.parse(takeText(hidef_get_programs())).map(\.number)
         let wish = ProgramWish.decide(p, playing, onAir)
-        if wish.select { engine.async { hidef_set_program(Int32(p)) } }   // fades like a click
+        if wish.select {
+            analogSelected = false                              // 1.5.2
+            callEngine { hidef_set_program(Int32(p)) }          // fades like a click
+        }
         if wish.done {
             cancelWish()
             log.info("Wanted program HD\(p + 1) is on the air - switched")
@@ -996,10 +1077,10 @@ final class Radio {
         if playingFor > Radio.wantedGraceMs || waitedMs > Radio.wantedTimeoutMs {
             // 10b step 2: after a retune the missing program was already selected (silence)
             // -> fall back to HD1, which every HD station has.
-            if playing == p { engine.async { hidef_set_program(0) } }
-            log.info("HD\(p + 1) not on the air - staying on HD\(playing == p ? 1 : playing + 1)")
+            if playing == p { callEngine { hidef_set_program(0) } }
+            log.info("HD\(p + 1) not on the air - staying on \(playing < 0 ? "the analog" : "HD\(playing == p ? 1 : playing + 1)")")
             cancelWish()
-            program = playing == p ? 0 : playing
+            program = playing == p ? 0 : max(playing, 0)        // (-1 = the analog: it plays on)
             updatePictures()
         }
     }
@@ -1016,6 +1097,11 @@ final class Radio {
     /// The star: save what you're hearing as a favorite, or remove it if it is one
     /// (MainActivity.togglePreset).
     func toggleFavorite() {
+        if analogSelected {                                     // 1.5.2: never the HD1 favorite, neither saved nor removed
+            starTip = true
+            Radio.announce(Radio.starTipText)
+            return
+        }
         let index = Favorites.indexOf(freqHz, program)
         if index >= 0 {
             removeFavorite(at: index)
@@ -1027,7 +1113,7 @@ final class Radio {
         // M12 step 2: no HD here (no programs, no HD name) -> an analog FM favorite named
         // by RDS: "KKLA / 99.5 FM". (If HD turns up later, Favorites.refresh makes it HD.)
         // Build 19: on AM too - "1260 AM", no name (AM sends no RDS).
-        let analog = isOn && ((programs.isEmpty && s.station.isEmpty) || (s.otherHd && s.analog))
+        let analog = isOn && ((programs.isEmpty && s.station.isEmpty) || hearsOther)
         let favorite = analog
             ? Favorite(freqHz: freqHz, program: 0, station: s.rdsName.isEmpty ? s.hdSameCall : s.rdsName, analog: true)
             : Favorite(freqHz: freqHz, program: program, station: s.station, label: label)
@@ -1035,6 +1121,8 @@ final class Radio {
         favoritesChanged()
         showNotice(FavoriteNotice(text: "Added \(favorite.freqText) to favorites"))
     }
+
+    static let starTipText = "The analog station can't be saved as a favorite yet."
 
     /// Removes a favorite, with Undo for a few seconds (MainActivity.removePreset's Snackbar).
     func removeFavorite(at index: Int) {
@@ -1102,7 +1190,7 @@ final class Radio {
             let sure = ProgramNames.get(freqHz, program) != nil || label != current.type
             Favorites.refresh(freqHz, program, station: s.station, label: label, sure: sure)
         }
-        if s.station.isEmpty { Favorites.refreshAnalog(freqHz, s.rdsName) }
+        if s.station.isEmpty, !s.analogProgram { Favorites.refreshAnalog(freqHz, s.rdsName) }
         let list = Favorites.load()
         if list != favorites { favorites = list }
         refreshFavoriteLogos(force: false)
@@ -1122,7 +1210,9 @@ final class Radio {
             pendingProgram = 0
             pendingIndex = -1
         } else {
-            let from = pendingFreqHz > 0 ? pendingIndex : (list.firstIndex { $0.matches(freqHz, program) } ?? -1)
+            let from = pendingFreqHz > 0 ? pendingIndex
+                     : analogSelected ? -1                      // 1.5.2: not the HD1 favorite's place
+                     : (list.firstIndex { $0.matches(freqHz, program) } ?? -1)
             let size = list.count
             let to: Int
             if from < 0 || from >= size { to = forward ? 0 : size - 1 }
@@ -1164,7 +1254,9 @@ final class Radio {
             return
         }
         let what = Recorder.what()
-        let problem = recorder.start(what, hz: freqHz, station: signal.station, program: max(program, 0),
+        // 1.5.2: the analog selected -> "99.9FM_analog_...", not the HD station's name
+        let heard = !analogSelected ? nil : signal.analogName.isEmpty ? "analog" : signal.analogName
+        let problem = recorder.start(what, hz: freqHz, station: signal.station, heard: heard, program: max(program, 0),
                                      playing: !retuning && hidef_is_streaming())
         showNotice(FavoriteNotice(text: problem ?? Recorder.startedText(what, Recorder.iqLimitS()),
                                   seconds: problem != nil ? 8 : 4))

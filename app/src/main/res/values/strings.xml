@@ -74,6 +74,14 @@
     <!-- Build 13: the analog is the HD station's own again, but another station was heard here in the last minute -->
     <string name="two_stations_tap_hd">⚠ Two stations share this frequency - tap for the HD (%1$s)</string>
     <string name="two_stations_tap_analog">⚠ Two stations share this frequency - tap for the analog</string>
+    <!-- 1.5.2: the analog's own button, when it is another station than the HD: "99.9 ABCD", or "99.9 analog".
+         _spoken = what TalkBack says for it; appeared / gone = its announcements. -->
+    <string name="analog_button">analog</string>
+    <string name="analog_button_spoken">Analog station, %1$s, %2$s</string>
+    <string name="analog_button_spoken_unnamed">Analog station, %1$s</string>
+    <string name="analog_appeared">The analog here is another station, %1$s, %2$s. It has a button after the HD buttons.</string>
+    <string name="analog_appeared_unnamed">The analog on %1$s is another station. It has a button after the HD buttons.</string>
+    <string name="analog_gone">The analog station\'s button is gone. HD1 is selected.</string>
     <!-- Build 10: the HD stands alone (the analog on this frequency is another station's) and has dropped out -->
     <string name="signal_silent">HD dropout - silence (%1$d s)</string>
     <string name="now_image">Album art or station logo</string>
@@ -84,6 +92,8 @@
     <string name="preset_hint">No favorites yet. Tap ☆ next to the station name to add one.</string>
     <string name="preset_add">Add to favorites</string>
     <string name="preset_remove">Remove from favorites</string>
+    <string name="preset_not_analog">The analog station can\'t be saved as a favorite yet.</string>   <!-- 1.5.2 -->
+    <string name="preset_not_analog_spoken">Favorites: not available for the analog station yet</string>
     <string name="preset_saved">Added %1$s to favorites</string>
     <string name="preset_removed">Removed %1$s from favorites</string>
     <string name="undo">Undo</string>

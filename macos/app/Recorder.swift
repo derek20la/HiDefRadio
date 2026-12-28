@@ -84,7 +84,8 @@ final class Recorder {
     /// Starts recording `what`. hz, station and program (0 = HD1) only go into the file names;
     /// playing = the station is streaming (not off, not tuning). nil = it started; otherwise the
     /// message to show (Recorder.kt start()).
-    func start(_ what: What, hz: Int, station: String, program: Int, playing: Bool) -> String? {
+    /// 1.5.2: heard = the name for the audio file, when that is another station's than the HD.
+    func start(_ what: What, hz: Int, station: String, heard: String? = nil, program: Int, playing: Bool) -> String? {
         if recording { return nil }
         guard playing else { return Recorder.Texts.notPlaying }
         let folder = Recorder.folder()
@@ -123,7 +124,7 @@ final class Recorder {
         }
 
         if what != .iq && problem == nil {
-            let url = Recorder.freeURL(folder, Recorder.baseName(hz, station, program, now), "aac")
+            let url = Recorder.freeURL(folder, Recorder.baseName(hz, heard ?? station, program, now), "aac")
             var err: Int32 = 0
             if let writer = hidef_mac_aac_start(url.path, &err) {
                 audio = WriterRef(pointer: writer)

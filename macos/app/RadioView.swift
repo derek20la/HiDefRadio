@@ -332,6 +332,8 @@ struct RadioPane: View {
             ViewThatFits(in: .horizontal) {
                 programButtons(labels, named: labels.contains { !$0.isEmpty })
                 programButtons(labels, named: false)
+                // 1.5.2: not even those fit (8 programs): they scroll, and ⏺ and ⚙ keep their place.
+                ScrollView(.horizontal, showsIndicators: false) { programButtons(labels, named: false) }
             }
             Spacer(minLength: 0)
             recordTimer
@@ -370,18 +372,48 @@ struct RadioPane: View {
                     .frame(maxWidth: 110)
                     .fixedSize(horizontal: !named, vertical: false)
                 }
-                .buttonStyle(ProgramButtonStyle(selected: p.number == radio.program))
+                .buttonStyle(ProgramButtonStyle(selected: playing(p)))
                 .help(labels[i].isEmpty ? "HD\(p.number + 1)" : "HD\(p.number + 1) · \(labels[i])")
                 // 1.5.2: which one plays was only its colour; and the name also when it isn't shown.
                 .accessibilityLabel(labels[i].isEmpty ? "HD\(p.number + 1)" : "HD\(p.number + 1), \(labels[i])")
-                .accessibilityAddTraits(p.number == radio.program ? .isSelected : [])
+                .accessibilityAddTraits(playing(p) ? .isSelected : [])
                 .contextMenu {
                     Button("Rename…") {
                         renaming = .program(radio.freqHz, p, current: labels[i])
                     }
                 }
             }
+            if radio.isOn && radio.signal.analogProgram { analogButton(named: named) }
         }
+    }
+
+    private func playing(_ p: ProgramInfo) -> Bool { p.number == radio.program && !radio.analogSelected }
+
+    /// 1.5.2: the analog here is another station than the HD: a button of its own after the HD's -
+    /// "99.9 ABCD", or "99.9 analog" (two lines when theirs have two). No Rename….
+    private func analogButton(named: Bool) -> some View {
+        let mhz = Details.mhzText(radio.freqHz)
+        let name = radio.signal.analogName
+        let spoken = name.isEmpty ? "Analog station, \(mhz)" : "Analog station, \(name), \(mhz)"
+        return Button { radio.selectAnalog() } label: {
+            VStack(spacing: 0) {
+                Text(named ? mhz : "\(mhz) \(name.isEmpty ? "analog" : name)")
+                    .font(.callout.weight(.semibold))
+                    .lineLimit(1)
+                if named {
+                    Text(name.isEmpty ? "analog" : name)
+                        .font(.caption)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+            }
+            .frame(maxWidth: named ? 110 : nil)
+            .fixedSize(horizontal: !named, vertical: false)
+        }
+        .buttonStyle(ProgramButtonStyle(selected: radio.analogSelected))
+        .help(name.isEmpty ? "The analog here is another station" : "The analog here is another station: \(name)")
+        .accessibilityLabel(spoken)
+        .accessibilityAddTraits(radio.analogSelected ? .isSelected : [])
     }
 
     /// 2f: ⏺ - only while the radio is on (Derek, Android: no record button on a radio that is
@@ -424,8 +456,9 @@ struct RadioPane: View {
 
     /// 2e-1: which favorite is playing (radio off: the station and program from last time);
     /// -1 = none (MainActivity's currentIndex).
+    /// 1.5.2: none on the analog's own button (the program is 0 then, but that is HD1's favorite).
     private var currentFavorite: Int {
-        radio.favorites.firstIndex { $0.matches(radio.freqHz, radio.program) } ?? -1
+        radio.analogSelected ? -1 : radio.favorites.firstIndex { $0.matches(radio.freqHz, radio.program) } ?? -1
     }
 
     /// 2e-1: the favorites strip (MainActivity.updatePresets, the tablet's preset_scroll): one tile
@@ -541,14 +574,20 @@ struct RadioPane: View {
                 // 2e-1: the star - ★ (gold) if what you're hearing is a favorite, else ☆; a click
                 // adds it or removes it (MainActivity's preset_star / togglePreset).
                 let isFavorite = currentFavorite >= 0
+                let starLabel = radio.analogSelected ? "Favorites: not available for the analog station yet"
+                    : isFavorite ? "Remove from favorites" : "Add to favorites"
                 Button { radio.toggleFavorite() } label: {
                     Text(isFavorite ? "★" : "☆")
                         .font(.title)
                         .foregroundStyle(isFavorite ? RadioPane.starOn : Color.primary)
                 }
                 .buttonStyle(.plain)
-                .help(isFavorite ? "Remove from favorites" : "Add to favorites")
-                .accessibilityLabel(isFavorite ? "Remove from favorites" : "Add to favorites")   // 1.5.2: not "black star"
+                .help(starLabel)
+                .accessibilityLabel(starLabel)                  // 1.5.2: not "black star"
+                .popover(isPresented: Binding(get: { radio.starTip }, set: { radio.starTip = $0 }), arrowEdge: .bottom) {
+                    Text(Radio.starTipText).padding(12)
+                        .accessibilityHidden(true)              // (announced: Radio.toggleFavorite)
+                }
             }
             // 2e-3: why it's silent, under the station name (Android 9h's status hint,
             // hint_paused) - only while paused.
@@ -636,7 +675,7 @@ struct RadioPane: View {
     /// The analog heard is another station's than the HD here (Signal.otherHd: RDS's PI against
     /// the HD's call sign, confirmed by the audio). (Radio.updatePictures uses the same rule.)
     private var otherAnalog: Bool {
-        radio.isOn && radio.signal.otherHd && radio.signal.analog
+        radio.isOn && radio.hearsOther
     }
 
     /// RDS's lines count: no HD station here (yet), or another station's analog.
@@ -658,7 +697,8 @@ struct RadioPane: View {
     /// at once, unless seen scrolling.)
     private var stationName: String {
         let s = radio.signal
-        let names = otherAnalog ? [s.rdsName, s.hdSameCall] : [s.station, s.rdsName]
+        let names = radio.isOn && radio.analogSelected ? [s.analogName]                 // 1.5.2
+            : otherAnalog ? [s.rdsName, s.hdSameCall] : [s.station, s.rdsName]
         return names.first { !$0.isEmpty } ?? Details.bandText(radio.freqHz)
     }
 

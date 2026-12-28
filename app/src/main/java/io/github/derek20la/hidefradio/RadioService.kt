@@ -762,7 +762,9 @@ class RadioService : Service() {
             // been decoded yet (silence while searching, like after a retune) - see ProgramWish.kt.
             // (Until build 39 every program waited to be "on the air" here; without HD reception
             // HD1 never was, so an HD4 favorite followed by the HD1 favorite stayed on HD4, silent.)
-            val wish = ProgramWish.decide(p, RadioEngine.getProgramNative(), programs().map { it.number })
+            // 1.5.2: with the analog selected the engine's program is 0, but HD1 isn't what plays.
+            val playing = if (signal().analogSelected) -1 else RadioEngine.getProgramNative()
+            val wish = ProgramWish.decide(p, playing, programs().map { it.number })
             if (wish.select) RadioEngine.setProgramNative(p)   // fades like a button tap
             if (wish.done) {
                 wantedProgram = -1
@@ -948,13 +950,28 @@ class RadioService : Service() {
      * out and the new one in (20 ms each) - no gap, no click.
      */
     fun selectProgram(program: Int) {
-        if (!radioOn || program == currentProgram()) return
+        // (1.5.2: with the analog selected the program is 0 already - and HD1 still a change)
+        if (!radioOn || (program == currentProgram() && !signal().analogSelected)) return
         Log.i(TAG, "Switching to HD${program + 1}")
         if (paused) play()                      // M10a: picking a program = you want to hear it
         handler.removeCallbacks(wantedChecker)  // 9e: a tap beats a wanted program
         wantedProgram = -1
         RadioEngine.setProgramNative(program)
         saveProgram(this, program)              // 9e: remembered for next time
+        updateNotification()
+    }
+
+    /**
+     * 1.5.2: the analog's own button: play the other station's analog. It goes through the blend
+     * in place of HD1; the HD goes on decoding, so HD1, HD2 ... switch back at once.
+     */
+    fun selectAnalog() {
+        if (!radioOn || retuning || !RadioEngine.selectAnalogNative()) return
+        Log.i(TAG, "Switching to the analog (another station)")
+        if (paused) play()
+        handler.removeCallbacks(wantedChecker)  // a tap beats a wanted program
+        wantedProgram = -1
+        saveProgram(this, 0)                    // (next time: HD1 - the button isn't there yet then)
         updateNotification()
     }
 
@@ -1127,7 +1144,10 @@ class RadioService : Service() {
         // recording started while the sweep lets a gain settle would block the next step's file.
         // (Audio alone too: its start does the same freeing, and the sweep's retunes end it anyway.)
         if (sweepOn) return getString(R.string.sweep_rec_busy)
-        return recorder.start(Settings.recWhat(this), freqHz, signal().station, currentProgram().coerceAtLeast(0))
+        val s = signal()
+        // 1.5.2: the analog selected -> "99.9FM_analog_...", not the HD station's name
+        val heard = if (s.analogSelected) s.analogName.ifEmpty { "analog" } else s.station
+        return recorder.start(Settings.recWhat(this), freqHz, s.station, currentProgram().coerceAtLeast(0), heard)
     }
 
     // ------------------------------------------------------------------ the gain sweep (T3-pre)
@@ -1449,6 +1469,7 @@ class RadioService : Service() {
             pendingIndex = -1
         } else {
             val from = if (pendingFreqHz > 0) pendingIndex
+                       else if (signal().analogSelected) -1     // 1.5.2: not the HD1 favorite's place
                        else presets.indexOfFirst { it.matches(freqHz, currentProgram()) }
             val size = presets.size
             val to = when {
@@ -1737,8 +1758,8 @@ class RadioService : Service() {
         //   Madonna · KRTH 101.1 FM                         99.5 Find Hope Here! KKLA
         // Build 19: AM too (analog AM: no RDS, so the frequency is the name - "1260 AM").
         val noHd = callSign.isEmpty() && programs().isEmpty()
-        if (noHd || (s.otherHd && s.analog)) {
-            val rdsName = s.rdsName.ifEmpty { s.hdSameCall }
+        if (noHd || s.hearsOther) {
+            val rdsName = if (s.analogSelected) s.analogName else s.rdsName.ifEmpty { s.hdSameCall }   // 1.5.2
             val station = listOf(rdsName, FmBand.bandText(freqHz)).filter { it.isNotBlank() }.joinToString(" ")
             val type = Rds.ptyName(s.rdsPty, Settings.band(this) == FmBand.AMERICAS)
             val album = if (type.isNotEmpty()) "$station · $type" else station

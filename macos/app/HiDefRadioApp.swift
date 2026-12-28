@@ -15,6 +15,7 @@
 //   - LogoCache.swift      every station logo received, saved with its owner (step 2d-2);
 //   - Favorite.swift       one favorite, and the list as text (Android's Preset.kt; step 2e-1);
 //   - Favorites.swift      your favorites, saved (Android's Presets.kt; step 2e-1);
+//   - AnalogButton.swift   what VoiceOver is told about the analog's own button (1.5.2);
 //   - ProgramWish.swift    tuning to a favorite's HD2+: when to switch (Android's ProgramWish.kt);
 //   - NowPlaying.swift     Control Center's Now Playing and the media keys (Android's media
 //                          notification and MediaSession; step 2e-3);

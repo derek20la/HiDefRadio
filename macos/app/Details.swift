@@ -121,7 +121,7 @@ enum Details {
         // Whose call letters? The station you HEAR: where the HD belongs to another
         // station than the analog (Signal.otherHd), the analog's while the analog plays.
         let fromRds = [s.rdsCall, s.hdSameCall].filter(notBlank)
-        let names = s.otherHd && s.analog ? fromRds : [s.station].filter(notBlank) + fromRds
+        let names = s.hearsOther ? fromRds : [s.station].filter(notBlank) + fromRds
         for name in names {
             guard let st = Stations.find(freqHz, name) else { continue }
             let directional: String
@@ -318,6 +318,8 @@ enum Details {
         } else if s.hdContest == Signal.HD_CONTEST_SUSPECTED && s.hdSame != Signal.HD_SAME_NO {
             same = (foreignCode.map { "\nRDS code \($0) is not \(hdName)'s\(ownCode)" }
                     ?? "\nanother RDS code than \(hdName)'s\(ownCode) was received") + " - checking the audio…"
+        } else if s.analogProgram && s.hdSame != Signal.HD_SAME_NO {   // 1.5.2: found by the audio alone (mismatch.hpp)
+            same = "\nthe analog here is another station - its audio is nothing like \(hdName)'s"
         } else if s.hdSame == Signal.HD_SAME_YES {
             same = "\nsame station (RDS \(call) = HD \(s.station))"
         } else if s.hdSame == Signal.HD_SAME_NO {
@@ -491,9 +493,11 @@ struct OtherStationNotice: Equatable {
     /// "Listen to the HD" / "Listen to the Analog" (Radio.listenToOtherStation plays the other one).
     let button: String
 
-    /// nil = no notice (the radio off, or the HD and the analog are one station's).
+    /// nil = no notice (the radio off, or the HD and the analog are one station's). 1.5.2: nor in
+    /// Auto - there the analog's own button says it (RadioView.programButtons). Except while the HD
+    /// stands alone and hasn't held for one whole second yet: no button then, only silence.
     static func make(running: Bool, s: Signal) -> OtherStationNotice? {
-        guard running && s.otherHd else { return nil }
+        guard running && s.otherHd && !s.analogProgram && (!s.auto || s.blendAlone) else { return nil }
         let hdName = s.hdOtherName.isEmpty ? s.station : s.hdOtherName
         // Build 13: the analog is the HD station's own again, but the other station was heard less
         // than a minute ago - "another station" would contradict the RDS row.

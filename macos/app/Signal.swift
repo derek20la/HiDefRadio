@@ -171,6 +171,10 @@ struct Signal: Sendable {
     var hdOtherName: String { trimmed("hdOtherName") }
     var hdOwnPi: String { trimmed("hdOwnPi") }
     var hdContest: Int { int("hdContest", 0) }        // HD_CONTEST_... (below)
+    /// 1.5.2: the analog here is a station of its own, with a button after the HD's (Auto only) ...
+    var analogProgram: Bool { bool("analogProgram") }
+    /// ... and that is what plays.
+    var analogSelected: Bool { bool("analogSelected") }
 
     // ---- analog AM ----
     var amLocked: Bool { bool("amLocked") }
@@ -186,14 +190,27 @@ struct Signal: Sendable {
     /// 1.5.2: the rtl_tcp connection is still open, but the samples stopped (engine: sourceLost=2).
     var sourceStalled: Bool { int("sourceLost", 0) == 2 }
 
+    /// Signal.kt's hearsOther, from the reading alone (Radio.hearsOther: from the click on).
+    var hearsOther: Bool { analogProgram ? analogSelected : otherHd && analog }
+
     // ---- derived (Signal.kt's own) ----
     /// The HD search rests on a station without HD (build 9).
     var hdResting: Bool { hdSearch == "rest" || hdSearch == "look" }
     /// The HD here is ANOTHER station's - once the audio has said so too (M12 step 2).
-    var otherHd: Bool { hdSame == Signal.HD_SAME_NO && (alignState == "nomatch" || hdContest == Signal.HD_CONTEST_CONFIRMED) }
+    /// 1.5.2: or, without any RDS, once the engine is sure by the audio alone (analogProgram).
+    var otherHd: Bool {
+        analogProgram || (hdSame == Signal.HD_SAME_NO && (alignState == "nomatch" || hdContest == Signal.HD_CONTEST_CONFIRMED))
+    }
     /// Two stations share this frequency, and the analog now is the HD station's own again (build 13).
     var ownAnalogBack: Bool {
         hdContest == Signal.HD_CONTEST_CONFIRMED && !hdOwnPi.isEmpty && rdsPi.lowercased() == hdOwnPi.lowercased()
+    }
+    /// 1.5.2: the OTHER station's name, for the analog's button ("" = not known). While the HD
+    /// station's own analog is back for a moment, RDS says that one's name - so not then. And
+    /// hdSameCall is another station's only as long as the verdict says so.
+    var analogName: String {
+        let call = hdSame == Signal.HD_SAME_NO ? hdSameCall : ""
+        return ownAnalogBack || rdsName.isEmpty ? call : rdsName
     }
     /// The HD stands alone: the analog here is another station's (build 10).
     var blendAlone: Bool { blendState == "alone" }
