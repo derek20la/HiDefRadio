@@ -89,6 +89,7 @@ data class Signal(
     val alignState: String,   // "waiting" (no HD audio yet), "measuring", "ok" (two results agree), "nomatch"
     val alignMs: Float,       // how far the analog lags HD1, real time, ms (> 0 = HD is ahead)
     val alignFrames: Long,    // the same as analog frame index - HD1 frame index (what 11d's delay line needs)
+    val alignLastCorr: Float, // the latest try's, accepted or not
     val alignCorr: Float,     // correlation of the two streams at the match (1 = identical; ~0.95 is typical)
     val alignInverted: Boolean, // 1.5.1: the HD is the analog upside down (r was negative) - the blend inverts it
     val alignGainDb: Float,   // analog loudness relative to HD1, dB (> 0 = analog louder)
@@ -365,6 +366,7 @@ data class Signal(
                 alignMs = float("alignMs", 0f),
                 alignFrames = long("alignFrames", 0),
                 alignCorr = float("alignCorr", 0f),
+                alignLastCorr = float("alignLastCorr", 0f),
                 alignInverted = bool("alignInverted"),
                 alignGainDb = float("alignGainDb", 0f),
                 alignCount = long("alignCount", 0).toInt(),

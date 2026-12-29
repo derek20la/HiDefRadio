@@ -1,4 +1,5 @@
 // Tests mismatch.hpp alone: when the analog gets a button of its own (1.5.2).
+#include <cmath>
 #include <cstdio>
 #include "mismatch.hpp"
 using namespace mismatch;
@@ -12,7 +13,7 @@ struct Sim {
     bool hd = true, rds = false, byRds = false, same = false, selected = false, on = false;
     Try x;
     Sim() { foreign(); }
-    void foreign() { x = Try(); x.corr = 0.06f; x.hdCover = 1; x.quietDb = -30; x.analogDb = x.hdDb = -15; x.peakDb = -6; }
+    void foreign() { x = Try(); x.corr = 0.06f; x.hdCover = 1; x.quietDb = -30; x.analogDb = x.hdDb = -15; x.clipped = 0; }
     void own() { foreign(); x.accepted = true; x.corr = 0.95f; }
     // Runs `secs`; returns the time the answer changed, or -1.
     double run(double secs) {
@@ -39,7 +40,7 @@ int main() {
     check("quieting not measured yet (-99) is no evidence", never([](Sim &s) { s.x.quietDb = -99; }));
     check("a silent analog is no evidence", never([](Sim &s) { s.x.analogDb = -48; }));
     check("a silent HD is no evidence", never([](Sim &s) { s.x.hdDb = -60; }));
-    check("an overloaded dongle is no evidence", never([](Sim &s) { s.x.peakDb = 0; }));
+    check("an overloaded dongle is no evidence", never([](Sim &s) { s.x.clipped = 0.05f; }));
     check("an RDS code: the rule without RDS stays out", never([](Sim &s) { s.rds = true; }));
     check("'the same station' (RDS): never", never([](Sim &s) { s.same = true; }));
     check("a true match: never", never([](Sim &s) { s.own(); }));
@@ -80,15 +81,20 @@ int main() {
     { Sim s; s.own(); s.run(20); s.foreign(); s.x.quietDb = -15; s.byRds = s.rds = true; s.run(60); s.selected = true; s.run(2); s.byRds = false; s.run(2);
       s.own(); tries(s, 1); check("held, one stray match long after the first ones: stays", s.on); tries(s, 1); check("... two: off", !s.on); }
     // Thresholds, each just inside and just outside.
-    { auto ev = [](float r, float cover, float quiet, float an, float hd, float peak) { Try x; x.corr = r; x.hdCover = cover; x.quietDb = quiet; x.analogDb = an; x.hdDb = hd; x.peakDb = peak; return evidence(x); };
-      check("the limits: just inside", ev(0.199f, 0.80f, -20, -40, -40, -1));
+    { auto ev = [](float r, float cover, float quiet, float an, float hd, float clipped) { Try x; x.corr = r; x.hdCover = cover; x.quietDb = quiet; x.analogDb = an; x.hdDb = hd; x.clipped = clipped; return evidence(x); };
+      check("the limits: just inside", ev(0.199f, 0.80f, -20, -40, -40, 0.0099f));
       check("... just outside", !ev(0.20f, 0.80f, -20, -40, -40, -1) && !ev(0.199f, 0.79f, -20, -40, -40, -1) && !ev(0.199f, 0.80f, -19.9f, -40, -40, -1)
-            && !ev(0.199f, 0.80f, -98, -40, -40, -1) && !ev(0.199f, 0.80f, -20, -40.1f, -40, -1) && !ev(0.199f, 0.80f, -20, -40, -40.1f, -1) && !ev(0.199f, 0.80f, -20, -40, -40, -0.9f)); }
-    { Detector d; d.tick(0, false, true); Try x; x.corr = 0.05f; x.hdCover = 1; x.quietDb = -30; x.analogDb = x.hdDb = -15; x.peakDb = -6;
+            && !ev(0.199f, 0.80f, -98, -40, -40, -1) && !ev(0.199f, 0.80f, -20, -40.1f, -40, -1) && !ev(0.199f, 0.80f, -20, -40, -40.1f, -1) && !ev(0.199f, 0.80f, -20, -40, -40, 0.01f)); }
+    // The clip share: the last 10 s, or what there is since the tune.
+    { ClipShare c; check("no samples yet: 0", c.mean() == 0.f); auto sec = [&](double share) { for (int i = 0; i < 11; i++) c.add(1000, 1000 * share, 11000); };
+      sec(0.02); sec(0); check("2 s after the tune: their mean", std::fabs(c.mean() - 0.01f) < 1e-4f);
+      for (int i = 0; i < 7; i++) sec(0); check("... after 9 s", std::fabs(c.mean() - 0.02f / 9) < 1e-4f);
+      for (int i = 0; i < 3; i++) sec(0); check("... forgotten after 12 s", c.mean() == 0.f); }
+    { Detector d; d.tick(0, false, true); Try x; x.corr = 0.05f; x.hdCover = 1; x.quietDb = -30; x.analogDb = x.hdDb = -15; x.clipped = 0;
       for (int i = 0; i < 20; i++) { x.t = 10 + i; d.onTry(x); } d.tick(30, false, true); check("20 tries in 19 s: not yet", !d.decide(false, false, false));
       x.t = 40; d.onTry(x); d.tick(40, false, true); check("... with 30 s between the first and the last: on", d.decide(false, false, false)); }
     // No whole second of HD yet.
-    { Detector d; Try x; x.corr = 0.05f; x.hdCover = 0.9f; x.quietDb = -30; x.analogDb = x.hdDb = -15; x.peakDb = -6; bool any = false;
+    { Detector d; Try x; x.corr = 0.05f; x.hdCover = 0.9f; x.quietDb = -30; x.analogDb = x.hdDb = -15; x.clipped = 0; bool any = false;
       for (int i = 0; i < 25; i++) { x.t = 2 * i; d.tick(x.t, false, false); d.onTry(x); any |= d.decide(false, false, false); }
       check("the HD only in bits: no answer without a button", !any); d.tick(50, false, true); check("... on with the first whole second", d.decide(false, false, false)); }
     { Sim s; s.byRds = s.rds = s.selected = true; s.hd = false; s.run(70); check("by RDS, 'stay on the analog', no HD at all: off after 60 s", !s.on); }

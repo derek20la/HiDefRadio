@@ -40,7 +40,8 @@ static const float  MIN_COVER     = 0.80f;   // this much of the searched HD mus
 static const float  MAX_QUIET_DB  = -20.0f;  // the analog's quieting: this good or better ...
 static const float  NOT_MEASURED  = -98.0f;  // ... and measured (-99 = not yet)
 static const float  MIN_LEVEL_DB  = -40.0f;  // both sides must have sound (dBFS)
-static const float  MAX_PEAK_DB   = -1.0f;   // an overloaded dongle can make a crushed station look clean
+static const float  MAX_CLIPPED   = 0.01f;   // share of clipped samples over the last CLIP_S: a crushed station can look clean
+static const int    CLIP_S        = 10;      // (the aligner compares audio from about this long)
 static const int    NEED = 12,   NEED_AGAIN = 24;
 static const double NEED_S = 30, NEED_AGAIN_S = 60;
 static const int    MATCHES_OFF = 2;
@@ -53,14 +54,34 @@ struct Try {
     bool   accepted = false;
     bool   fullSearch = true;    // false = looked only near the expected offset
     float  corr = 0, hdCover = 0;
-    float  quietDb = -99, analogDb = -99, hdDb = -99, peakDb = -99;
+    float  quietDb = -99, analogDb = -99, hdDb = -99;
+    float  clipped = 0;          // ClipShare::mean()
 };
 
 inline bool evidence(const Try &x) {
     return !x.accepted && x.fullSearch && x.corr < EVIDENCE_CORR && x.hdCover >= MIN_COVER
         && x.quietDb > NOT_MEASURED && x.quietDb <= MAX_QUIET_DB
-        && x.analogDb >= MIN_LEVEL_DB && x.hdDb >= MIN_LEVEL_DB && x.peakDb <= MAX_PEAK_DB;
+        && x.analogDb >= MIN_LEVEL_DB && x.hdDb >= MIN_LEVEL_DB && x.clipped < MAX_CLIPPED;
 }
+
+// The share of clipped samples over the last CLIP_S seconds, or since the tune if that is less. Not the
+// peak: that is one short block's, and a strong station reaches it without harm (build 102: about 20 s lost).
+class ClipShare {
+public:
+    // Every block of samples; perSecond = how many of them make one second.
+    void add(double samples, double clipped, double perSecond) {
+        if (n_[at_] >= perSecond) { at_ = (at_ + 1) % CLIP_S; n_[at_] = c_[at_] = 0; }
+        n_[at_] += samples; c_[at_] += clipped;
+    }
+    float mean() const {
+        double n = 0, c = 0;
+        for (int i = 0; i < CLIP_S; i++) { n += n_[i]; c += c_[i]; }
+        return n > 0 ? (float)(c / n) : 0.f;
+    }
+private:
+    double n_[CLIP_S] = {}, c_[CLIP_S] = {};
+    int at_ = 0;
+};
 
 class Detector {
 public:

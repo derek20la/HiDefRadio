@@ -290,7 +290,7 @@ enum Details {
         let text: String
         if !s.demodOn { text = "off (Digital only)" }
         else if s.alignState == "waiting" { text = "waiting for HD audio" }
-        else if s.alignState == "nomatch" { text = f("no match (r %.2f, ", s.alignCorr) + "\(s.alignTries) tries)" }
+        else if s.alignState == "nomatch" { text = f("no match (r %.2f, ", s.alignLastCorr) + "\(s.alignTries) tries)" }
         else if s.alignCount == 0 { text = "measuring…" }
         else {
             let lag = s.alignMs >= 0 ? f("analog lags HD1 by %.1f ms", s.alignMs) : f("analog is %.1f ms AHEAD of HD1", -s.alignMs)

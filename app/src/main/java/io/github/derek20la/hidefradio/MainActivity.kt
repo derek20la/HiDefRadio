@@ -1453,7 +1453,7 @@ class MainActivity : AppCompatActivity() {
         val text = when {
             !s.demodOn -> "off (Digital only)"                     // 11d (build 19: AM aligns too)
             s.alignState == "waiting" -> "waiting for HD audio"
-            s.alignState == "nomatch" -> f("no match (r %.2f, %d tries)", s.alignCorr, s.alignTries)
+            s.alignState == "nomatch" -> f("no match (r %.2f, %d tries)", s.alignLastCorr, s.alignTries)
             s.alignCount == 0 -> "measuring…"
             else -> {
                 val lag = if (s.alignMs >= 0) f("analog lags HD1 by %.1f ms", s.alignMs)

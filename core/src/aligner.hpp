@@ -266,6 +266,7 @@ struct Status {
     long long offsetFrames = 0;   // median of the accepted results (content offset)
     float dMs = 0;                // ... in real time, ms
     float corr = 0;               // latest accepted correlation
+    float lastCorr = 0;           // latest try's, accepted or not (the details' "no match" line)
     bool  inverted = false;       // 1.5.1: the accepted results say the HD's polarity is the analog's opposite
                                   // (blend.hpp then inverts the HD); measured anew on every tune
     float gainDb = 0;             // median analog-vs-HD loudness, dB
@@ -573,6 +574,7 @@ private:
                 bool accepted, bool usedHint, float gainDb, float cover, bool weak = false, int sign = 1) {
         std::lock_guard<std::mutex> lock(m_);
         status_.attempts++;
+        status_.lastCorr = r;
         out = Result();
         out.accepted = accepted; out.corr = r; out.offsetFrames = offsetFrames; out.gainDb = gainDb;
         out.sign = sign;

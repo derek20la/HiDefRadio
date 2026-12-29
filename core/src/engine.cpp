@@ -622,6 +622,7 @@ static std::atomic<bool> g_foreign{false};
 // 1.5.2 (mismatch.hpp): the same without RDS, from the aligner's attempts alone, and when a mismatch ends.
 // Under g_rdsMutex, like g_ident.
 static mismatch::Detector g_mismatch;
+static mismatch::ClipShare g_clipShare;      // (same lock)
 
 static std::atomic<int> g_fmLoadPct{0};                   // demodulator: processor time, % of real time
 static std::atomic<int> g_hdLoadPct{0};                   // 11d: nrsc5's own decode, the same measure (for comparison)
@@ -2260,6 +2261,7 @@ static void onSamples(unsigned char *buf, uint32_t len, void * /* ctx */) {
         clipped += (buf[i] == 0) | (buf[i] == 255);
     }
     g_lvBytes += len; g_lvClip += clipped; g_lvSq += sq;
+    { std::lock_guard<std::mutex> lock(g_rdsMutex); g_clipShare.add(len, (double)clipped, 2.0 * SAMPLE_RATE); }   // with any gain setting
     if (len > 0) {
         g_level = sqrtf((float)(sumSquares / len));
         // Same measurement nrsc5's auto-gain uses: 0 dBFS = using the full 0..255 range.
@@ -2684,6 +2686,7 @@ char *hidef_start_stream(int freqHz, int gainTenthsDb, const hidef_gain_record *
         std::lock_guard<std::mutex> lock(g_rdsMutex);
         g_rds = rds::Status(); g_hdCall.clear(); g_sameCall.clear();
         g_mismatch.newTune();                // 1.5.2
+        g_clipShare = mismatch::ClipShare();
         g_ident.newTune();                   // build 10 (keeps the FCC list and the logo's owner, both set before the tune)
     }
     g_sameStation = blend::SAME_UNKNOWN;
@@ -3212,11 +3215,11 @@ char *hidef_get_signal(void) {
         align::Status a = g_align.status();
         const char *state = a.state == 2 ? "ok" : a.state == 3 ? "nomatch" : a.state == 1 ? "measuring" : "waiting";
         snprintf(buf, sizeof(buf),
-                 "alignState=%s\nalignMs=%.1f\nalignFrames=%lld\nalignCorr=%.3f\nalignGainDb=%.1f\n"
+                 "alignState=%s\nalignMs=%.1f\nalignFrames=%lld\nalignCorr=%.3f\nalignLastCorr=%.3f\nalignGainDb=%.1f\n"
                  "alignCount=%d\nalignTries=%d\nalignJumps=%d\nalignScatter=%d\nalignTol=%d\n"   // build 32: scatter (MAD) + tolerance, frames
                  "alignInverted=%d\n"                 // 1.5.1: 1 = the HD is the analog upside down (the blend inverts it)
                  "alignClose=%d\n",                   // 2026-12-20: the close pair (FM's early first blend, aligner.hpp)
-                 state, a.dMs, a.offsetFrames, a.corr, a.gainDb, a.accepted, a.attempts, a.jumps, a.scatterFrames, a.toleranceFrames,
+                 state, a.dMs, a.offsetFrames, a.corr, a.lastCorr, a.gainDb, a.accepted, a.attempts, a.jumps, a.scatterFrames, a.toleranceFrames,
                  a.inverted ? 1 : 0, a.closePair && a.closeEpoch == a.epoch ? 1 : 0);
         out += buf;
     }
@@ -3920,7 +3923,7 @@ int hidef_measure_alignment(void) {
             if (g_audioSource.load() == SOURCE_AUTO) {   // 1.5.2
                 mismatch::Try x;
                 x.t = t; x.accepted = r.accepted; x.fullSearch = !r.usedHint; x.corr = r.corr; x.hdCover = r.hdCover;
-                x.quietDb = g_fmQuietDb.load(); x.analogDb = r.analogDb; x.hdDb = r.hdDb; x.peakDb = g_peakDbfs.load();
+                x.quietDb = g_fmQuietDb.load(); x.analogDb = r.analogDb; x.hdDb = r.hdDb; x.clipped = g_clipShare.mean();
                 g_mismatch.onTry(x);
             }
         }
